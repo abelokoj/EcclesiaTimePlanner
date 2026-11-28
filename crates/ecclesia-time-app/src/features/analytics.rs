@@ -99,13 +99,13 @@ fn header_row(store: AppStore) -> impl IntoElement {
                 .gap(px(4.0))
                 .child(
                     text("Analytics")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text("Local-only focus telemetry, estimate calibration, and portable exports")
-                        .text_size(px(14.0))
+                        .text_size(crate::ui::fpx(14.0))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -244,7 +244,7 @@ fn kpi_tile(
                 .gap(px(8.0))
                 .child(
                     text(title)
-                        .text_size(px(13.0))
+                        .text_size(crate::ui::fpx(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_70),
                 )
@@ -252,14 +252,14 @@ fn kpi_tile(
         )
         .child(
             text(metric)
-                .text_size(px(26.0))
+                .text_size(crate::ui::fpx(26.0))
                 .font_weight(FontWeight::BOLD)
                 .tabular_nums()
                 .text_color(move || theme.get().palette().ink),
         )
         .child(
             text(detail)
-                .text_size(px(12.0))
+                .text_size(crate::ui::fpx(12.0))
                 .tabular_nums()
                 .text_color(move || theme.get().palette().ink_55),
         )
@@ -284,13 +284,13 @@ fn peak_histogram_card(store: AppStore) -> impl IntoElement {
                         .gap(px(3.0))
                         .child(
                             text("24-Hour Peak Productivity Histogram")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
                             text("Focused minutes attributed per UTC hour (00..23)")
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::fpx(12.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
@@ -383,14 +383,14 @@ fn peak_histogram_card(store: AppStore) -> impl IntoElement {
                         .justify_between()
                         .children((0..24_u8).step_by(3).map(move |hour| {
                             text(format!("{hour:02}"))
-                                .text_size(px(11.0))
+                                .text_size(crate::ui::fpx(11.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .tabular_nums()
                                 .text_color(move || theme.get().palette().ink_55)
                         }))
                         .child(
                             text("23")
-                                .text_size(px(11.0))
+                                .text_size(crate::ui::fpx(11.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .tabular_nums()
                                 .text_color(move || theme.get().palette().ink_55),
@@ -414,7 +414,7 @@ fn project_breakdown_card(store: AppStore) -> impl IntoElement {
                 .gap(px(10.0))
                 .child(
                     text("Project Breakdown")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -462,13 +462,13 @@ fn project_breakdown_card(store: AppStore) -> impl IntoElement {
                                 .gap(px(8.0))
                                 .child(
                                     text(label)
-                                        .text_size(px(13.5))
+                                        .text_size(crate::ui::fpx(13.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(move || theme.get().palette().ink),
                                 )
                                 .child(
                                     text(format!("{mins}m · {pct}%"))
-                                        .text_size(px(12.0))
+                                        .text_size(crate::ui::fpx(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink_55),
@@ -494,7 +494,7 @@ fn tag_breakdown_card(store: AppStore) -> impl IntoElement {
                 .gap(px(10.0))
                 .child(
                     text("Tag Breakdown")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -529,13 +529,13 @@ fn tag_breakdown_card(store: AppStore) -> impl IntoElement {
                                 .gap(px(8.0))
                                 .child(
                                     text(format!("#{tag}"))
-                                        .text_size(px(13.5))
+                                        .text_size(crate::ui::fpx(13.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(move || theme.get().palette().ink),
                                 )
                                 .child(
                                     text(format!("{mins}m · {pct}%"))
-                                        .text_size(px(12.0))
+                                        .text_size(crate::ui::fpx(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink_55),
@@ -553,7 +553,7 @@ fn empty_breakdown_note(theme: Signal<ThemeId>, message: &'static str) -> View {
         .bg(move || theme.get().palette().well)
         .child(
             text(message)
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .text_color(move || theme.get().palette().ink_55),
         )
 }
@@ -594,13 +594,13 @@ fn export_preview_card(
                         .gap(px(3.0))
                         .child(
                             text("Export Preview")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
                             text("Generated purely in-memory with zero cloud upload")
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::fpx(12.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
@@ -634,7 +634,7 @@ fn export_preview_card(
                     scroll().h(px(220.0)).child(
                         view().p(px(14.0)).child(
                             text(build_export)
-                                .text_size(px(12.0))
+                                .text_size(crate::ui::fpx(12.0))
                                 .font_family("JetBrains Mono, Consolas, monospace")
                                 .tabular_nums()
                                 .text_color(move || theme.get().palette().ink),

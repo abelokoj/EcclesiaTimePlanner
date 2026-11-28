@@ -100,7 +100,7 @@ fn tasks_header(store: AppStore, active_tab: Signal<TasksSubView>) -> impl IntoE
                         .gap(px(4.0))
                         .child(
                             text("Tasks")
-                                .text_size(px(28.0))
+                                .text_size(crate::ui::fpx(28.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
@@ -116,7 +116,7 @@ fn tasks_header(store: AppStore, active_tab: Signal<TasksSubView>) -> impl IntoE
                                     )
                                 })
                             })
-                            .text_size(px(13.5))
+                            .text_size(crate::ui::fpx(13.5))
                             .tabular_nums()
                             .text_color(move || store.theme.get().palette().ink_55),
                         ),
@@ -184,7 +184,7 @@ fn available_gtd_view(store: AppStore) -> View {
                         }))
                         .child(
                             text("Available Next Actions")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         ),
@@ -214,7 +214,7 @@ fn available_gtd_view(store: AppStore) -> View {
         )
         .child(
             text("Only unblocked, non-deferred tasks appear here. Completing the first step in a sequential project unlocks the next.")
-                .text_size(px(12.5))
+                .text_size(crate::ui::fpx(12.5))
                 .text_color(move || store.theme.get().palette().ink_55),
         );
 
@@ -237,7 +237,7 @@ fn available_gtd_view(store: AppStore) -> View {
             .gap(px(12.0))
             .child(
                 text("Gated & Unavailable")
-                    .text_size(px(16.0))
+                    .text_size(crate::ui::fpx(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || store.theme.get().palette().ink),
             )
@@ -278,13 +278,13 @@ fn available_gtd_view(store: AppStore) -> View {
                             .gap(px(3.0))
                             .child(
                                 text(task.title.clone())
-                                    .text_size(px(13.5))
+                                    .text_size(crate::ui::fpx(13.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(move || store.theme.get().palette().ink_70),
                             )
                             .child(
                                 text(format!("{project_label} · {reason}"))
-                                    .text_size(px(11.5))
+                                    .text_size(crate::ui::fpx(11.5))
                                     .text_color(move || store.theme.get().palette().ink_55),
                             ),
                     )
@@ -394,13 +394,13 @@ fn eisenhower_quadrant_card(
                         .gap(px(2.0))
                         .child(
                             text(quadrant.label())
-                                .text_size(px(16.0))
+                                .text_size(crate::ui::fpx(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
                         .child(
                             text(subtitle)
-                                .text_size(px(12.0))
+                                .text_size(crate::ui::fpx(12.0))
                                 .text_color(move || store.theme.get().palette().ink_55),
                         ),
                 )
@@ -466,7 +466,7 @@ fn kanban_column_card(store: AppStore, graph: &TaskGraph, column: &KanbanColumn)
                 .gap(px(8.0))
                 .child(
                     text(column.title.clone())
-                        .text_size(px(15.0))
+                        .text_size(crate::ui::fpx(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || store.theme.get().palette().ink),
                 )
@@ -515,7 +515,7 @@ fn kanban_task_tile(store: AppStore, graph: &TaskGraph, task: &RichTask) -> View
         .gap(px(8.0))
         .child(
             text(task.title.clone())
-                .text_size(px(13.5))
+                .text_size(crate::ui::fpx(13.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     let p = store.theme.get().palette();
@@ -532,7 +532,7 @@ fn kanban_task_tile(store: AppStore, graph: &TaskGraph, task: &RichTask) -> View
                 .gap(px(6.0))
                 .child(
                     text(project_label)
-                        .text_size(px(11.5))
+                        .text_size(crate::ui::fpx(11.5))
                         .text_color(move || store.theme.get().palette().ink_55),
                 )
                 .child(
@@ -579,7 +579,7 @@ fn perspectives_view(store: AppStore, query_text: Signal<String>) -> View {
                 }))
                 .child(
                     text("Perspective Query Engine")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || store.theme.get().palette().ink),
                 ),
@@ -625,7 +625,7 @@ fn perspectives_view(store: AppStore, query_text: Signal<String>) -> View {
                         .gap(px(10.0))
                         .child(
                             text("Matching Tasks")
-                                .text_size(px(16.0))
+                                .text_size(crate::ui::fpx(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
@@ -667,20 +667,20 @@ fn perspectives_view(store: AppStore, query_text: Signal<String>) -> View {
                         ))
                         .child(
                             text("Check operator syntax or field names.")
-                                .text_size(px(13.0))
+                                .text_size(crate::ui::fpx(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || store.theme.get().palette().ink),
                         ),
                 )
                 .child(
                     text(err.to_string())
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .tabular_nums()
                         .text_color(move || store.theme.get().palette().danger),
                 )
                 .child(
                     text("Supported predicates: priority, energy, status, bucket, estimate, tag:, project:, area:, text:, blocked, available, overdue, deferred, has:deadline, SORT BY, GROUP BY.")
-                        .text_size(px(12.0))
+                        .text_size(crate::ui::fpx(12.0))
                         .text_color(move || store.theme.get().palette().ink_55),
                 ),
         }
@@ -701,7 +701,7 @@ fn weekly_review_view(store: AppStore) -> View {
         Err(err) => {
             return ec_card(store.theme).w_full().child(
                 text(format!("Unable to compute weekly review: {err}"))
-                    .text_size(px(13.5))
+                    .text_size(crate::ui::fpx(13.5))
                     .text_color(move || store.theme.get().palette().danger),
             );
         }
@@ -792,7 +792,7 @@ fn review_kpi_card(
                 .justify_between()
                 .child(
                     text(title)
-                        .text_size(px(14.0))
+                        .text_size(crate::ui::fpx(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || store.theme.get().palette().ink_70),
                 )
@@ -800,14 +800,14 @@ fn review_kpi_card(
         )
         .child(
             text(format!("{count}"))
-                .text_size(px(28.0))
+                .text_size(crate::ui::fpx(28.0))
                 .font_weight(FontWeight::BOLD)
                 .tabular_nums()
                 .text_color(move || store.theme.get().palette().ink),
         )
         .child(
             text(caption)
-                .text_size(px(12.0))
+                .text_size(crate::ui::fpx(12.0))
                 .text_color(move || store.theme.get().palette().ink_55),
         )
 }
@@ -822,7 +822,7 @@ fn stale_projects_card(store: AppStore, today: NaiveDay, stale: &[StaleProject])
             .gap(px(12.0))
             .child(
                 text("Projects Needing Review")
-                    .text_size(px(16.0))
+                    .text_size(crate::ui::fpx(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || store.theme.get().palette().ink),
             )
@@ -881,13 +881,13 @@ fn stale_projects_card(store: AppStore, today: NaiveDay, stale: &[StaleProject])
                         .gap(px(2.0))
                         .child(
                             text(item.title.clone())
-                                .text_size(px(14.0))
+                                .text_size(crate::ui::fpx(14.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
                         .child(
                             text(cadence)
-                                .text_size(px(12.0))
+                                .text_size(crate::ui::fpx(12.0))
                                 .tabular_nums()
                                 .text_color(move || store.theme.get().palette().ink_55),
                         ),
@@ -926,7 +926,7 @@ fn review_deadlines_card(
             .gap(px(10.0))
             .child(
                 text("Overdue & Upcoming 7-Day Deadlines")
-                    .text_size(px(16.0))
+                    .text_size(crate::ui::fpx(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || store.theme.get().palette().ink),
             )
@@ -1008,7 +1008,7 @@ fn empty_notice(store: AppStore, message: &'static str) -> View {
         .bg(move || store.theme.get().palette().well.opacity(0.65))
         .child(
             text(message)
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .text_color(move || store.theme.get().palette().ink_55),
         )
 }

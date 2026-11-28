@@ -43,7 +43,7 @@ pub(crate) fn habits_view(store: AppStore) -> impl IntoElement {
                 .gap(px(14.0))
                 .child(
                     text("Daily Rhythms & Challenges")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -56,7 +56,7 @@ pub(crate) fn habits_view(store: AppStore) -> impl IntoElement {
                             .py(px(32.0))
                             .child(
                                 text("No active habits configured yet.")
-                                    .text_size(px(14.0))
+                                    .text_size(crate::ui::fpx(14.0))
                                     .text_color(move || theme.get().palette().ink_55),
                             )
                             .into_element();
@@ -87,13 +87,13 @@ fn habits_header(store: AppStore) -> impl IntoElement {
                 .gap(px(4.0))
                 .child(
                     text("Habits")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text("Consistent daily rhythms, fixed-period challenges, and exponential habit strength")
-                        .text_size(px(13.5))
+                        .text_size(crate::ui::fpx(13.5))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -136,7 +136,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     text("Active Habits")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_55),
                 )
@@ -145,7 +145,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                         let count = store.habits.with(|t| t.habits().count());
                         format!("{count}")
                     })
-                    .text_size(px(28.0))
+                    .text_size(crate::ui::fpx(28.0))
                     .font_weight(FontWeight::BOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink),
@@ -161,7 +161,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                             format!("{challenges} fixed-period challenges")
                         }
                     })
-                    .text_size(px(12.0))
+                    .text_size(crate::ui::fpx(12.0))
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink_55),
                 ),
@@ -173,7 +173,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     text("Completed Today")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_55),
                 )
@@ -185,7 +185,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                             format!("{done} / {total}")
                         })
                     })
-                    .text_size(px(28.0))
+                    .text_size(crate::ui::fpx(28.0))
                     .font_weight(FontWeight::BOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink),
@@ -199,7 +199,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     text("Average Habit Strength")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_55),
                 )
@@ -208,7 +208,7 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                         let pct = avg_strength_fraction() * 100.0;
                         format!("{pct:.0}%")
                     })
-                    .text_size(px(28.0))
+                    .text_size(crate::ui::fpx(28.0))
                     .font_weight(FontWeight::BOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink),
@@ -312,7 +312,7 @@ fn habit_card(store: AppStore, habit_id: u64) -> impl IntoElement {
                                                 .unwrap_or_default()
                                         })
                                     })
-                                    .text_size(px(16.0))
+                                    .text_size(crate::ui::fpx(16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || theme.get().palette().ink),
                                 ),
@@ -327,7 +327,7 @@ fn habit_card(store: AppStore, habit_id: u64) -> impl IntoElement {
                                         .unwrap_or_default()
                                 })
                             })
-                            .text_size(px(12.5))
+                            .text_size(crate::ui::fpx(12.5))
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink_55),
                         ),
@@ -439,13 +439,13 @@ fn habit_metrics_strip(
                                 .justify_between()
                                 .child(
                                     text("Habit Strength")
-                                        .text_size(px(11.5))
+                                        .text_size(crate::ui::fpx(11.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(move || theme.get().palette().ink_55),
                                 )
                                 .child(
                                     text(move || format!("{:.0}%", strength_fraction() * 100.0))
-                                        .text_size(px(14.0))
+                                        .text_size(crate::ui::fpx(14.0))
                                         .font_weight(FontWeight::BOLD)
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink),
@@ -470,7 +470,7 @@ fn habit_metrics_strip(
                         .gap(px(8.0))
                         .child(
                             text("Fixed-Period Challenge Progress")
-                                .text_size(px(11.5))
+                                .text_size(crate::ui::fpx(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || theme.get().palette().ink_55),
                         )
@@ -491,7 +491,7 @@ fn habit_metrics_strip(
                                         .unwrap_or_default()
                                 })
                             })
-                            .text_size(px(11.5))
+                            .text_size(crate::ui::fpx(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink_70),
@@ -519,13 +519,13 @@ fn metric_well(
         .gap(px(4.0))
         .child(
             text(label)
-                .text_size(px(11.5))
+                .text_size(crate::ui::fpx(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme.get().palette().ink_55),
         )
         .child(
             text(value)
-                .text_size(px(20.0))
+                .text_size(crate::ui::fpx(20.0))
                 .font_weight(FontWeight::BOLD)
                 .tabular_nums()
                 .text_color(move || theme.get().palette().ink),
@@ -650,7 +650,7 @@ fn habit_month_heatmap(store: AppStore, habit_id: u64) -> impl IntoElement {
                         let today = store.today.get();
                         format!("{} {:04}", month_name(today.month), today.year)
                     })
-                    .text_size(px(12.5))
+                    .text_size(crate::ui::fpx(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink_70),
@@ -696,7 +696,7 @@ fn habit_month_heatmap(store: AppStore, habit_id: u64) -> impl IntoElement {
                         .children(WEEKDAY_HEADERS.into_iter().map(move |day_label| {
                             view().w(px(30.0)).items_center().child(
                                 text(day_label)
-                                    .text_size(px(10.5))
+                                    .text_size(crate::ui::fpx(10.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(move || theme.get().palette().ink_40),
                             )
@@ -763,7 +763,7 @@ fn heatmap_day_cell(
             })
             .child(
                 text(format!("{}", cell.day.day))
-                    .text_size(px(10.5))
+                    .text_size(crate::ui::fpx(10.5))
                     .font_weight(if is_today || cell.state == HeatmapCellState::Completed {
                         FontWeight::SEMIBOLD
                     } else {
@@ -784,7 +784,7 @@ fn heatmap_day_cell(
             .bg(move || heatmap_cell_bg(theme.get(), cell))
             .child(
                 text(format!("{}", cell.day.day))
-                    .text_size(px(10.5))
+                    .text_size(crate::ui::fpx(10.5))
                     .tabular_nums()
                     .text_color(move || heatmap_cell_fg(theme.get(), cell.state)),
             )
@@ -825,7 +825,7 @@ fn heatmap_legend(theme: Signal<ThemeId>) -> impl IntoElement {
             )
             .child(
                 text(label)
-                    .text_size(px(11.0))
+                    .text_size(crate::ui::fpx(11.0))
                     .text_color(move || theme.get().palette().ink_55),
             )
     };
@@ -1089,7 +1089,7 @@ fn reactive_badge(
         })
         .child(
             text(label)
-                .text_size(px(11.0))
+                .text_size(crate::ui::fpx(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .tabular_nums()
                 .text_color(move || {

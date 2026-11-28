@@ -60,40 +60,55 @@ fn navigates_timers_clocks_habits_analytics_vault_sync_and_command_palette() -> 
     let mut app = start_desktop();
     app.wait_for("Today")?;
 
-    // Timers: Multi-Timer, Routines, Stopwatch
+    // Direct Clock & Time sidebar items (matching Windows Clock: Timers, Alarm, Stopwatch, World Clock)
     app.press("label:Timers")?;
     app.wait_for("Multi-Timer Grid")?;
     app.press("Chained Routines / HIIT")?;
     app.wait_for("Morning Clarity Routine")?;
-    app.press("Precision Stopwatch")?;
+
+    app.press("label:Stopwatch")?;
     app.wait_for("text:00:00.00")?;
 
-    // Clocks: World Clock, Desk Clock, Alarms, Milestones
-    app.press("Clocks")?;
+    app.press("label:Alarm")?;
+    app.wait_for("Morning Rise (Math Mission)")?;
+
+    app.press("label:World Clock >> nth=0")?;
     app.wait_for("World Clock")?;
     app.press("Desk Clock")?;
     app.wait_for("Swiss Analog")?;
-    app.press("Alarms & Missions")?;
-    app.wait_for("Morning Rise (Math Mission)")?;
     app.press("Milestones")?;
     app.wait_for("Ecclesia 1.0 Public Release")?;
 
     // Habits
-    app.press("Habits")?;
+    app.press("label:Habits")?;
     app.wait_for("Morning Deep Work (40-Day Challenge)")?;
 
     // Analytics
-    app.press("Analytics")?;
+    app.press("label:Analytics")?;
     app.wait_for("Markdown")?;
 
-    // Vault & Sync: 6-theme switch, 7-icon switcher, ECSP v1 encrypted sync, and App Lock curtain
-    app.press("Vault & Sync")?;
+    // Dedicated EcclesiaPDF-style Settings: Theme, Overall UI Scale, App Font Size, and 7-Icon Switcher
+    app.press("label:Settings")?;
+    app.wait_for("Appearance & Icon")?;
     app.press("label:Theme Forge")?;
     app.wait_for("Forge")?;
+    app.press("100%")?;
+    app.press("+5%")?;
+    app.wait_for("105%")?;
+    app.press("100%")?;
+    app.press("14 pt")?;
+    app.press("A+")?;
+    app.wait_for("15 pt")?;
+    app.press("14 pt")?;
+    app.press("label:Theme Paper")?;
     app.press("label:App Icon Meridian Hourglass")?;
     app.wait_for("Active: Meridian Hourglass")?;
     app.press("label:App Icon Swiss Chronometer")?;
     app.wait_for("Active: Swiss Chronometer")?;
+    app.press("Close")?;
+
+    // Vault & Sync: ECSP v1 encrypted sync and App Lock curtain
+    app.press("label:Vault & Sync")?;
     app.press("Run Encrypted Sync Cycle")?;
     app.press("Lock Vault Now")?;
     app.wait_for("Ecclesia Vault Locked")?;

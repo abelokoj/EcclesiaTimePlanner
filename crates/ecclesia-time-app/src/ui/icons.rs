@@ -33,6 +33,14 @@ pub(crate) enum IconKind {
     Search,
     /// Lock padlock.
     Lock,
+    /// Alarm bell (Alarms & Wake-Up Missions).
+    Bell,
+    /// Precision stopwatch (Stopwatch).
+    Stopwatch,
+    /// Meridian globe (World Clock).
+    Globe,
+    /// Settings sliders / gear (Settings).
+    Settings,
 }
 
 /// Draws a crisp `size × size` vector line icon tinted with `stroke`.
@@ -152,6 +160,72 @@ pub(crate) fn icon(
                 .stroke()
                 .begin_path()
                 .arc(10.0 * s, 8.0 * s, 3.0 * s, std::f32::consts::PI, TAU)
+                .stroke(),
+            IconKind::Bell => p
+                .begin_path()
+                .arc(10.0 * s, 8.8 * s, 4.6 * s, std::f32::consts::PI, TAU)
+                .line_to(15.6 * s, 14.5 * s)
+                .line_to(4.4 * s, 14.5 * s)
+                .close_path()
+                .stroke()
+                .begin_path()
+                .move_to(8.2 * s, 16.8 * s)
+                .line_to(11.8 * s, 16.8 * s)
+                .stroke(),
+            IconKind::Stopwatch => p
+                .begin_path()
+                .move_to(8.0 * s, 2.4 * s)
+                .line_to(12.0 * s, 2.4 * s)
+                .move_to(10.0 * s, 2.4 * s)
+                .line_to(10.0 * s, 4.6 * s)
+                .move_to(14.8 * s, 5.4 * s)
+                .line_to(16.2 * s, 4.0 * s)
+                .stroke()
+                .begin_path()
+                .arc(10.0 * s, 11.4 * s, 6.2 * s, 0.0, TAU)
+                .stroke()
+                .begin_path()
+                .move_to(10.0 * s, 11.4 * s)
+                .line_to(10.0 * s, 7.6 * s)
+                .stroke(),
+            IconKind::Globe => p
+                .begin_path()
+                .arc(10.0 * s, 10.0 * s, 7.2 * s, 0.0, TAU)
+                .stroke()
+                .begin_path()
+                .move_to(2.8 * s, 10.0 * s)
+                .line_to(17.2 * s, 10.0 * s)
+                .move_to(10.0 * s, 2.8 * s)
+                .line_to(10.0 * s, 17.2 * s)
+                .stroke()
+                .begin_path()
+                .arc(10.0 * s, 10.0 * s, 3.8 * s, -1.2, 1.2)
+                .stroke()
+                .begin_path()
+                .arc(
+                    10.0 * s,
+                    10.0 * s,
+                    3.8 * s,
+                    std::f32::consts::PI - 1.2,
+                    std::f32::consts::PI + 1.2,
+                )
+                .stroke(),
+            IconKind::Settings => p
+                .begin_path()
+                .arc(10.0 * s, 10.0 * s, 3.0 * s, 0.0, TAU)
+                .stroke()
+                .begin_path()
+                .arc(10.0 * s, 10.0 * s, 6.6 * s, 0.0, TAU)
+                .stroke()
+                .begin_path()
+                .move_to(10.0 * s, 1.8 * s)
+                .line_to(10.0 * s, 3.4 * s)
+                .move_to(10.0 * s, 16.6 * s)
+                .line_to(10.0 * s, 18.2 * s)
+                .move_to(1.8 * s, 10.0 * s)
+                .line_to(3.4 * s, 10.0 * s)
+                .move_to(16.6 * s, 10.0 * s)
+                .line_to(18.2 * s, 10.0 * s)
                 .stroke(),
         }
     })

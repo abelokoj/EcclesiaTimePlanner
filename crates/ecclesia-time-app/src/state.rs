@@ -20,10 +20,16 @@ use ecclesia_time_core::{
     Priority, Project, ProjectMode, RichTask, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry,
     TimeLogSource,
 };
-use ecclesia_time_platform::{AppIconId, NotificationPrivacy, load_saved_app_icon};
+use ecclesia_time_platform::{
+    AppIconId, NotificationPrivacy, load_saved_app_icon, local_app_data_dir,
+};
 use nsh_core::prelude::*;
+use serde::{Deserialize, Serialize};
 
-use crate::ui::theme::ThemeId;
+use crate::ui::{
+    DEFAULT_FONT_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX,
+    MIN_UI_SCALE_PCT, set_current_font_px, theme::ThemeId,
+};
 
 /// Top-level workspace navigation sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -35,28 +41,58 @@ pub(crate) enum NavSection {
     Tasks,
     /// Deep Focus studio: Pomodoro/Flowtime dial, Focus Garden, Ambient Soundscape Mixer.
     Focus,
-    /// Multi-Timer Grid, Chained Routines/HIIT, and Precision Stopwatch.
+    /// Multi-Timer Grid & Chained Routines / HIIT.
     Timers,
-    /// World Clock, Timezone Overlap Scrubber, Desk Clock, Alarms & Missions, Milestones.
-    Clocks,
+    /// Alarms, 6 Wake-Up Dismissal Missions, Sleep Cycle Advisor & Nag Cascade.
+    Alarms,
+    /// Centisecond Precision Stopwatch & Lap Analytics.
+    Stopwatch,
+    /// Offline IANA World Clock, 24h Overlap Scrubber, Desk Clock & Milestones.
+    WorldClock,
     /// Streakpaper-grade Habits & Fixed-Period Challenges.
     Habits,
     /// Local Time Analytics & CSV/JSON/Markdown Reports.
     Analytics,
-    /// Zero-Knowledge Vault, ECSP v1 Multi-Backend Sync, Calendar Interop, and Settings.
+    /// Zero-Knowledge Vault, ECSP v1 Multi-Backend Sync & Network/Crypto Inspector.
     VaultSync,
 }
 
 impl NavSection {
-    /// All navigation sections in rail order.
+    /// Planner workspaces displayed in the primary sidebar group.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 8] {
+    pub(crate) const fn planner_sections() -> [Self; 5] {
+        [
+            Self::Today,
+            Self::Tasks,
+            Self::Focus,
+            Self::Habits,
+            Self::Analytics,
+        ]
+    }
+
+    /// Direct Clock & Time workspaces displayed in the secondary sidebar group
+    /// (matching Windows Clock's first-class sidebar access: Timers, Alarm, Stopwatch, World Clock).
+    #[must_use]
+    pub(crate) const fn clock_sections() -> [Self; 4] {
+        [
+            Self::Timers,
+            Self::Alarms,
+            Self::Stopwatch,
+            Self::WorldClock,
+        ]
+    }
+
+    /// All navigation sections in Command Palette traversal order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 10] {
         [
             Self::Today,
             Self::Tasks,
             Self::Focus,
             Self::Timers,
-            Self::Clocks,
+            Self::Alarms,
+            Self::Stopwatch,
+            Self::WorldClock,
             Self::Habits,
             Self::Analytics,
             Self::VaultSync,
@@ -71,7 +107,9 @@ impl NavSection {
             Self::Tasks => "Tasks",
             Self::Focus => "Focus",
             Self::Timers => "Timers",
-            Self::Clocks => "Clocks",
+            Self::Alarms => "Alarm",
+            Self::Stopwatch => "Stopwatch",
+            Self::WorldClock => "World Clock",
             Self::Habits => "Habits",
             Self::Analytics => "Analytics",
             Self::VaultSync => "Vault & Sync",
@@ -108,6 +146,12 @@ pub(crate) struct WorldCityPin {
 pub(crate) struct AppStore {
     /// Active runtime theme (6 editorial/horological palettes).
     pub(crate) theme: Signal<ThemeId>,
+    /// Overall application UI scale percentage (`80..=140`, default `100%`).
+    pub(crate) ui_scale_pct: Signal<u16>,
+    /// Separate base app font size in logical points (`11..=22`, default `14 pt`).
+    pub(crate) font_size_px: Signal<u16>,
+    /// Monotonic trigger incremented whenever any surface asks to open the Settings window.
+    pub(crate) settings_open_tick: Signal<u64>,
     /// Selected desktop/mobile app icon preset (7 bundled horological icons, device-local).
     pub(crate) app_icon: Signal<AppIconId>,
     /// Honest platform status message returned after applying an app icon change.
@@ -164,6 +208,18 @@ pub(crate) struct AppStore {
     pub(crate) time_logs: Signal<Vec<TimeLogEntry>>,
     /// Notification lock-screen privacy level.
     pub(crate) notification_privacy: Signal<NotificationPrivacy>,
+    /// Whether clock displays use 24-hour (`14:30`) rather than 12-hour (`2:30 PM`) format.
+    pub(crate) use_24h_clock: Signal<bool>,
+    /// Whether calendars and habit grids begin the week on Monday (`true`) or Sunday (`false`).
+    pub(crate) week_starts_monday: Signal<bool>,
+    /// Strict Offline Mode (`AGENTS.md` D9): prevents initializing any outbound network stacks.
+    pub(crate) strict_offline_mode: Signal<bool>,
+    /// Inactivity auto-lock timeout in minutes (`None` disables automatic vault locking).
+    pub(crate) auto_lock_minutes: Signal<Option<u16>>,
+    /// Whether synthesized focus/timer chimes are enabled.
+    pub(crate) chimes_enabled: Signal<bool>,
+    /// Reduced motion accessibility preference (`DESIGN.md` §4).
+    pub(crate) reduced_motion: Signal<bool>,
     /// Whether the zero-knowledge vault screen lock curtain is engaged.
     pub(crate) vault_locked: Signal<bool>,
     /// Vault identity fingerprint hex (derived from real BIP-39 + HKDF-SHA256).
@@ -196,7 +252,16 @@ impl AppStore {
     /// interactive data across every feature surface.
     #[must_use]
     pub(crate) fn create() -> Self {
-        let initial_theme = if dark() { ThemeId::Ink } else { ThemeId::Paper };
+        let saved_prefs = PersistedPrefs::load();
+        let initial_theme = saved_prefs
+            .theme
+            .unwrap_or_else(|| if dark() { ThemeId::Ink } else { ThemeId::Paper });
+        let initial_scale = saved_prefs
+            .ui_scale_pct
+            .clamp(MIN_UI_SCALE_PCT, MAX_UI_SCALE_PCT);
+        let initial_font = saved_prefs.font_size_px.clamp(MIN_FONT_PX, MAX_FONT_PX);
+        set_current_font_px(initial_font);
+
         let today = NaiveDay::try_new(2026, 11, 28).expect("2026-11-28 is a valid date");
         let now = now_instant();
 
@@ -217,6 +282,9 @@ impl AppStore {
 
         Self {
             theme: signal(initial_theme),
+            ui_scale_pct: signal(initial_scale),
+            font_size_px: signal(initial_font),
+            settings_open_tick: signal(0),
             app_icon: signal(load_saved_app_icon()),
             app_icon_status: signal(None),
             section: signal(NavSection::Today),
@@ -227,7 +295,7 @@ impl AppStore {
             quick_add_text: signal(String::new()),
             task_graph: signal(build_initial_task_graph(today)),
             time_blocks: signal(build_initial_time_blocks()),
-            daily_capacity_min: signal(360),
+            daily_capacity_min: signal(saved_prefs.daily_capacity_min.clamp(120, 720)),
             focus_timer: signal(FocusTimer::new(FocusPreset::Pomodoro)),
             focus_intention: signal(
                 "Ship zero-knowledge encrypted sync & horological UI".to_owned(),
@@ -263,7 +331,13 @@ impl AppStore {
             milestones: signal(build_initial_milestones()),
             habits: signal(build_initial_habits(today)),
             time_logs: signal(build_initial_time_logs(now)),
-            notification_privacy: signal(NotificationPrivacy::RedactedWhenLocked),
+            notification_privacy: signal(saved_prefs.notification_privacy),
+            use_24h_clock: signal(saved_prefs.use_24h_clock),
+            week_starts_monday: signal(saved_prefs.week_starts_monday),
+            strict_offline_mode: signal(saved_prefs.strict_offline_mode),
+            auto_lock_minutes: signal(saved_prefs.auto_lock_minutes),
+            chimes_enabled: signal(saved_prefs.chimes_enabled),
+            reduced_motion: signal(saved_prefs.reduced_motion),
             vault_locked: signal(false),
             vault_id_short: signal(vault_id_short),
             recovery_phrase_preview: signal(demo_phrase),
@@ -323,6 +397,30 @@ impl AppStore {
         }
     }
 
+    /// Requests opening (or focusing) the dedicated EcclesiaPDF-style Settings window.
+    pub(crate) fn open_settings(&self) {
+        self.settings_open_tick
+            .update(|tick| *tick = tick.saturating_add(1));
+    }
+
+    /// Saves non-sensitive UI & schedule preferences immediately to local `settings.json`.
+    pub(crate) fn persist_settings(&self) {
+        let prefs = PersistedPrefs {
+            theme: Some(self.theme.get_untracked()),
+            ui_scale_pct: self.ui_scale_pct.get_untracked(),
+            font_size_px: self.font_size_px.get_untracked(),
+            daily_capacity_min: self.daily_capacity_min.get_untracked(),
+            use_24h_clock: self.use_24h_clock.get_untracked(),
+            week_starts_monday: self.week_starts_monday.get_untracked(),
+            notification_privacy: self.notification_privacy.get_untracked(),
+            strict_offline_mode: self.strict_offline_mode.get_untracked(),
+            auto_lock_minutes: self.auto_lock_minutes.get_untracked(),
+            chimes_enabled: self.chimes_enabled.get_untracked(),
+            reduced_motion: self.reduced_motion.get_untracked(),
+        };
+        prefs.save();
+    }
+
     /// Allocates the next monotonic entity ID.
     pub(crate) fn alloc_id(&self) -> u64 {
         let mut allocated = 0_u64;
@@ -331,6 +429,72 @@ impl AppStore {
             *id = id.saturating_add(1);
         });
         allocated
+    }
+}
+
+/// Non-sensitive device-local preferences persisted immediately to `settings.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct PersistedPrefs {
+    theme: Option<ThemeId>,
+    ui_scale_pct: u16,
+    font_size_px: u16,
+    daily_capacity_min: u32,
+    use_24h_clock: bool,
+    week_starts_monday: bool,
+    notification_privacy: NotificationPrivacy,
+    strict_offline_mode: bool,
+    auto_lock_minutes: Option<u16>,
+    chimes_enabled: bool,
+    reduced_motion: bool,
+}
+
+impl Default for PersistedPrefs {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            ui_scale_pct: DEFAULT_UI_SCALE_PCT,
+            font_size_px: DEFAULT_FONT_PX,
+            daily_capacity_min: 360,
+            use_24h_clock: true,
+            week_starts_monday: true,
+            notification_privacy: NotificationPrivacy::RedactedWhenLocked,
+            strict_offline_mode: false,
+            auto_lock_minutes: Some(15),
+            chimes_enabled: true,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl PersistedPrefs {
+    fn path() -> Option<std::path::PathBuf> {
+        local_app_data_dir().map(|dir| dir.join("settings.json"))
+    }
+
+    fn load() -> Self {
+        let Some(path) = Self::path() else {
+            return Self::default();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 }
 

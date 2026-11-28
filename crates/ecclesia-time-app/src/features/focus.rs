@@ -77,13 +77,13 @@ fn focus_header(store: AppStore) -> impl IntoElement {
                 .gap(px(4.0))
                 .child(
                     text("Deep Focus")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text("Drift-free Pomodoro & Flowtime studio, procedural soundscapes, and offline Focus Garden.")
-                        .text_size(px(14.0))
+                        .text_size(crate::ui::fpx(14.0))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -121,7 +121,7 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                         }))
                         .child(
                             text("Horological Focus Dial")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         ),
@@ -233,7 +233,7 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                 .gap(px(6.0))
                 .child(
                     text("Pre-session Intention")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_70),
                 )
@@ -345,7 +345,7 @@ fn soundscape_studio_card(
                 .gap(px(10.0))
                 .child(
                     text("Ambient Soundscape Studio")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -420,7 +420,7 @@ fn soundscape_studio_card(
                 .gap(px(8.0))
                 .child(
                     text("Procedural Noise")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_70),
                 )
@@ -453,7 +453,7 @@ fn soundscape_studio_card(
                 .gap(px(8.0))
                 .child(
                     text("Binaural Focus Band")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_70),
                 )
@@ -506,7 +506,7 @@ fn soundscape_studio_card(
                             band.beat_hz()
                         )
                     })
-                    .text_size(px(12.5))
+                    .text_size(crate::ui::fpx(12.5))
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink_70),
                 )
@@ -555,7 +555,7 @@ fn soundscape_studio_card(
                                             }
                                         })
                                     })
-                                    .text_size(px(12.0))
+                                    .text_size(crate::ui::fpx(12.0))
                                     .tabular_nums()
                                     .text_color(move || theme.get().palette().ink_70),
                                 ),
@@ -618,7 +618,7 @@ fn focus_garden_card(store: AppStore) -> impl IntoElement {
                 .gap(px(10.0))
                 .child(
                     text("Offline Focus Garden")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -640,7 +640,7 @@ fn focus_garden_card(store: AppStore) -> impl IntoElement {
                         text(
                             "Complete a focus session to grow your first offline garden specimen.",
                         )
-                        .text_size(px(13.0))
+                        .text_size(crate::ui::fpx(13.0))
                         .text_color(move || theme.get().palette().ink_55),
                     )
                     .into_element();
@@ -660,7 +660,7 @@ fn focus_garden_card(store: AppStore) -> impl IntoElement {
                     });
                     let reflection_node = (!log.reflection.trim().is_empty()).then(|| {
                         text(log.reflection)
-                            .text_size(px(12.0))
+                            .text_size(crate::ui::fpx(12.0))
                             .text_color(move || theme.get().palette().ink_55)
                     });
 
@@ -682,7 +682,7 @@ fn focus_garden_card(store: AppStore) -> impl IntoElement {
                                 .gap(px(10.0))
                                 .child(
                                     text(log.intention)
-                                        .text_size(px(13.5))
+                                        .text_size(crate::ui::fpx(13.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(move || theme.get().palette().ink),
                                 )
@@ -700,7 +700,7 @@ fn focus_garden_card(store: AppStore) -> impl IntoElement {
                                 .gap(px(8.0))
                                 .child(
                                     text(duration_summary)
-                                        .text_size(px(12.0))
+                                        .text_size(crate::ui::fpx(12.0))
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink_70),
                                 )

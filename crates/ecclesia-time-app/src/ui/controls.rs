@@ -70,7 +70,7 @@ pub(crate) fn ec_button(
         })
         .child(
             text(label)
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     let p = theme.get().palette();
@@ -98,7 +98,7 @@ pub(crate) fn ec_input(
         .caret_color(move || theme.get().palette().accent)
         .h(px(38.0))
         .px(px(12.0))
-        .text_size(px(13.5))
+        .text_size(crate::ui::fpx(13.5))
         .text_color(move || theme.get().palette().ink)
         .bg(move || theme.get().palette().well)
         .rounded(px(radius::CONTROL))
@@ -134,7 +134,7 @@ pub(crate) fn ec_pill_tab(
         })
         .child(
             text(label)
-                .text_size(px(12.5))
+                .text_size(crate::ui::fpx(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     let p = theme.get().palette();
@@ -177,7 +177,7 @@ pub(crate) fn ec_badge(
         })
         .child(
             text(label)
-                .text_size(px(11.0))
+                .text_size(crate::ui::fpx(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .tabular_nums()
                 .text_color(move || {
@@ -276,7 +276,7 @@ pub(crate) fn ec_theme_chip(theme: Signal<ThemeId>, candidate: ThemeId) -> impl 
         )
         .child(
             text(candidate.label())
-                .text_size(px(12.5))
+                .text_size(crate::ui::fpx(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme.get().palette().ink),
         )
@@ -374,7 +374,7 @@ pub(crate) fn ec_task_row(
                         .gap(px(3.0))
                         .child(
                             text(spec.title)
-                                .text_size(px(14.0))
+                                .text_size(crate::ui::fpx(14.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || {
                                     let p = theme.get().palette();
@@ -388,13 +388,13 @@ pub(crate) fn ec_task_row(
                                 .gap(px(8.0))
                                 .child(spec.time_slot.map(|slot| {
                                     text(slot)
-                                        .text_size(px(11.5))
+                                        .text_size(crate::ui::fpx(11.5))
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink_55)
                                 }))
                                 .child(
                                     text(spec.project)
-                                        .text_size(px(11.5))
+                                        .text_size(crate::ui::fpx(11.5))
                                         .text_color(move || theme.get().palette().ink_55),
                                 ),
                         ),

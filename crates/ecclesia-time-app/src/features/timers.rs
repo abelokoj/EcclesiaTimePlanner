@@ -23,18 +23,20 @@ use crate::ui::{
 
 /// Active sub-view inside the Timers & Intervals screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum TimersSubView {
+pub(crate) enum TimersSubView {
     #[default]
     MultiTimer,
     Routines,
     Stopwatch,
 }
 
-/// Timers & Intervals workspace featuring a sub-view switcher across Multi-Timer Grid,
-/// Chained Routines / HIIT, and Precision Stopwatch.
-pub(crate) fn timers_view(store: AppStore) -> impl IntoElement {
+/// Renders the Timers & Intervals workspace starting directly on `initial_tab`.
+pub(crate) fn timers_view_with_tab(
+    store: AppStore,
+    initial_tab: TimersSubView,
+) -> impl IntoElement {
     let theme = store.theme;
-    let sub_view = signal(TimersSubView::MultiTimer);
+    let sub_view = signal(initial_tab);
     let loaded_chain: Signal<Option<RoutineChain>> = signal(None);
 
     // Automatically advance active routines when `clock_now` crosses a step boundary.
@@ -101,13 +103,13 @@ fn timers_header(store: AppStore) -> impl IntoElement {
                 .gap(px(4.0))
                 .child(
                     text("Timers & Intervals")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text("Concurrent countdowns, drift-free chained routines & HIIT, and centisecond lap timing.")
-                        .text_size(px(14.0))
+                        .text_size(crate::ui::fpx(14.0))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -155,7 +157,7 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                         .gap(px(10.0))
                         .child(
                             text("Quick-Add Presets")
-                                .text_size(px(16.0))
+                                .text_size(crate::ui::fpx(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
@@ -212,7 +214,7 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
             move || {
                 ec_card(theme).w_full().child(
                     text("No countdown timers on the board. Add one from the presets above.")
-                        .text_size(px(13.5))
+                        .text_size(crate::ui::fpx(13.5))
                         .text_color(move || theme.get().palette().ink_55),
                 )
             },
@@ -268,7 +270,7 @@ fn timer_card(store: AppStore, id: TimerId) -> impl IntoElement {
                                         .unwrap_or_default()
                                 })
                             })
-                            .text_size(px(15.0))
+                            .text_size(crate::ui::fpx(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || theme.get().palette().ink),
                         ),
@@ -299,7 +301,7 @@ fn timer_card(store: AppStore, id: TimerId) -> impl IntoElement {
                                 .unwrap_or_else(|| "00:00".to_owned())
                         })
                     })
-                    .text_size(px(34.0))
+                    .text_size(crate::ui::fpx(34.0))
                     .font_weight(FontWeight::BOLD)
                     .tabular_nums()
                     .text_color(move || {
@@ -322,7 +324,7 @@ fn timer_card(store: AppStore, id: TimerId) -> impl IntoElement {
                                 .unwrap_or_default()
                         })
                     })
-                    .text_size(px(12.0))
+                    .text_size(crate::ui::fpx(12.0))
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink_55),
                 ),
@@ -424,7 +426,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                     text(move || {
                                         store.routine_runner.with(|r| r.name().to_owned())
                                     })
-                                    .text_size(px(17.0))
+                                    .text_size(crate::ui::fpx(17.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || theme.get().palette().ink),
                                 )
@@ -440,7 +442,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                             )
                                         })
                                     })
-                                    .text_size(px(12.5))
+                                    .text_size(crate::ui::fpx(12.5))
                                     .tabular_nums()
                                     .text_color(move || theme.get().palette().ink_55),
                                 ),
@@ -486,7 +488,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                     None => "Routine Completed".to_owned(),
                                 })
                             })
-                            .text_size(px(18.0))
+                            .text_size(crate::ui::fpx(18.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink),
@@ -506,7 +508,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                     }
                                 })
                             })
-                            .text_size(px(44.0))
+                            .text_size(crate::ui::fpx(44.0))
                             .font_weight(FontWeight::BOLD)
                             .tabular_nums()
                             .text_color(move || {
@@ -637,7 +639,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                         .justify_between()
                         .child(
                             text("Step Queue")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
@@ -704,7 +706,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                             .into_element()
                                         } else {
                                             text(format!("{:02}", idx + 1))
-                                                .text_size(px(12.0))
+                                                .text_size(crate::ui::fpx(12.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .tabular_nums()
                                                 .text_color(move || {
@@ -719,7 +721,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                                 .gap(px(2.0))
                                                 .child(
                                                     text(step_title)
-                                                        .text_size(px(13.5))
+                                                        .text_size(crate::ui::fpx(13.5))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .tabular_nums()
                                                         .text_color(move || {
@@ -727,9 +729,13 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                                             if is_done { p.ink_55 } else { p.ink }
                                                         }),
                                                 )
-                                                .child(text(meta).text_size(px(11.5)).text_color(
-                                                    move || theme.get().palette().ink_55,
-                                                )),
+                                                .child(
+                                                    text(meta)
+                                                        .text_size(crate::ui::fpx(11.5))
+                                                        .text_color(move || {
+                                                            theme.get().palette().ink_55
+                                                        }),
+                                                ),
                                         ),
                                 )
                                 .child(ec_badge(
@@ -808,7 +814,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                         .justify_between()
                         .child(
                             text("Precision Stopwatch")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
@@ -830,7 +836,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                 let now = store.clock_now.get();
                                 store.stopwatch.with(|sw| sw.format_mm_ss_cc(now))
                             })
-                            .text_size(px(56.0))
+                            .text_size(crate::ui::fpx(56.0))
                             .font_weight(FontWeight::BOLD)
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink),
@@ -845,7 +851,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                     )
                                 })
                             })
-                            .text_size(px(13.5))
+                            .text_size(crate::ui::fpx(13.5))
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink_55),
                         ),
@@ -941,7 +947,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                         .justify_between()
                         .child(
                             text("Lap Splits")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
@@ -964,7 +970,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                 .bg(move || theme.get().palette().well)
                                 .child(
                                     text("Press Lap while timing to record splits and live fastest/slowest/average stats.")
-                                        .text_size(px(13.0))
+                                        .text_size(crate::ui::fpx(13.0))
                                         .text_color(move || theme.get().palette().ink_55),
                                 )
                                 .into_element();
@@ -1011,7 +1017,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                             .gap(px(8.0))
                                             .child(
                                                 text(title)
-                                                    .text_size(px(13.0))
+                                                    .text_size(crate::ui::fpx(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .tabular_nums()
                                                     .text_color(move || theme.get().palette().ink),
@@ -1024,14 +1030,14 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                             .gap(px(2.0))
                                             .child(
                                                 text(split_text)
-                                                    .text_size(px(13.5))
+                                                    .text_size(crate::ui::fpx(13.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .tabular_nums()
                                                     .text_color(move || theme.get().palette().ink),
                                             )
                                             .child(
                                                 text(format!("Total {total_text}"))
-                                                    .text_size(px(11.0))
+                                                    .text_size(crate::ui::fpx(11.0))
                                                     .tabular_nums()
                                                     .text_color(move || {
                                                         theme.get().palette().ink_55
@@ -1063,13 +1069,13 @@ fn metric_well(
         .gap(px(4.0))
         .child(
             text(label)
-                .text_size(px(11.5))
+                .text_size(crate::ui::fpx(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme.get().palette().ink_55),
         )
         .child(
             text(value)
-                .text_size(px(16.0))
+                .text_size(crate::ui::fpx(16.0))
                 .font_weight(FontWeight::BOLD)
                 .tabular_nums()
                 .text_color(move || {

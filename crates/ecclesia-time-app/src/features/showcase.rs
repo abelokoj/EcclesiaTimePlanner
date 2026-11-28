@@ -123,7 +123,7 @@ fn nav_rail(theme: Signal<ThemeId>, active: Signal<Section>) -> impl IntoElement
                 }))
                 .child(
                     text("Ecclesia")
-                        .text_size(px(16.0))
+                        .text_size(crate::ui::fpx(16.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 ),
@@ -172,7 +172,7 @@ fn nav_rail(theme: Signal<ThemeId>, active: Signal<Section>) -> impl IntoElement
                 }))
                 .child(
                     text(section.label())
-                        .text_size(px(13.5))
+                        .text_size(crate::ui::fpx(13.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || {
                             let p = theme.get().palette();
@@ -199,7 +199,7 @@ fn nav_rail(theme: Signal<ThemeId>, active: Signal<Section>) -> impl IntoElement
                 }))
                 .child(
                     text("Local-First Vault")
-                        .text_size(px(11.5))
+                        .text_size(crate::ui::fpx(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme.get().palette().ink_70),
                 ),
@@ -217,13 +217,13 @@ fn header_bar(theme: Signal<ThemeId>, active: Signal<Section>) -> impl IntoEleme
                 .gap(px(4.0))
                 .child(
                     text(move || format!("Ecclesia Time Planner — {}", active.get().label()))
-                        .text_size(px(26.0))
+                        .text_size(crate::ui::fpx(26.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text("Private, local-first horological workspace · Phase 0 Design System")
-                        .text_size(px(13.5))
+                        .text_size(crate::ui::fpx(13.5))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -262,7 +262,7 @@ fn focus_panel(
                 .justify_between()
                 .child(
                     text("Deep Focus")
-                        .text_size(px(16.0))
+                        .text_size(crate::ui::fpx(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -302,7 +302,7 @@ fn focus_panel(
                         .active(|s| s.opacity(0.8))
                         .child(
                             text(preset.short_label())
-                                .text_size(px(12.0))
+                                .text_size(crate::ui::fpx(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .tabular_nums()
                                 .text_color(move || {
@@ -381,7 +381,7 @@ fn today_slate_panel(theme: Signal<ThemeId>, tasks: Signal<Vec<TaskItem>>) -> im
                 .gap(px(12.0))
                 .child(
                     text("Today's Slate")
-                        .text_size(px(16.0))
+                        .text_size(crate::ui::fpx(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )

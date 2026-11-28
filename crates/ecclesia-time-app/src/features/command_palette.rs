@@ -23,7 +23,9 @@ const fn nav_icon(section: NavSection) -> IconKind {
         NavSection::Tasks => IconKind::CheckSquare,
         NavSection::Focus => IconKind::Target,
         NavSection::Timers => IconKind::Timer,
-        NavSection::Clocks => IconKind::Clock,
+        NavSection::Alarms => IconKind::Bell,
+        NavSection::Stopwatch => IconKind::Stopwatch,
+        NavSection::WorldClock => IconKind::Globe,
         NavSection::Habits => IconKind::Flame,
         NavSection::Analytics => IconKind::BarChart,
         NavSection::VaultSync => IconKind::Shield,
@@ -81,6 +83,13 @@ fn execute_query_submit(store: AppStore, raw: &str) {
             store.command_open.set(false);
             return;
         }
+    }
+
+    if query.contains("setting") || query.contains("scale") || query.contains("font") {
+        store.command_query.set(String::new());
+        store.command_open.set(false);
+        store.open_settings();
+        return;
     }
 
     if query.contains("pomodoro") || query.contains("25m") {
@@ -196,7 +205,7 @@ fn time_math_banner(store: AppStore) -> impl IntoElement {
                                 }))
                                 .child(
                                     text("Time Math Result")
-                                        .text_size(px(12.5))
+                                        .text_size(crate::ui::fpx(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme.get().palette().accent),
                                 ),
@@ -209,14 +218,14 @@ fn time_math_banner(store: AppStore) -> impl IntoElement {
                 )
                 .child(
                     text(result.display)
-                        .text_size(px(24.0))
+                        .text_size(crate::ui::fpx(24.0))
                         .font_weight(FontWeight::BOLD)
                         .tabular_nums()
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text(result.detail)
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .tabular_nums()
                         .text_color(move || theme.get().palette().ink_70),
                 ),
@@ -231,7 +240,7 @@ fn quick_actions_row(store: AppStore) -> impl IntoElement {
         .gap(px(8.0))
         .child(
             text("Quick Actions")
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme.get().palette().ink_70),
         )
@@ -267,7 +276,7 @@ fn navigation_grid(store: AppStore) -> impl IntoElement {
         .gap(px(8.0))
         .child(
             text("Jump to Workspace")
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme.get().palette().ink_70),
         )
@@ -334,7 +343,7 @@ fn navigation_grid(store: AppStore) -> impl IntoElement {
                         }))
                         .child(
                             text(section.label())
-                                .text_size(px(13.0))
+                                .text_size(crate::ui::fpx(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || {
                                     let p = theme.get().palette();
@@ -352,7 +361,7 @@ fn theme_strip(store: AppStore) -> impl IntoElement {
         .gap(px(8.0))
         .child(
             text("Switch Theme")
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme.get().palette().ink_70),
         )

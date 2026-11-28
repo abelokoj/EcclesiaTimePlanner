@@ -139,7 +139,7 @@ try {
             [void] (Invoke-Com $v 'Close')
             return $bytes
         }
-        foreach ($bn in @{ BannerSide = @(164, 312); TopBanner = @(493, 58) }.GetEnumerator()) {
+        foreach ($bn in @{ BannerSide = @(165, 351); TopBanner = @(496, 59) }.GetEnumerator()) {
             $bmp = Read-BinaryBytes $bn.Key
             $bmOk = ($bmp.Length -ge 54 -and $bmp[0] -eq 0x42 -and $bmp[1] -eq 0x4D)
             $bw = if ($bmOk) { [BitConverter]::ToInt32($bmp, 18) } else { 0 }

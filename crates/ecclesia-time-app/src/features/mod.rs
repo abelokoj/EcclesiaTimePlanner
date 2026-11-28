@@ -1,10 +1,11 @@
-//! Application feature screens covering all 8 workspaces + Command Palette.
+//! Application feature screens covering all workspaces, Settings, and Command Palette.
 
 pub(crate) mod analytics;
 pub(crate) mod clocks;
 pub(crate) mod command_palette;
 pub(crate) mod focus;
 pub(crate) mod habits;
+pub(crate) mod settings;
 pub(crate) mod tasks;
 pub(crate) mod timers;
 pub(crate) mod today;

@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub use app_icon::{
     ALL_APP_ICONS, AppIconApplyReport, AppIconError, AppIconGroup, AppIconId, AppIconNote,
-    apply_app_icon, current_app_icon, load_saved_app_icon, restore_saved_app_icon_on_startup,
-    save_app_icon_choice,
+    apply_app_icon, current_app_icon, load_saved_app_icon, local_app_data_dir,
+    restore_saved_app_icon_on_startup, save_app_icon_choice,
 };
 
 pub use os::{

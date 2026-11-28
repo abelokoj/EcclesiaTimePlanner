@@ -261,16 +261,16 @@ function Draw-ScaledIconOverRgb24(
     }
 }
 
-# Branded Welcome/Exit left sidebar (164x312): Deep Cobalt-Obsidian gradient, horological hour ticks, brass divider, and 124x124 Swiss Chronometer emblem.
+# Branded Welcome/Exit left sidebar (165x351 -> exact 110:234 MSI Dialog Unit ratio so the clock dial is 100% circular!).
 function New-BannerSideBmp([string] $path, [hashtable] $iconRgba) {
-    $w = 164; $h = 312
+    $w = 165; $h = 351
     $rgb = New-Object byte[] ($w * $h * 3)
     for ($y = 0; $y -lt $h; $y++) {
         $t = $y / [double]($h - 1)
         $bgR = [int][math]::Round(20 + (34 - 20) * $t)
         $bgG = [int][math]::Round(28 + (52 - 28) * $t)
         $bgB = [int][math]::Round(58 + (116 - 58) * $t)
-        $isRule = ($y -ge 36 -and $y -le 276 -and (($y - 36) % 24) -eq 0)
+        $isRule = ($y -ge 40 -and $y -le 311 -and (($y - 40) % 27) -eq 0)
         for ($x = 0; $x -lt $w; $x++) {
             $d = ($y * $w + $x) * 3
             if ($x -eq ($w - 1)) {
@@ -289,14 +289,14 @@ function New-BannerSideBmp([string] $path, [hashtable] $iconRgba) {
         }
     }
     if ($null -ne $iconRgba) {
-        Draw-ScaledIconOverRgb24 $rgb $w $h $iconRgba 19 72 124 $true
+        Draw-ScaledIconOverRgb24 $rgb $w $h $iconRgba 20 96 124 $true
     }
     Write-Rgb24Bmp $path $w $h $rgb
 }
 
-# Branded Interior top banner (493x58): Warm Paper (#F7F5F0) + Royal Cobalt (#3B5BDB) left bar + brass hairline + 44x44 Swiss Chronometer emblem.
+# Branded Interior top banner (496x59 -> exact 370:44 MSI Dialog Unit ratio so the 44x44 emblem stays 1:1 square).
 function New-TopBannerBmp([string] $path, [hashtable] $iconRgba) {
-    $w = 493; $h = 58
+    $w = 496; $h = 59
     $rgb = New-Object byte[] ($w * $h * 3)
     for ($y = 0; $y -lt $h; $y++) {
         for ($x = 0; $x -lt $w; $x++) {
@@ -313,7 +313,7 @@ function New-TopBannerBmp([string] $path, [hashtable] $iconRgba) {
         }
     }
     if ($null -ne $iconRgba) {
-        Draw-ScaledIconOverRgb24 $rgb $w $h $iconRgba 436 7 44 $false
+        Draw-ScaledIconOverRgb24 $rgb $w $h $iconRgba 439 7 44 $false
     }
     Write-Rgb24Bmp $path $w $h $rgb
 }

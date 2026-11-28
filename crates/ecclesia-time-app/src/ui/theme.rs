@@ -5,9 +5,10 @@
 //! contrast without per-widget overrides.
 
 use nsh_core::element::{Hsla, Rgba, rgb, rgba};
+use serde::{Deserialize, Serialize};
 
 /// Six built-in editorial & horological themes (3 light, 3 dark).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum ThemeId {
     /// Warm editorial paper (default light).
     #[default]

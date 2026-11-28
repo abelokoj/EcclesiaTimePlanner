@@ -228,16 +228,14 @@ const fn privacy_description(tier: NotificationPrivacy) -> &'static str {
 pub(crate) fn vault_sync_view(store: AppStore) -> impl IntoElement {
     let phrase_revealed = signal(false);
 
-    scroll().flex_1().child(
-        view()
-            .p(px(28.0))
-            .gap(px(24.0))
-            .child(header_row(store))
-            .child(identity_lock_card(store, phrase_revealed))
-            .child(sync_targets_card(store))
-            .child(inspector_and_theme_card(store))
-            .child(app_icon_card(store)),
-    )
+    view()
+        .w_full()
+        .gap(px(24.0))
+        .child(header_row(store))
+        .child(identity_lock_card(store, phrase_revealed))
+        .child(sync_targets_card(store))
+        .child(inspector_and_theme_card(store))
+        .child(app_icon_card(store))
 }
 
 fn header_row(store: AppStore) -> impl IntoElement {
@@ -254,13 +252,13 @@ fn header_row(store: AppStore) -> impl IntoElement {
                 .gap(px(4.0))
                 .child(
                     text("Vault & Sync")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
                     text("Self-custody zero-knowledge identity, ECSP v1 BYOS sync, and themes")
-                        .text_size(px(14.0))
+                        .text_size(crate::ui::fpx(14.0))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -289,6 +287,14 @@ fn header_row(store: AppStore) -> impl IntoElement {
                     theme,
                     BadgeTone::Accent,
                     "ECSP v1 · Zero-Knowledge",
+                ))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "Open Settings",
+                    move || {
+                        store.open_settings();
+                    },
                 )),
         )
 }
@@ -315,7 +321,7 @@ fn identity_lock_card(store: AppStore, phrase_revealed: Signal<bool>) -> impl In
                         }))
                         .child(
                             text("Zero-Knowledge Identity & App Lock")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         ),
@@ -339,13 +345,13 @@ fn identity_lock_card(store: AppStore, phrase_revealed: Signal<bool>) -> impl In
                         .gap(px(8.0))
                         .child(
                             text("Vault ID (Ed25519 Fingerprint)")
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::fpx(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || theme.get().palette().ink_55),
                         )
                         .child(
                             text(move || store.vault_id_short.get())
-                                .text_size(px(14.0))
+                                .text_size(crate::ui::fpx(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .font_family("JetBrains Mono, Consolas, monospace")
                                 .tabular_nums()
@@ -368,7 +374,7 @@ fn identity_lock_card(store: AppStore, phrase_revealed: Signal<bool>) -> impl In
                                         .to_owned()
                                 }
                             })
-                            .text_size(px(12.5))
+                            .text_size(crate::ui::fpx(12.5))
                             .font_family("JetBrains Mono, Consolas, monospace")
                             .tabular_nums()
                             .text_color(move || {
@@ -432,7 +438,7 @@ fn notification_privacy_strip(store: AppStore) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     text("Notification Lock-Screen Privacy")
-                        .text_size(px(14.5))
+                        .text_size(crate::ui::fpx(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -486,7 +492,7 @@ fn notification_privacy_strip(store: AppStore) -> impl IntoElement {
         )
         .child(
             text(move || privacy_description(store.notification_privacy.get()))
-                .text_size(px(12.5))
+                .text_size(crate::ui::fpx(12.5))
                 .text_color(move || theme.get().palette().ink_55),
         )
 }
@@ -508,13 +514,13 @@ fn sync_targets_card(store: AppStore) -> impl IntoElement {
                         .gap(px(3.0))
                         .child(
                             text("Encrypted BYOS Sync Targets")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
                             text("Simultaneous multi-backend replication with PADMÉ >= 4 KiB & Ed25519 heads")
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::fpx(12.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
@@ -575,7 +581,7 @@ fn sync_targets_card(store: AppStore) -> impl IntoElement {
                                         .gap(px(8.0))
                                         .child(
                                             text(target.title)
-                                                .text_size(px(14.5))
+                                                .text_size(crate::ui::fpx(14.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(move || theme.get().palette().ink),
                                         )
@@ -591,7 +597,7 @@ fn sync_targets_card(store: AppStore) -> impl IntoElement {
                                 )
                                 .child(
                                     text(target.subtitle)
-                                        .text_size(px(12.0))
+                                        .text_size(crate::ui::fpx(12.0))
                                         .text_color(move || theme.get().palette().ink_55),
                                 ),
                         )
@@ -639,7 +645,7 @@ fn sync_targets_card(store: AppStore) -> impl IntoElement {
                                         })
                                         .child(
                                             text(if is_attached { "Attached" } else { "Detached" })
-                                                .text_size(px(12.5))
+                                                .text_size(crate::ui::fpx(12.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(move || {
                                                     let p = theme.get().palette();
@@ -677,7 +683,7 @@ fn inspector_and_theme_card(store: AppStore) -> impl IntoElement {
                                 }))
                                 .child(
                                     text("Network & Crypto Inspector")
-                                        .text_size(px(17.0))
+                                        .text_size(crate::ui::fpx(17.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme.get().palette().ink),
                                 ),
@@ -712,7 +718,7 @@ fn inspector_and_theme_card(store: AppStore) -> impl IntoElement {
                                     view().gap(px(6.0)).children(lines.into_iter().map(
                                         move |line| {
                                             text(line)
-                                                .text_size(px(12.0))
+                                                .text_size(crate::ui::fpx(12.0))
                                                 .font_family("JetBrains Mono, Consolas, monospace")
                                                 .tabular_nums()
                                                 .text_color(move || theme.get().palette().ink)
@@ -736,7 +742,7 @@ fn inspector_and_theme_card(store: AppStore) -> impl IntoElement {
                         .gap(px(8.0))
                         .child(
                             text("Horological Themes")
-                                .text_size(px(15.0))
+                                .text_size(crate::ui::fpx(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
@@ -776,13 +782,13 @@ fn app_icon_card(store: AppStore) -> impl IntoElement {
                         .gap(px(3.0))
                         .child(
                             text("App Icon")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
                             text("Choose from 7 bundled horological icons (saved locally on this device; updates live window & shortcuts)")
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::fpx(12.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
@@ -813,7 +819,7 @@ fn app_icon_card(store: AppStore) -> impl IntoElement {
                 .border_color(move || theme.get().palette().line)
                 .child(
                     text(status_text)
-                        .text_size(px(12.0))
+                        .text_size(crate::ui::fpx(12.0))
                         .text_color(move || theme.get().palette().ink_70),
                 )
         }))
@@ -834,7 +840,7 @@ fn icon_group_section(
         .gap(px(10.0))
         .child(
             text(heading)
-                .text_size(px(13.0))
+                .text_size(crate::ui::fpx(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme.get().palette().ink_70),
         )
@@ -912,7 +918,7 @@ fn icon_group_section(
                                 .gap(px(2.0))
                                 .child(
                                     text(preset.label())
-                                        .text_size(px(12.5))
+                                        .text_size(crate::ui::fpx(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || {
                                             let p = theme.get().palette();
@@ -925,7 +931,7 @@ fn icon_group_section(
                                 )
                                 .child(
                                     text(preset.subtitle())
-                                        .text_size(px(10.5))
+                                        .text_size(crate::ui::fpx(10.5))
                                         .text_color(move || theme.get().palette().ink_55),
                                 ),
                         )

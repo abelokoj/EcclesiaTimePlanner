@@ -68,7 +68,7 @@ fn today_header(store: AppStore, active_ritual: Signal<RitualView>) -> impl Into
                 .gap(px(4.0))
                 .child(
                     text("Today")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || store.theme.get().palette().ink),
                 )
@@ -77,7 +77,7 @@ fn today_header(store: AppStore, active_ritual: Signal<RitualView>) -> impl Into
                         let day = store.today.get();
                         format!("{} · {day}", weekday_label(day.weekday()))
                     })
-                    .text_size(px(13.5))
+                    .text_size(crate::ui::fpx(13.5))
                     .tabular_nums()
                     .text_color(move || store.theme.get().palette().ink_55),
                 ),
@@ -185,7 +185,7 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
                         .gap(px(12.0))
                         .child(
                             text("Morning Planning Ritual")
-                                .text_size(px(16.0))
+                                .text_size(crate::ui::fpx(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
@@ -227,7 +227,7 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
                     } else {
                         format!("Suggested focus: {}", top_titles.join(" · "))
                     })
-                    .text_size(px(13.0))
+                    .text_size(crate::ui::fpx(13.0))
                     .text_color(move || store.theme.get().palette().ink_70),
                 )
         }
@@ -250,7 +250,7 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
                         .gap(px(12.0))
                         .child(
                             text("Evening Shutdown Ritual")
-                                .text_size(px(16.0))
+                                .text_size(crate::ui::fpx(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
@@ -289,7 +289,7 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
                 )
                 .child(
                     text(summary.reflection_prompt)
-                        .text_size(px(13.0))
+                        .text_size(crate::ui::fpx(13.0))
                         .text_color(move || store.theme.get().palette().ink_70),
                 )
         }
@@ -327,7 +327,7 @@ fn nlp_quick_add_card(store: AppStore) -> impl IntoElement {
             if raw.trim().is_empty() {
                 return view().flex_row().items_center().gap(px(8.0)).child(
                     text("Live parser recognizes !p1–p4, #project, @context, ~30m, 9am..10am, and recurrence rules.")
-                        .text_size(px(12.0))
+                        .text_size(crate::ui::fpx(12.0))
                         .text_color(move || store.theme.get().palette().ink_55),
                 );
             }
@@ -536,7 +536,7 @@ fn today_slate_column(store: AppStore) -> impl IntoElement {
                         }))
                         .child(
                             text("Today's Slate")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || store.theme.get().palette().ink),
                         ),
@@ -622,7 +622,7 @@ fn bucket_section(
             .justify_between()
             .child(
                 text(bucket.label())
-                    .text_size(px(14.5))
+                    .text_size(crate::ui::fpx(14.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || store.theme.get().palette().ink),
             )
@@ -632,7 +632,7 @@ fn bucket_section(
                     bucket_tasks.len(),
                     bucket_minutes
                 ))
-                .text_size(px(11.5))
+                .text_size(crate::ui::fpx(11.5))
                 .tabular_nums()
                 .text_color(move || store.theme.get().palette().ink_55),
             ),
@@ -648,7 +648,7 @@ fn bucket_section(
                 .bg(move || store.theme.get().palette().well.opacity(0.6))
                 .child(
                     text("Open slate — no tasks scheduled in this window.")
-                        .text_size(px(12.5))
+                        .text_size(crate::ui::fpx(12.5))
                         .text_color(move || store.theme.get().palette().ink_55),
                 ),
         );
@@ -724,7 +724,7 @@ fn timeline_and_dial_column(store: AppStore) -> impl IntoElement {
                                 }))
                                 .child(
                                     text("24-Hour Day Dial")
-                                        .text_size(px(17.0))
+                                        .text_size(crate::ui::fpx(17.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || store.theme.get().palette().ink),
                                 ),
@@ -804,7 +804,7 @@ fn daily_capacity_panel(store: AppStore) -> impl IntoElement {
             .gap(px(10.0))
             .child(
                 text("Daily Capacity Budget")
-                    .text_size(px(14.5))
+                    .text_size(crate::ui::fpx(14.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || store.theme.get().palette().ink),
             )
@@ -815,7 +815,7 @@ fn daily_capacity_panel(store: AppStore) -> impl IntoElement {
                     .gap(px(6.0))
                     .child(
                         text(format_duration_compact(budget.planned_minutes))
-                            .text_size(px(24.0))
+                            .text_size(crate::ui::fpx(24.0))
                             .font_weight(FontWeight::BOLD)
                             .tabular_nums()
                             .text_color(move || store.theme.get().palette().ink),
@@ -825,7 +825,7 @@ fn daily_capacity_panel(store: AppStore) -> impl IntoElement {
                             "/ {} cap",
                             format_duration_compact(budget.capacity_minutes)
                         ))
-                        .text_size(px(13.0))
+                        .text_size(crate::ui::fpx(13.0))
                         .tabular_nums()
                         .text_color(move || store.theme.get().palette().ink_55),
                     ),
@@ -833,7 +833,7 @@ fn daily_capacity_panel(store: AppStore) -> impl IntoElement {
             .child(ec_progress_bar(store.theme, move || fraction, bar_tone))
             .child(
                 text(status_label)
-                    .text_size(px(12.0))
+                    .text_size(crate::ui::fpx(12.0))
                     .tabular_nums()
                     .text_color(move || store.theme.get().palette().ink_70),
             );
@@ -869,7 +869,7 @@ fn visual_day_timeline_card(store: AppStore) -> impl IntoElement {
                 .gap(px(10.0))
                 .child(
                     text("Visual Day Timeline")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || store.theme.get().palette().ink),
                 )
@@ -913,7 +913,7 @@ fn visual_day_timeline_card(store: AppStore) -> impl IntoElement {
             if entries.is_empty() {
                 list = list.child(
                     text("No time blocks scheduled yet. Add a time range like 14:00..15:30 above.")
-                        .text_size(px(13.0))
+                        .text_size(crate::ui::fpx(13.0))
                         .text_color(move || store.theme.get().palette().ink_55),
                 );
                 return list;
@@ -986,7 +986,7 @@ fn timeline_block_row(store: AppStore, block: &TimeBlock, has_conflict: bool) ->
                 .gap(px(12.0))
                 .child(
                     text(time_range)
-                        .text_size(px(12.0))
+                        .text_size(crate::ui::fpx(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .tabular_nums()
                         .text_color(move || store.theme.get().palette().ink_70),
@@ -997,13 +997,13 @@ fn timeline_block_row(store: AppStore, block: &TimeBlock, has_conflict: bool) ->
                         .gap(px(2.0))
                         .child(
                             text(block.title.clone())
-                                .text_size(px(13.5))
+                                .text_size(crate::ui::fpx(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || store.theme.get().palette().ink),
                         )
                         .child(
                             text(subtitle)
-                                .text_size(px(11.5))
+                                .text_size(crate::ui::fpx(11.5))
                                 .tabular_nums()
                                 .text_color(move || store.theme.get().palette().ink_55),
                         ),
@@ -1035,7 +1035,7 @@ fn timeline_gap_row(store: AppStore, gap: FreeGap) -> View {
         .gap(px(12.0))
         .child(
             text(window)
-                .text_size(px(11.5))
+                .text_size(crate::ui::fpx(11.5))
                 .tabular_nums()
                 .text_color(move || store.theme.get().palette().ink_55),
         )

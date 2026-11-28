@@ -39,7 +39,7 @@ const DST_LOOKAHEAD_DAYS: u16 = 180;
 
 /// Active sub-view inside the Clocks workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum ClocksTab {
+pub(crate) enum ClocksTab {
     #[default]
     WorldClock,
     DeskClock,
@@ -71,11 +71,10 @@ struct MissionFeedback {
     message: String,
 }
 
-/// Renders the full Clocks workspace (`World Clock`, `Desk Clock`,
-/// `Alarms & Missions`, and `Milestones`) wired live to [`AppStore`].
-pub(crate) fn clocks_view(store: AppStore) -> impl IntoElement {
+/// Renders the Clocks workspace starting directly on `initial_tab`.
+pub(crate) fn clocks_view_with_tab(store: AppStore, initial_tab: ClocksTab) -> impl IntoElement {
     let theme = store.theme;
-    let active_tab = signal(ClocksTab::WorldClock);
+    let active_tab = signal(initial_tab);
     let desk_style = signal(DeskClockStyle::SwissAnalog);
     let desk_tz_index = signal(0_usize);
     let mission_seed = signal(1_u64);
@@ -149,7 +148,7 @@ fn clocks_header(store: AppStore) -> impl IntoElement {
                 .gap(px(4.0))
                 .child(
                     text("Clocks")
-                        .text_size(px(28.0))
+                        .text_size(crate::ui::fpx(28.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -157,7 +156,7 @@ fn clocks_header(store: AppStore) -> impl IntoElement {
                     text(
                         "World timezones, horological desk faces, wake-up missions, and milestones",
                     )
-                    .text_size(px(13.5))
+                    .text_size(crate::ui::fpx(13.5))
                     .text_color(move || theme.get().palette().ink_55),
                 ),
         )
@@ -184,7 +183,7 @@ fn world_clock_section(store: AppStore) -> impl IntoElement {
                 .gap(px(12.0))
                 .child(
                     text("Pinned Cities")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -232,13 +231,13 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                         .gap(px(2.0))
                         .child(
                             text(pin.city)
-                                .text_size(px(15.0))
+                                .text_size(crate::ui::fpx(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
                             text(pin.tz_id)
-                                .text_size(px(11.5))
+                                .text_size(crate::ui::fpx(11.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
@@ -269,7 +268,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                             .map(|r| format!("{:02}:{:02}", r.local.hour, r.local.minute))
                             .unwrap_or_else(|_| "--:--".to_owned())
                     })
-                    .text_size(px(34.0))
+                    .text_size(crate::ui::fpx(34.0))
                     .font_weight(FontWeight::BOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink),
@@ -280,7 +279,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                             .map(|r| format!(":{:02}", r.local.second))
                             .unwrap_or_default()
                     })
-                    .text_size(px(16.0))
+                    .text_size(crate::ui::fpx(16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink_55),
@@ -295,7 +294,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                             })
                             .unwrap_or_default()
                     })
-                    .text_size(px(11.5))
+                    .text_size(crate::ui::fpx(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().accent),
@@ -313,7 +312,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                     })
                     .unwrap_or_else(|_| "Unknown timezone".to_owned())
             })
-            .text_size(px(12.0))
+            .text_size(crate::ui::fpx(12.0))
             .font_weight(FontWeight::MEDIUM)
             .tabular_nums()
             .text_color(move || theme.get().palette().ink_70),
@@ -364,7 +363,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                             Err(_) => "DST schedule unavailable".to_owned(),
                         }
                     })
-                    .text_size(px(11.5))
+                    .text_size(crate::ui::fpx(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink_70),
@@ -393,13 +392,13 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                         .gap(px(2.0))
                         .child(
                             text("Meeting Overlap Scrubber")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
                             text("Slide the UTC hour to inspect working-band alignment across all pinned cities")
-                                .text_size(px(12.5))
+                                .text_size(crate::ui::fpx(12.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
@@ -455,7 +454,7 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                 .gap(px(6.0))
                 .child(
                     text("60-Minute Multi-Timezone Meeting Summary")
-                        .text_size(px(12.0))
+                        .text_size(crate::ui::fpx(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink_55),
                 )
@@ -466,7 +465,7 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                         format_multi_tz_meeting(instant, 60, &pinned)
                             .unwrap_or_else(|_| "Add pinned cities to compute meeting overlap".to_owned())
                     })
-                    .text_size(px(13.0))
+                    .text_size(crate::ui::fpx(13.0))
                     .font_weight(FontWeight::MEDIUM)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink),
@@ -519,7 +518,7 @@ fn overlap_24h_strip(store: AppStore) -> impl IntoElement {
                 })
                 .child(
                     text(format!("{hr:02}"))
-                        .text_size(px(11.0))
+                        .text_size(crate::ui::fpx(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .tabular_nums()
                         .text_color(move || {
@@ -643,7 +642,7 @@ fn desk_clock_section(
                                 let (h, m, s) = time_hms();
                                 format!("{h:02}:{m:02}:{s:02}")
                             })
-                            .text_size(px(22.0))
+                            .text_size(crate::ui::fpx(22.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink),
@@ -654,7 +653,7 @@ fn desk_clock_section(
                         let (h, m, s) = time_hms();
                         format!("{h:02}:{m:02}:{s:02}")
                     })
-                    .text_size(px(64.0))
+                    .text_size(crate::ui::fpx(64.0))
                     .font_weight(FontWeight::BOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink)
@@ -662,7 +661,7 @@ fn desk_clock_section(
                 }))
                 .child(
                     text(move || desk_clock_subtitle(store, tz_index.get()))
-                        .text_size(px(13.0))
+                        .text_size(crate::ui::fpx(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .tabular_nums()
                         .text_color(move || theme.get().palette().ink_55),
@@ -701,7 +700,7 @@ fn desk_zone_chip(
         })
         .child(
             text(label)
-                .text_size(px(12.0))
+                .text_size(crate::ui::fpx(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     let p = theme.get().palette();
@@ -742,7 +741,7 @@ fn alarms_section(
                 .gap(px(12.0))
                 .child(
                     text("Alarms")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -803,7 +802,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                         .gap(px(2.0))
                         .child(
                             text("90-Minute Sleep Cycle Advisor")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
@@ -815,7 +814,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                                     DEFAULT_FALL_ASLEEP_LATENCY_MINUTES,
                                 )
                             })
-                            .text_size(px(12.5))
+                            .text_size(crate::ui::fpx(12.5))
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink_55),
                         ),
@@ -863,7 +862,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                                 .gap(px(8.0))
                                 .child(
                                     text(format!("{} · {} cycles", s.time, s.cycles))
-                                        .text_size(px(16.0))
+                                        .text_size(crate::ui::fpx(16.0))
                                         .font_weight(FontWeight::BOLD)
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink),
@@ -872,7 +871,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                         )
                         .child(
                             text(format!("{hours}h {mins:02}m sleep · {day_note}"))
-                                .text_size(px(12.0))
+                                .text_size(crate::ui::fpx(12.0))
                                 .tabular_nums()
                                 .text_color(move || theme.get().palette().ink_55),
                         )
@@ -932,7 +931,7 @@ fn alarm_card(
                                         .unwrap_or_else(|| "--:--".to_owned())
                                 })
                             })
-                            .text_size(px(30.0))
+                            .text_size(crate::ui::fpx(30.0))
                             .font_weight(FontWeight::BOLD)
                             .tabular_nums()
                             .text_color(move || {
@@ -952,7 +951,7 @@ fn alarm_card(
                                                 .unwrap_or_default()
                                         })
                                     })
-                                    .text_size(px(15.0))
+                                    .text_size(crate::ui::fpx(15.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || theme.get().palette().ink),
                                 )
@@ -965,7 +964,7 @@ fn alarm_card(
                                                 .unwrap_or_default()
                                         })
                                     })
-                                    .text_size(px(12.0))
+                                    .text_size(crate::ui::fpx(12.0))
                                     .text_color(move || theme.get().palette().ink_55),
                                 ),
                         ),
@@ -1180,7 +1179,7 @@ fn mission_tester_card(
                         }))
                         .child(
                             text("Wake-Up Dismissal Mission Tester")
-                                .text_size(px(17.0))
+                                .text_size(crate::ui::fpx(17.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         ),
@@ -1203,7 +1202,7 @@ fn mission_tester_card(
                     .gap(px(12.0))
                     .child(
                         text("Select \"Test Math Mission\" on an alarm to practice wake-up dismissal verification.")
-                            .text_size(px(13.5))
+                            .text_size(crate::ui::fpx(13.5))
                             .text_color(move || theme.get().palette().ink_55),
                     )
                     .child(ec_button(
@@ -1247,7 +1246,7 @@ fn mission_tester_card(
                         .gap(px(4.0))
                         .child(
                             text("Solve to dismiss")
-                                .text_size(px(12.0))
+                                .text_size(crate::ui::fpx(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || theme.get().palette().ink_55),
                         )
@@ -1258,7 +1257,7 @@ fn mission_tester_card(
                                     None => String::new(),
                                 })
                             })
-                            .text_size(px(24.0))
+                            .text_size(crate::ui::fpx(24.0))
                             .font_weight(FontWeight::BOLD)
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink),
@@ -1352,7 +1351,7 @@ fn mission_tester_card(
                         })
                         .child(
                             text(fb.message)
-                                .text_size(px(13.0))
+                                .text_size(crate::ui::fpx(13.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || {
                                     let p = theme.get().palette();
@@ -1388,7 +1387,7 @@ fn milestones_section(store: AppStore) -> impl IntoElement {
                 .justify_between()
                 .child(
                     text("Milestones")
-                        .text_size(px(17.0))
+                        .text_size(crate::ui::fpx(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
@@ -1468,7 +1467,7 @@ fn milestone_card(store: AppStore, milestone_id: u64) -> impl IntoElement {
                                         .unwrap_or_default()
                                 })
                             })
-                            .text_size(px(16.0))
+                            .text_size(crate::ui::fpx(16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || theme.get().palette().ink),
                         )
@@ -1488,7 +1487,7 @@ fn milestone_card(store: AppStore, milestone_id: u64) -> impl IntoElement {
                                         .unwrap_or_default()
                                 })
                             })
-                            .text_size(px(12.0))
+                            .text_size(crate::ui::fpx(12.0))
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink_55),
                         ),
@@ -1523,7 +1522,7 @@ fn milestone_card(store: AppStore, milestone_id: u64) -> impl IntoElement {
                                         .unwrap_or_else(|| "0".to_owned())
                                 })
                             })
-                            .text_size(px(32.0))
+                            .text_size(crate::ui::fpx(32.0))
                             .font_weight(FontWeight::BOLD)
                             .tabular_nums()
                             .text_color(move || theme.get().palette().ink),
@@ -1558,13 +1557,13 @@ fn milestone_card(store: AppStore, milestone_id: u64) -> impl IntoElement {
                                         .unwrap_or_default()
                                 })
                             })
-                            .text_size(px(13.0))
+                            .text_size(crate::ui::fpx(13.0))
                             .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
                 .child(
                     text(move || format!("{:.0}%", progress_fn() * 100.0))
-                        .text_size(px(14.0))
+                        .text_size(crate::ui::fpx(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .tabular_nums()
                         .text_color(move || theme.get().palette().ink_70),
@@ -1631,7 +1630,7 @@ fn reactive_badge(
         })
         .child(
             text(label)
-                .text_size(px(11.0))
+                .text_size(crate::ui::fpx(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .tabular_nums()
                 .text_color(move || {
