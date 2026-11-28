@@ -1,0 +1,11 @@
+[package]
+name = "ecclesia-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Encrypted local storage: SQLCipher 4, sharded Loro CRDT persistence, encrypted FTS5, CAS blobs, and backups."
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "ecclesia-time-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Unified local-first domain graph: tasks, GTD projects, 24h time-blocking, habits, rituals, and analytics."
+
+[lints]
+workspace = true

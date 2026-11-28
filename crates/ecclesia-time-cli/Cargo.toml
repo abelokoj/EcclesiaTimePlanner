@@ -1,0 +1,15 @@
+[package]
+name = "ecclesia-time-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Companion CLI for Ecclesia Time Planner: sealed quick-add, terminal timer, sync, and reports."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ecclesia-time"
+path = "src/main.rs"

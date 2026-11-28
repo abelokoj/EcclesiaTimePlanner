@@ -1,0 +1,11 @@
+[package]
+name = "ecclesia-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Multi-channel ambient focus soundscape mixer, procedural noise/binaural DSP, and alarm crescendo controller."
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "ecclesia-calinterop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Privacy-first ICS/iCal, CalDAV two-way sync, and importers/exporters for popular task and habit apps."
+
+[lints]
+workspace = true

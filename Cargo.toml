@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+repository = "https://github.com/abelokoj/EcclesiaTimePlanner"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "deny"
+private_interfaces = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Every dependency is declared once here; workspace crates reference `name.workspace = true`.
+[workspace.dependencies]
+# UI: Native Shell (NSH), pinned to the installed CLI's exact version (AGENTS.md D2).
+# Pure Rust mode: no JavaScript VM, no optional heavy modules until needed.
+nsh-core = { version = "=0.7.2", features = ["svg"] }
+nsh-base = { version = "=0.7.2", default-features = false }
+nsh-platform-windows = { version = "=0.7.2", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "=0.7.2", default-features = false, features = ["svg"] }
+nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["svg"] }
+nsh-engine = { version = "=0.7.2", default-features = false }
+nsh-testing = { version = "=0.7.2", default-features = false }
+
+# Core utilities
+env_logger = "0.11"
+thiserror = "2"
+
+# Workspace crates (add each here as another crate starts depending on it)
+ecclesia-temporal = { path = "crates/ecclesia-temporal" }
+ecclesia-clocks = { path = "crates/ecclesia-clocks" }
+ecclesia-time-core = { path = "crates/ecclesia-time-core" }
+
+# Shipping builds: compact binary (<= 18 MB core budget) while keeping unwinding so NSH catches view panics cleanly.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Keep hot temporal, clock, crypto, and domain paths at maximum speed.
+[profile.release.package.ecclesia-crypto]
+opt-level = 3
+
+[profile.release.package.ecclesia-temporal]
+opt-level = 3
+
+[profile.release.package.ecclesia-clocks]
+opt-level = 3
+
+[profile.release.package.ecclesia-time-core]
+opt-level = 3

@@ -1,0 +1,11 @@
+[package]
+name = "ecclesia-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Encrypted multi-backend sync (ECSP v1): OneDrive, Google Drive, Private/Public GitHub & GitLab, and LAN P2P."
+
+[lints]
+workspace = true

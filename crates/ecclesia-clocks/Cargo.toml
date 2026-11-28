@@ -1,0 +1,14 @@
+[package]
+name = "ecclesia-clocks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Drift-free focus timers, Pomodoro/Flowtime, multi-timer grid, routines, stopwatch, milestones, and alarms."
+
+[lints]
+workspace = true
+
+[dependencies]
+ecclesia-temporal.workspace = true

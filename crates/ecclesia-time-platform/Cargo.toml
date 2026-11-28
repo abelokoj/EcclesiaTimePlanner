@@ -1,0 +1,11 @@
+[package]
+name = "ecclesia-time-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Target-gated native OS bridges: exact alarms, Live Activities/Live Updates, tray/menu bar, biometrics, and privacy screen."
+
+[lints]
+workspace = true
