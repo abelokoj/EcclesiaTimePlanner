@@ -1,0 +1,1136 @@
+//! Timers & Intervals workspace: concurrent Multi-Timer Grid, drift-free
+//! Chained Routines / HIIT interval runner, and centisecond Precision Stopwatch.
+
+use std::time::Duration;
+
+use ecclesia_clocks::{
+    format_mm_ss,
+    multi_timer::{
+        MultiTimerBoard, NamedTimer, TimerExtendStep, TimerId, TimerPresetKind, TimerPresetLibrary,
+    },
+    routine::{AdvanceMode, CueKind, RoutineChain, RoutineRunner, RoutineStatus, RoutineStep},
+    stopwatch::{Stopwatch, format_mm_ss_cc},
+};
+use ecclesia_temporal::AbsoluteInstant;
+use nsh_core::prelude::*;
+
+use crate::state::{AppStore, now_instant};
+use crate::ui::{
+    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_pill_tab, ec_progress_bar},
+    icons::{IconKind, icon},
+    theme::radius,
+};
+
+/// Active sub-view inside the Timers & Intervals screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum TimersSubView {
+    #[default]
+    MultiTimer,
+    Routines,
+    Stopwatch,
+}
+
+/// Timers & Intervals workspace featuring a sub-view switcher across Multi-Timer Grid,
+/// Chained Routines / HIIT, and Precision Stopwatch.
+pub(crate) fn timers_view(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let sub_view = signal(TimersSubView::MultiTimer);
+    let loaded_chain: Signal<Option<RoutineChain>> = signal(None);
+
+    // Automatically advance active routines when `clock_now` crosses a step boundary.
+    effect(move || {
+        let now = store.clock_now.get();
+        let due = store.routine_runner.with_untracked(|runner| {
+            runner.status() == RoutineStatus::Running
+                && runner.remaining_current_step(now).is_zero()
+        });
+        if due {
+            store.routine_runner.update(|runner| {
+                let _ = runner.advance_if_due(now);
+            });
+        }
+    });
+
+    view()
+        .w_full()
+        .gap(px(24.0))
+        .child(timers_header(store))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(ec_pill_tab(
+                    theme,
+                    "Multi-Timer Grid",
+                    move || sub_view.get() == TimersSubView::MultiTimer,
+                    move || sub_view.set(TimersSubView::MultiTimer),
+                ))
+                .child(ec_pill_tab(
+                    theme,
+                    "Chained Routines / HIIT",
+                    move || sub_view.get() == TimersSubView::Routines,
+                    move || sub_view.set(TimersSubView::Routines),
+                ))
+                .child(ec_pill_tab(
+                    theme,
+                    "Precision Stopwatch",
+                    move || sub_view.get() == TimersSubView::Stopwatch,
+                    move || sub_view.set(TimersSubView::Stopwatch),
+                )),
+        )
+        .child(dynamic(move || match sub_view.get() {
+            TimersSubView::MultiTimer => multi_timer_panel(store).into_element(),
+            TimersSubView::Routines => routines_panel(store, loaded_chain).into_element(),
+            TimersSubView::Stopwatch => stopwatch_panel(store).into_element(),
+        }))
+}
+
+fn timers_header(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            view()
+                .gap(px(4.0))
+                .child(
+                    text("Timers & Intervals")
+                        .text_size(px(28.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    text("Concurrent countdowns, drift-free chained routines & HIIT, and centisecond lap timing.")
+                        .text_size(px(14.0))
+                        .text_color(move || theme.get().palette().ink_55),
+                ),
+        )
+        .child(ec_badge(theme, BadgeTone::Accent, move || {
+            let running_timers = store
+                .multi_timers
+                .with(|b| b.timers().iter().filter(|t| t.is_running()).count());
+            let routine_active = usize::from(
+                store
+                    .routine_runner
+                    .with(|r| r.status() == RoutineStatus::Running),
+            );
+            let sw_active = usize::from(store.stopwatch.with(Stopwatch::is_running));
+            let active = running_timers + routine_active + sw_active;
+            format!("{active} active")
+        }))
+}
+
+fn multi_timer_panel(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let timer_ids = computed(move || {
+        store.multi_timers.with(|board| {
+            board
+                .timers()
+                .iter()
+                .map(NamedTimer::id)
+                .collect::<Vec<_>>()
+        })
+    });
+
+    view()
+        .w_full()
+        .gap(px(20.0))
+        .child(
+            ec_card(theme)
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            text("Quick-Add Presets")
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                                    let count = store.multi_timers.with(MultiTimerBoard::len);
+                                    format!("{count} timers")
+                                }))
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Secondary,
+                                    "Pause All",
+                                    move || {
+                                        let now = now_instant();
+                                        store.clock_now.set(now);
+                                        store.multi_timers.update(|board| board.pause_all(now));
+                                    },
+                                )),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(
+                            [
+                                (TimerPresetKind::Tea, "Tea 3m"),
+                                (TimerPresetKind::SoftEgg, "Soft Egg 6m"),
+                                (TimerPresetKind::Laundry, "Laundry 45m"),
+                                (TimerPresetKind::PowerNap, "Power Nap 20m"),
+                            ]
+                            .into_iter()
+                            .map(move |(kind, label)| {
+                                ec_button(theme, ButtonTone::Secondary, label, move || {
+                                    let library = TimerPresetLibrary::built_in();
+                                    if let Some(preset) = library.find_by_kind(kind).cloned() {
+                                        store.multi_timers.update(|board| {
+                                            let _ = board.add_from_preset(&preset);
+                                        });
+                                    }
+                                })
+                            }),
+                        ),
+                ),
+        )
+        .child(when(
+            move || timer_ids.with(Vec::is_empty),
+            move || {
+                ec_card(theme).w_full().child(
+                    text("No countdown timers on the board. Add one from the presets above.")
+                        .text_size(px(13.5))
+                        .text_color(move || theme.get().palette().ink_55),
+                )
+            },
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(16.0))
+                .items_start()
+                .child(each(
+                    move || timer_ids.get(),
+                    |id| *id,
+                    move |id_signal, _| timer_card(store, id_signal.get_untracked()),
+                )),
+        )
+}
+
+fn timer_card(store: AppStore, id: TimerId) -> impl IntoElement {
+    let theme = store.theme;
+
+    ec_card(theme)
+        .w(px(304.0))
+        .gap(px(14.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(IconKind::Timer, 16.0, move || {
+                            let p = theme.get().palette();
+                            let ringing = store.multi_timers.with(|board| {
+                                board
+                                    .get(id)
+                                    .is_some_and(|t| t.is_ringing(store.clock_now.get()))
+                            });
+                            if ringing { p.danger } else { p.accent }
+                        }))
+                        .child(
+                            text(move || {
+                                store.multi_timers.with(|board| {
+                                    board
+                                        .get(id)
+                                        .map(|t| t.label().to_owned())
+                                        .unwrap_or_default()
+                                })
+                            })
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().ink),
+                        ),
+                )
+                .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                    let now = store.clock_now.get();
+                    store.multi_timers.with(|board| match board.get(id) {
+                        Some(t) if t.is_ringing(now) => "Ringing",
+                        Some(t) if t.is_running() => "Running",
+                        Some(_) => "Paused",
+                        None => "",
+                    })
+                })),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_end()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    text(move || {
+                        let now = store.clock_now.get();
+                        store.multi_timers.with(|board| {
+                            board
+                                .get(id)
+                                .map(|t| t.format_readout(now))
+                                .unwrap_or_else(|| "00:00".to_owned())
+                        })
+                    })
+                    .text_size(px(34.0))
+                    .font_weight(FontWeight::BOLD)
+                    .tabular_nums()
+                    .text_color(move || {
+                        let p = theme.get().palette();
+                        let now = store.clock_now.get();
+                        let over = store.multi_timers.with(|board| {
+                            board
+                                .get(id)
+                                .is_some_and(|t| t.is_ringing(now) || !t.overtime(now).is_zero())
+                        });
+                        if over { p.danger } else { p.ink }
+                    }),
+                )
+                .child(
+                    text(move || {
+                        store.multi_timers.with(|board| {
+                            board
+                                .get(id)
+                                .map(|t| format!("Target {}", format_mm_ss(t.target_duration())))
+                                .unwrap_or_default()
+                        })
+                    })
+                    .text_size(px(12.0))
+                    .tabular_nums()
+                    .text_color(move || theme.get().palette().ink_55),
+                ),
+        )
+        .child(ec_progress_bar(
+            theme,
+            move || {
+                let now = store.clock_now.get();
+                store
+                    .multi_timers
+                    .with(|board| board.get(id).map_or(0.0, |t| t.progress(now)))
+            },
+            BadgeTone::Accent,
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Primary,
+                    move || {
+                        let running = store
+                            .multi_timers
+                            .with(|board| board.get(id).is_some_and(NamedTimer::is_running));
+                        if running { "Pause" } else { "Start" }
+                    },
+                    move || {
+                        let now = now_instant();
+                        store.clock_now.set(now);
+                        store.multi_timers.update(|board| {
+                            let _ = board.toggle(id, now);
+                        });
+                    },
+                ))
+                .child(ec_button(theme, ButtonTone::Secondary, "+1m", move || {
+                    store.multi_timers.update(|board| {
+                        let _ = board.extend_by_step(id, TimerExtendStep::OneMinute);
+                    });
+                }))
+                .child(ec_button(theme, ButtonTone::Secondary, "+5m", move || {
+                    store.multi_timers.update(|board| {
+                        let _ = board.extend_by_step(id, TimerExtendStep::FiveMinutes);
+                    });
+                }))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "Reset",
+                    move || {
+                        store.clock_now.set(now_instant());
+                        store.multi_timers.update(|board| {
+                            let _ = board.reset(id);
+                        });
+                    },
+                ))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "Remove",
+                    move || {
+                        store.multi_timers.update(|board| {
+                            let _ = board.remove(id);
+                        });
+                    },
+                )),
+        )
+}
+
+fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -> impl IntoElement {
+    let theme = store.theme;
+
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(20.0))
+        .items_start()
+        .child(
+            ec_card(theme)
+                .flex_1()
+                .min_w(px(360.0))
+                .gap(px(18.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            view()
+                                .gap(px(2.0))
+                                .child(
+                                    text(move || {
+                                        store.routine_runner.with(|r| r.name().to_owned())
+                                    })
+                                    .text_size(px(17.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(
+                                    text(move || {
+                                        store.routine_runner.with(|r| {
+                                            let total = r.steps().len();
+                                            let current =
+                                                r.current_index().saturating_add(1).min(total);
+                                            format!(
+                                                "Step {current} of {total} · {}",
+                                                routine_status_label(r.status())
+                                            )
+                                        })
+                                    })
+                                    .text_size(px(12.5))
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink_55),
+                                ),
+                        )
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Load HIIT 8x(40s/20s)",
+                            move || {
+                                let chain = RoutineChain::hiit(
+                                    "HIIT 8x(40s/20s)",
+                                    Duration::from_secs(2 * 60),
+                                    Duration::from_secs(40),
+                                    Duration::from_secs(20),
+                                    8,
+                                    Duration::from_secs(2 * 60),
+                                );
+                                if let Ok(runner) = RoutineRunner::try_new(&chain) {
+                                    store.clock_now.set(now_instant());
+                                    loaded_chain.set(Some(chain));
+                                    store.routine_runner.set(runner);
+                                }
+                            },
+                        )),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .px(px(18.0))
+                        .py(px(18.0))
+                        .rounded(px(radius::WELL))
+                        .bg(move || theme.get().palette().well)
+                        .gap(px(10.0))
+                        .child(
+                            text(move || {
+                                store.routine_runner.with(|r| match r.current_step() {
+                                    Some(step) => match (step.round_index, step.round_total) {
+                                        (Some(idx), Some(total)) => {
+                                            format!("{} · Round {idx}/{total}", step.label)
+                                        }
+                                        _ => step.label.clone(),
+                                    },
+                                    None => "Routine Completed".to_owned(),
+                                })
+                            })
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text(move || {
+                                let now = store.clock_now.get();
+                                store.routine_runner.with(|r| {
+                                    if r.status() == RoutineStatus::Completed {
+                                        return "00:00".to_owned();
+                                    }
+                                    let overtime = r.overtime_current_step(now);
+                                    if !overtime.is_zero() {
+                                        format!("+{}", format_mm_ss(overtime))
+                                    } else {
+                                        format_mm_ss(r.remaining_current_step(now))
+                                    }
+                                })
+                            })
+                            .text_size(px(44.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || {
+                                let p = theme.get().palette();
+                                let now = store.clock_now.get();
+                                let awaiting = store.routine_runner.with(|r| {
+                                    r.status() == RoutineStatus::AwaitingManualAdvance
+                                        || !r.overtime_current_step(now).is_zero()
+                                });
+                                if awaiting { p.danger } else { p.ink }
+                            }),
+                        )
+                        .child(ec_progress_bar(
+                            theme,
+                            move || {
+                                let now = store.clock_now.get();
+                                store.routine_runner.with(|r| routine_step_progress(r, now))
+                            },
+                            BadgeTone::Accent,
+                        )),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(12.0))
+                        .child(metric_well(
+                            theme,
+                            "Projected Finish ETA",
+                            move || {
+                                let now = store.clock_now.get();
+                                store
+                                    .routine_runner
+                                    .with(|r| match r.projected_finish_at(now) {
+                                        Some(eta) => format_utc_hms(eta),
+                                        None => "Completed".to_owned(),
+                                    })
+                            },
+                            BadgeTone::Accent,
+                        ))
+                        .child(metric_well(
+                            theme,
+                            "Total Remaining",
+                            move || {
+                                let now = store.clock_now.get();
+                                store
+                                    .routine_runner
+                                    .with(|r| format_mm_ss(r.remaining_total(now)))
+                            },
+                            BadgeTone::Neutral,
+                        )),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Primary,
+                            move || match store.routine_runner.with(RoutineRunner::status) {
+                                RoutineStatus::Running => "Pause",
+                                RoutineStatus::AwaitingManualAdvance => "Advance Step",
+                                RoutineStatus::NotStarted
+                                | RoutineStatus::Paused
+                                | RoutineStatus::Completed => "Start",
+                            },
+                            move || {
+                                let now = now_instant();
+                                store.clock_now.set(now);
+                                let mut restart_completed = false;
+                                store.routine_runner.update(|runner| match runner.status() {
+                                    RoutineStatus::Running => runner.pause(now),
+                                    RoutineStatus::AwaitingManualAdvance => {
+                                        let _ = runner.confirm_manual_advance(now);
+                                    }
+                                    RoutineStatus::NotStarted | RoutineStatus::Paused => {
+                                        let _ = runner.start(now);
+                                    }
+                                    RoutineStatus::Completed => {
+                                        restart_completed = true;
+                                    }
+                                });
+                                if restart_completed {
+                                    reset_routine_runner(store, loaded_chain, true);
+                                }
+                            },
+                        ))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Skip Step",
+                            move || {
+                                let now = now_instant();
+                                store.clock_now.set(now);
+                                store.routine_runner.update(|runner| {
+                                    let _ = runner.skip_step(now);
+                                });
+                            },
+                        ))
+                        .child(ec_button(theme, ButtonTone::Secondary, "+1m", move || {
+                            store.routine_runner.update(|runner| {
+                                runner.extend_current_step(Duration::from_secs(60));
+                            });
+                        }))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Reset",
+                            move || {
+                                reset_routine_runner(store, loaded_chain, false);
+                            },
+                        )),
+                ),
+        )
+        .child(
+            ec_card(theme)
+                .w(px(360.0))
+                .gap(px(14.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Step Queue")
+                                .text_size(px(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                            let count = store.routine_runner.with(|r| r.steps().len());
+                            format!("{count} steps")
+                        })),
+                )
+                .child(scroll().h(px(340.0)).child(dynamic(move || {
+                    let (steps, current_idx, completed) = store.routine_runner.with(|r| {
+                        (
+                            r.steps().to_vec(),
+                            r.current_index(),
+                            r.status() == RoutineStatus::Completed,
+                        )
+                    });
+                    view()
+                        .w_full()
+                        .gap(px(8.0))
+                        .children(steps.into_iter().enumerate().map(move |(idx, step)| {
+                            let is_done = completed || idx < current_idx;
+                            let is_active = !completed && idx == current_idx;
+                            let step_title = match (step.round_index, step.round_total) {
+                                (Some(r), Some(total)) => {
+                                    format!("{} ({r}/{total})", step.label)
+                                }
+                                _ => step.label,
+                            };
+                            let meta = format!(
+                                "{} · {}",
+                                advance_mode_label(step.advance_mode),
+                                cue_kind_label(step.cue_kind)
+                            );
+                            let dur_label = format_mm_ss(step.duration);
+
+                            view()
+                                .w_full()
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .rounded(px(radius::WELL))
+                                .border_1()
+                                .border_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_active { p.accent } else { p.line }
+                                })
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    if is_active { p.accent_soft } else { p.well }
+                                })
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(if is_done {
+                                            icon(IconKind::Check, 14.0, move || {
+                                                theme.get().palette().success
+                                            })
+                                            .into_element()
+                                        } else {
+                                            text(format!("{:02}", idx + 1))
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .tabular_nums()
+                                                .text_color(move || {
+                                                    let p = theme.get().palette();
+                                                    if is_active { p.accent } else { p.ink_55 }
+                                                })
+                                                .into_element()
+                                        })
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    text(step_title)
+                                                        .text_size(px(13.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .tabular_nums()
+                                                        .text_color(move || {
+                                                            let p = theme.get().palette();
+                                                            if is_done { p.ink_55 } else { p.ink }
+                                                        }),
+                                                )
+                                                .child(text(meta).text_size(px(11.5)).text_color(
+                                                    move || theme.get().palette().ink_55,
+                                                )),
+                                        ),
+                                )
+                                .child(ec_badge(
+                                    theme,
+                                    if is_active {
+                                        BadgeTone::Accent
+                                    } else if is_done {
+                                        BadgeTone::Success
+                                    } else {
+                                        BadgeTone::Neutral
+                                    },
+                                    dur_label,
+                                ))
+                        }))
+                }))),
+        )
+}
+
+fn reset_routine_runner(
+    store: AppStore,
+    loaded_chain: Signal<Option<RoutineChain>>,
+    auto_start: bool,
+) {
+    let now = now_instant();
+    store.clock_now.set(now);
+
+    let chain = store.routine_runner.with_untracked(|runner| {
+        if let Some(saved) = loaded_chain.get_untracked()
+            && saved.name == runner.name()
+        {
+            return saved;
+        }
+        let mut rebuilt = RoutineChain::new(runner.name());
+        if let Some(habit_id) = runner.linked_habit_id() {
+            rebuilt = rebuilt.with_linked_habit(habit_id);
+        }
+        for step in runner.steps() {
+            rebuilt.push_step(RoutineStep::new(
+                step.label.clone(),
+                step.duration,
+                step.advance_mode,
+                step.cue_kind,
+            ));
+        }
+        rebuilt
+    });
+
+    if let Ok(mut fresh) = RoutineRunner::try_new(&chain) {
+        if auto_start {
+            let _ = fresh.start(now);
+        }
+        store.routine_runner.set(fresh);
+    }
+}
+
+fn stopwatch_panel(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(20.0))
+        .items_start()
+        .child(
+            ec_card(theme)
+                .flex_1()
+                .min_w(px(360.0))
+                .gap(px(18.0))
+                .items_center()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Precision Stopwatch")
+                                .text_size(px(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(ec_badge(theme, BadgeTone::Accent, move || {
+                            if store.stopwatch.with(Stopwatch::is_running) {
+                                "Running"
+                            } else {
+                                "Standby"
+                            }
+                        })),
+                )
+                .child(
+                    view()
+                        .items_center()
+                        .gap(px(6.0))
+                        .py(px(8.0))
+                        .child(
+                            text(move || {
+                                let now = store.clock_now.get();
+                                store.stopwatch.with(|sw| sw.format_mm_ss_cc(now))
+                            })
+                            .text_size(px(56.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text(move || {
+                                let now = store.clock_now.get();
+                                store.stopwatch.with(|sw| {
+                                    format!(
+                                        "Current Split {}",
+                                        format_mm_ss_cc(sw.current_lap_elapsed(now))
+                                    )
+                                })
+                            })
+                            .text_size(px(13.5))
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink_55),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.0))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Primary,
+                            move || {
+                                if store.stopwatch.with(Stopwatch::is_running) {
+                                    "Pause"
+                                } else {
+                                    "Start"
+                                }
+                            },
+                            move || {
+                                let now = now_instant();
+                                store.clock_now.set(now);
+                                store.stopwatch.update(|sw| sw.toggle(now));
+                            },
+                        ))
+                        .child(ec_button(theme, ButtonTone::Secondary, "Lap", move || {
+                            let now = now_instant();
+                            store.clock_now.set(now);
+                            store.stopwatch.update(|sw| {
+                                let _ = sw.record_lap(now, None);
+                            });
+                        }))
+                        .child(ec_button(theme, ButtonTone::Secondary, "Reset", move || {
+                            store.clock_now.set(now_instant());
+                            store.stopwatch.update(Stopwatch::reset);
+                        })),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(10.0))
+                        .child(metric_well(
+                            theme,
+                            "Fastest",
+                            move || {
+                                store.stopwatch.with(|sw| {
+                                    sw.lap_stats()
+                                        .map(|s| format_mm_ss_cc(s.fastest_lap))
+                                        .unwrap_or_else(|| "--:--.--".to_owned())
+                                })
+                            },
+                            BadgeTone::Success,
+                        ))
+                        .child(metric_well(
+                            theme,
+                            "Slowest",
+                            move || {
+                                store.stopwatch.with(|sw| {
+                                    sw.lap_stats()
+                                        .map(|s| format_mm_ss_cc(s.slowest_lap))
+                                        .unwrap_or_else(|| "--:--.--".to_owned())
+                                })
+                            },
+                            BadgeTone::Danger,
+                        ))
+                        .child(metric_well(
+                            theme,
+                            "Average",
+                            move || {
+                                store.stopwatch.with(|sw| {
+                                    sw.lap_stats()
+                                        .map(|s| format_mm_ss_cc(s.average_lap))
+                                        .unwrap_or_else(|| "--:--.--".to_owned())
+                                })
+                            },
+                            BadgeTone::Neutral,
+                        )),
+                ),
+        )
+        .child(
+            ec_card(theme)
+                .w(px(360.0))
+                .gap(px(14.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Lap Splits")
+                                .text_size(px(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                            let count = store.stopwatch.with(|sw| sw.laps().len());
+                            format!("{count} laps")
+                        })),
+                )
+                .child(
+                    scroll().h(px(320.0)).child(dynamic(move || {
+                        let (laps, stats) = store
+                            .stopwatch
+                            .with(|sw| (sw.laps().to_vec(), sw.lap_stats()));
+                        if laps.is_empty() {
+                            return view()
+                                .w_full()
+                                .px(px(14.0))
+                                .py(px(16.0))
+                                .rounded(px(radius::WELL))
+                                .bg(move || theme.get().palette().well)
+                                .child(
+                                    text("Press Lap while timing to record splits and live fastest/slowest/average stats.")
+                                        .text_size(px(13.0))
+                                        .text_color(move || theme.get().palette().ink_55),
+                                )
+                                .into_element();
+                        }
+
+                        view()
+                            .w_full()
+                            .gap(px(8.0))
+                            .children(laps.into_iter().enumerate().rev().map(move |(idx, lap)| {
+                                let ext_badge = stats.and_then(|s| {
+                                    if s.lap_count < 2 {
+                                        None
+                                    } else if idx == s.fastest_index {
+                                        Some(ec_badge(theme, BadgeTone::Success, "Fastest"))
+                                    } else if idx == s.slowest_index {
+                                        Some(ec_badge(theme, BadgeTone::Danger, "Slowest"))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                let title = match lap.label {
+                                    Some(ref custom) => format!("Lap {:02} · {custom}", lap.number),
+                                    None => format!("Lap {:02}", lap.number),
+                                };
+                                let split_text = format_mm_ss_cc(lap.split_duration());
+                                let total_text = format_mm_ss_cc(lap.total_duration());
+
+                                view()
+                                    .w_full()
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .rounded(px(radius::WELL))
+                                    .bg(move || theme.get().palette().well)
+                                    .border_1()
+                                    .border_color(move || theme.get().palette().line)
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                text(title)
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .tabular_nums()
+                                                    .text_color(move || theme.get().palette().ink),
+                                            )
+                                            .child(ext_badge),
+                                    )
+                                    .child(
+                                        view()
+                                            .items_end()
+                                            .gap(px(2.0))
+                                            .child(
+                                                text(split_text)
+                                                    .text_size(px(13.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .tabular_nums()
+                                                    .text_color(move || theme.get().palette().ink),
+                                            )
+                                            .child(
+                                                text(format!("Total {total_text}"))
+                                                    .text_size(px(11.0))
+                                                    .tabular_nums()
+                                                    .text_color(move || {
+                                                        theme.get().palette().ink_55
+                                                    }),
+                                            ),
+                                    )
+                            }))
+                            .into_element()
+                    })),
+                ),
+        )
+}
+
+fn metric_well(
+    theme: Signal<crate::ui::theme::ThemeId>,
+    label: &'static str,
+    value: impl IntoReactive<SharedString>,
+    tone: BadgeTone,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_w(px(104.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(radius::WELL))
+        .bg(move || theme.get().palette().well)
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .gap(px(4.0))
+        .child(
+            text(label)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme.get().palette().ink_55),
+        )
+        .child(
+            text(value)
+                .text_size(px(16.0))
+                .font_weight(FontWeight::BOLD)
+                .tabular_nums()
+                .text_color(move || {
+                    let p = theme.get().palette();
+                    match tone {
+                        BadgeTone::Neutral => p.ink,
+                        BadgeTone::Accent => p.accent,
+                        BadgeTone::Danger => p.danger,
+                        BadgeTone::Success => p.success,
+                    }
+                }),
+        )
+}
+
+fn routine_step_progress(runner: &RoutineRunner, now: AbsoluteInstant) -> f32 {
+    if runner.status() == RoutineStatus::Completed {
+        return 1.0;
+    }
+    let Some(step) = runner.current_step() else {
+        return 1.0;
+    };
+    let total = step.duration.as_secs_f64();
+    if total <= 0.0 {
+        return 1.0;
+    }
+    let remaining = runner.remaining_current_step(now).as_secs_f64();
+    ((total - remaining) / total).clamp(0.0, 1.0) as f32
+}
+
+const fn routine_status_label(status: RoutineStatus) -> &'static str {
+    match status {
+        RoutineStatus::NotStarted => "Ready",
+        RoutineStatus::Running => "Running",
+        RoutineStatus::Paused => "Paused",
+        RoutineStatus::AwaitingManualAdvance => "Awaiting Advance",
+        RoutineStatus::Completed => "Completed",
+    }
+}
+
+const fn advance_mode_label(mode: AdvanceMode) -> &'static str {
+    match mode {
+        AdvanceMode::Auto => "Auto",
+        AdvanceMode::Manual => "Manual",
+    }
+}
+
+const fn cue_kind_label(cue: CueKind) -> &'static str {
+    match cue {
+        CueKind::Chime => "Chime",
+        CueKind::Bell => "Bell",
+        CueKind::Whistle => "Whistle",
+        CueKind::VoicePrompt => "Voice",
+        CueKind::Silent => "Silent",
+        _ => "Cue",
+    }
+}
+
+fn format_utc_hms(instant: AbsoluteInstant) -> String {
+    let secs_of_day = instant.utc_ms().div_euclid(1_000).rem_euclid(86_400);
+    let hours = secs_of_day / 3_600;
+    let minutes = (secs_of_day % 3_600) / 60;
+    let seconds = secs_of_day % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02} UTC")
+}

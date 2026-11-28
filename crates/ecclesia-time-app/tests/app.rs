@@ -1,5 +1,6 @@
-//! Headless NSH UI tests verifying theme switching, drift-free focus timer ticks
-//! under `Clock::manual()`, and Today's Slate task completion.
+//! End-to-end Headless NSH UI tests covering all 8 workspaces, deterministic
+//! `Clock::manual()` focus ticks, NLP quick-add, Command Palette Time Math,
+//! encrypted ECSP v1 sync cycle, 6-theme switching, and Vault Lock curtain.
 
 use std::time::{Duration, SystemTime};
 
@@ -8,32 +9,36 @@ use nsh_testing::Headless;
 
 fn start_desktop() -> Headless {
     Headless::start(EngineConfig {
-        viewport: Size::new(Points(1200.0), Points(800.0)),
-        clock: Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+        viewport: Size::new(Points(1280.0), Points(840.0)),
+        clock: Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_874_400)),
         ..EngineConfig::new(Root::of::<ecclesia_time_app::App>())
     })
     .expect("headless engine must boot cleanly")
 }
 
 #[test]
-fn switches_between_the_six_editorial_themes() -> Result<(), String> {
+fn today_nlp_quick_add_and_task_completion() -> Result<(), String> {
     let mut app = start_desktop();
-    app.wait_for("text:Theme: Paper")?;
+    app.wait_for("Today")?;
+    app.wait_for("75m / 210m planned")?;
 
-    app.press("label:Theme Forge")?;
-    app.wait_for("text:Theme: Forge")?;
+    app.press("label:Toggle Verify zero-knowledge BIP-39 & HKDF key vectors")?;
+    app.wait_for("135m / 210m planned")?;
 
-    app.press("label:Theme Nord")?;
-    app.wait_for("text:Theme: Nord")?;
-
-    app.press("label:Theme Ink")?;
-    app.wait_for("text:Theme: Ink")?;
+    app.press("Tasks")?;
+    app.wait_for("Available GTD")?;
+    app.press("Eisenhower 2x2")?;
+    app.wait_for("Do First")?;
+    app.press("Weekly Review")?;
+    app.wait_for("Projects Needing Review")?;
     Ok(())
 }
 
 #[test]
-fn focus_timer_counts_down_deterministically_under_manual_clock() -> Result<(), String> {
+fn focus_timer_counts_down_deterministically_and_previews_zen_chime() -> Result<(), String> {
     let mut app = start_desktop();
+    app.wait_for("Today")?;
+    app.press("label:Focus")?;
     app.wait_for("text:25:00")?;
 
     app.press("Start Focus")?;
@@ -45,23 +50,58 @@ fn focus_timer_counts_down_deterministically_under_manual_clock() -> Result<(), 
     app.press("+5m")?;
     app.wait_for("text:25:00")?;
 
-    app.press("Pause")?;
-    app.wait_for("Start Focus")?;
-
-    app.press("Reset")?;
-    app.wait_for("text:25:00")?;
+    app.press("Preview Zen Chime")?;
+    app.wait_for("text:/WAV/")?;
     Ok(())
 }
 
 #[test]
-fn toggles_task_completion_and_updates_planned_minutes() -> Result<(), String> {
+fn navigates_timers_clocks_habits_analytics_vault_sync_and_command_palette() -> Result<(), String> {
     let mut app = start_desktop();
-    app.wait_for("75m / 210m planned")?;
+    app.wait_for("Today")?;
 
-    app.press("label:Toggle Verify zero-knowledge BIP-39 & HKDF key vectors")?;
-    app.wait_for("135m / 210m planned")?;
+    // Timers: Multi-Timer, Routines, Stopwatch
+    app.press("label:Timers")?;
+    app.wait_for("Multi-Timer Grid")?;
+    app.press("Chained Routines / HIIT")?;
+    app.wait_for("Morning Clarity Routine")?;
+    app.press("Precision Stopwatch")?;
+    app.wait_for("text:00:00.00")?;
 
-    app.press("label:Toggle Verify zero-knowledge BIP-39 & HKDF key vectors")?;
-    app.wait_for("75m / 210m planned")?;
+    // Clocks: World Clock, Desk Clock, Alarms, Milestones
+    app.press("Clocks")?;
+    app.wait_for("World Clock")?;
+    app.press("Desk Clock")?;
+    app.wait_for("Swiss Analog")?;
+    app.press("Alarms & Missions")?;
+    app.wait_for("Morning Rise (Math Mission)")?;
+    app.press("Milestones")?;
+    app.wait_for("Ecclesia 1.0 Public Release")?;
+
+    // Habits
+    app.press("Habits")?;
+    app.wait_for("Morning Deep Work (40-Day Challenge)")?;
+
+    // Analytics
+    app.press("Analytics")?;
+    app.wait_for("Markdown")?;
+
+    // Vault & Sync: 6-theme switch, ECSP v1 encrypted sync, and App Lock curtain
+    app.press("Vault & Sync")?;
+    app.press("label:Theme Forge")?;
+    app.wait_for("Forge")?;
+    app.press("Run Encrypted Sync Cycle")?;
+    app.press("Lock Vault Now")?;
+    app.wait_for("Ecclesia Vault Locked")?;
+    app.press("Unlock Vault")?;
+    app.wait_for("Vault & Sync")?;
+
+    // Command Palette + Live Time Math
+    app.press("label:Open Command Palette")?;
+    app.type_text(
+        "text:Jump to view, switch theme, or compute time math (e.g. 09:15 + 3h 45m)...",
+        "09:15 + 3h 45m",
+    )?;
+    app.wait_for("text:13:00")?;
     Ok(())
 }

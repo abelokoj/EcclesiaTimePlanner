@@ -1,0 +1,687 @@
+//! Central reactive application store (`AppStore`) wiring every Ecclesia domain
+//! crate into the Pure Rust NSH v0.7.2 interface.
+
+use std::time::Duration;
+
+use ecclesia_audio::{BrainwaveBand, NoiseKind, SoundscapePreset};
+use ecclesia_clocks::{
+    FocusPreset, FocusSessionLog, FocusTimer, GardenSpecies,
+    alarm::{AlarmSpec, DismissalMission, MathDifficulty, TimeOfDay, WeekdaySet},
+    milestone::{CalendarDate, DayCountMode, Milestone},
+    multi_timer::{MultiTimerBoard, TimerColor, TimerPresetLibrary},
+    routine::{AdvanceMode, CueKind, RoutineChain, RoutineRunner, RoutineStep},
+    stopwatch::Stopwatch,
+};
+use ecclesia_crypto::{RecoveryMnemonic, VaultKeyring, WordCount};
+use ecclesia_sync::BackendKind;
+use ecclesia_temporal::{AbsoluteInstant, CivilDate};
+use ecclesia_time_core::{
+    Area, DayBucket, EnergyLevel, Habit, HabitKind, HabitSchedule, HabitTracker, NaiveDay,
+    Priority, Project, ProjectMode, RichTask, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry,
+    TimeLogSource,
+};
+use ecclesia_time_platform::NotificationPrivacy;
+use nsh_core::prelude::*;
+
+use crate::ui::theme::ThemeId;
+
+/// Top-level workspace navigation sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum NavSection {
+    /// Today's Morning/Afternoon/Evening slate + 24h Visual Day Timeline + NLP Quick-Add.
+    #[default]
+    Today,
+    /// Full GTD Tasks workspace (Available, Eisenhower 2x2, Kanban, Perspectives, Weekly Review).
+    Tasks,
+    /// Deep Focus studio: Pomodoro/Flowtime dial, Focus Garden, Ambient Soundscape Mixer.
+    Focus,
+    /// Multi-Timer Grid, Chained Routines/HIIT, and Precision Stopwatch.
+    Timers,
+    /// World Clock, Timezone Overlap Scrubber, Desk Clock, Alarms & Missions, Milestones.
+    Clocks,
+    /// Streakpaper-grade Habits & Fixed-Period Challenges.
+    Habits,
+    /// Local Time Analytics & CSV/JSON/Markdown Reports.
+    Analytics,
+    /// Zero-Knowledge Vault, ECSP v1 Multi-Backend Sync, Calendar Interop, and Settings.
+    VaultSync,
+}
+
+impl NavSection {
+    /// All navigation sections in rail order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 8] {
+        [
+            Self::Today,
+            Self::Tasks,
+            Self::Focus,
+            Self::Timers,
+            Self::Clocks,
+            Self::Habits,
+            Self::Analytics,
+            Self::VaultSync,
+        ]
+    }
+
+    /// Display label.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Tasks => "Tasks",
+            Self::Focus => "Focus",
+            Self::Timers => "Timers",
+            Self::Clocks => "Clocks",
+            Self::Habits => "Habits",
+            Self::Analytics => "Analytics",
+            Self::VaultSync => "Vault & Sync",
+        }
+    }
+}
+
+/// Configured encrypted sync target shown in the Vault & Sync workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyncTargetCard {
+    /// Backend type.
+    pub(crate) kind: BackendKind,
+    /// Human-friendly label.
+    pub(crate) title: String,
+    /// Detail line describing security/protocol mode.
+    pub(crate) subtitle: String,
+    /// Whether this target is attached for simultaneous multi-backend sync.
+    pub(crate) attached: bool,
+    /// Number of encrypted sync cycles completed in this session.
+    pub(crate) synced_cycles: u32,
+}
+
+/// Pinned World Clock city entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorldCityPin {
+    /// Display city name.
+    pub(crate) city: String,
+    /// IANA timezone identifier.
+    pub(crate) tz_id: String,
+}
+
+/// Reactive state container shared across all screens of Ecclesia Time Planner.
+#[derive(Clone, Copy)]
+pub(crate) struct AppStore {
+    /// Active runtime theme (6 editorial/horological palettes).
+    pub(crate) theme: Signal<ThemeId>,
+    /// Active sidebar section.
+    pub(crate) section: Signal<NavSection>,
+    /// Whether the `Ctrl/Cmd+K` Command Palette & Time Math overlay is open.
+    pub(crate) command_open: Signal<bool>,
+    /// Current query inside the Command Palette.
+    pub(crate) command_query: Signal<String>,
+    /// Current wall-clock instant (tracks `Clock::manual()` cleanly in tests).
+    pub(crate) clock_now: Signal<AbsoluteInstant>,
+    /// Reference civil date for Today views (`2026-11-28`).
+    pub(crate) today: Signal<NaiveDay>,
+    /// NLP Quick-Add draft text on the Today view.
+    pub(crate) quick_add_text: Signal<String>,
+    /// Unified GTD task graph.
+    pub(crate) task_graph: Signal<TaskGraph>,
+    /// Today's 24-hour visual timeline blocks.
+    pub(crate) time_blocks: Signal<Vec<TimeBlock>>,
+    /// Daily work capacity budget in minutes.
+    pub(crate) daily_capacity_min: Signal<u32>,
+    /// Live drift-free Focus / Pomodoro / Flowtime timer.
+    pub(crate) focus_timer: Signal<FocusTimer>,
+    /// Pre-session intention draft.
+    pub(crate) focus_intention: Signal<String>,
+    /// Completed focus session logs (for Focus Garden & Analytics).
+    pub(crate) focus_logs: Signal<Vec<FocusSessionLog>>,
+    /// Selected ambient focus soundscape preset & active audio state.
+    pub(crate) soundscape_preset: Signal<SoundscapePreset>,
+    /// Whether ambient focus audio mixer is active.
+    pub(crate) soundscape_playing: Signal<bool>,
+    /// Active procedural noise channel kind.
+    pub(crate) active_noise: Signal<NoiseKind>,
+    /// Active binaural band.
+    pub(crate) active_band: Signal<BrainwaveBand>,
+    /// Multi-Timer concurrent countdown board.
+    pub(crate) multi_timers: Signal<MultiTimerBoard>,
+    /// Active chained Routine / HIIT runner.
+    pub(crate) routine_runner: Signal<RoutineRunner>,
+    /// Precision stopwatch with laps.
+    pub(crate) stopwatch: Signal<Stopwatch>,
+    /// Pinned World Clock cities.
+    pub(crate) world_cities: Signal<Vec<WorldCityPin>>,
+    /// Selected UTC hour (`0..=23`) on the World Time Buddy overlap scrubber.
+    pub(crate) scrubber_hour_utc: Signal<u8>,
+    /// Configured alarms.
+    pub(crate) alarms: Signal<Vec<AlarmSpec>>,
+    /// Milestones ("Days Until" / "Days Since").
+    pub(crate) milestones: Signal<Vec<Milestone>>,
+    /// Streakpaper-grade Habit Tracker.
+    pub(crate) habits: Signal<HabitTracker>,
+    /// Local time tracking log entries for Analytics.
+    pub(crate) time_logs: Signal<Vec<TimeLogEntry>>,
+    /// Notification lock-screen privacy level.
+    pub(crate) notification_privacy: Signal<NotificationPrivacy>,
+    /// Whether the zero-knowledge vault screen lock curtain is engaged.
+    pub(crate) vault_locked: Signal<bool>,
+    /// Vault identity fingerprint hex (derived from real BIP-39 + HKDF-SHA256).
+    pub(crate) vault_id_short: Signal<String>,
+    /// Generated or active recovery phrase preview (hidden behind reveal toggle).
+    pub(crate) recovery_phrase_preview: Signal<String>,
+    /// Configured BYOS encrypted sync backends.
+    pub(crate) sync_targets: Signal<Vec<SyncTargetCard>>,
+    /// Zero-plaintext Network & Crypto Inspector audit lines.
+    pub(crate) sync_audit_lines: Signal<Vec<String>>,
+    /// Monotonic counter for allocating fresh task/block/timer IDs.
+    pub(crate) next_id: Signal<u64>,
+}
+
+/// Reads the current engine clock as an [`AbsoluteInstant`] (obeys `Clock::manual()`).
+#[must_use]
+pub(crate) fn now_instant() -> AbsoluteInstant {
+    AbsoluteInstant::from_utc_ms(nsh_core::time::unix_ms() as i64)
+}
+
+/// Converts a [`NaiveDay`] to an [`ecclesia_temporal::CivilDate`].
+#[must_use]
+pub(crate) fn to_civil_date(day: NaiveDay) -> CivilDate {
+    CivilDate::try_new(day.year, day.month, day.day)
+        .unwrap_or_else(|_| CivilDate::try_new(2026, 11, 28).expect("2026-11-28 is valid"))
+}
+
+impl AppStore {
+    /// Creates a new reactive [`AppStore`] populated with realistic, immediately
+    /// interactive data across every feature surface.
+    #[must_use]
+    pub(crate) fn create() -> Self {
+        let initial_theme = if dark() { ThemeId::Ink } else { ThemeId::Paper };
+        let today = NaiveDay::try_new(2026, 11, 28).expect("2026-11-28 is a valid date");
+        let now = now_instant();
+
+        // Derive a real local vault identity preview via BIP-39 + HKDF-SHA256.
+        let demo_phrase = RecoveryMnemonic::generate(WordCount::Words24)
+            .map(|m| m.phrase().to_owned())
+            .unwrap_or_else(|_| {
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+                    .to_owned()
+            });
+        let vault_id_short = RecoveryMnemonic::parse(&demo_phrase)
+            .and_then(|m| VaultKeyring::from_mnemonic(&m, None))
+            .map(|kr| {
+                let full = kr.vault_id().to_hex();
+                format!("{}…{}", &full[..8], &full[full.len() - 6..])
+            })
+            .unwrap_or_else(|_| "00000000…000000".to_owned());
+
+        Self {
+            theme: signal(initial_theme),
+            section: signal(NavSection::Today),
+            command_open: signal(false),
+            command_query: signal(String::new()),
+            clock_now: signal(now),
+            today: signal(today),
+            quick_add_text: signal(String::new()),
+            task_graph: signal(build_initial_task_graph(today)),
+            time_blocks: signal(build_initial_time_blocks()),
+            daily_capacity_min: signal(360),
+            focus_timer: signal(FocusTimer::new(FocusPreset::Pomodoro)),
+            focus_intention: signal(
+                "Ship zero-knowledge encrypted sync & horological UI".to_owned(),
+            ),
+            focus_logs: signal(build_initial_focus_logs(now)),
+            soundscape_preset: signal(SoundscapePreset::deep_focus()),
+            soundscape_playing: signal(false),
+            active_noise: signal(NoiseKind::Pink),
+            active_band: signal(BrainwaveBand::Alpha),
+            multi_timers: signal(build_initial_multi_timers()),
+            routine_runner: signal(build_initial_routine()),
+            stopwatch: signal(Stopwatch::new()),
+            world_cities: signal(vec![
+                WorldCityPin {
+                    city: "New York".to_owned(),
+                    tz_id: "America/New_York".to_owned(),
+                },
+                WorldCityPin {
+                    city: "London".to_owned(),
+                    tz_id: "Europe/London".to_owned(),
+                },
+                WorldCityPin {
+                    city: "Lagos".to_owned(),
+                    tz_id: "Africa/Lagos".to_owned(),
+                },
+                WorldCityPin {
+                    city: "Tokyo".to_owned(),
+                    tz_id: "Asia/Tokyo".to_owned(),
+                },
+            ]),
+            scrubber_hour_utc: signal(14),
+            alarms: signal(build_initial_alarms()),
+            milestones: signal(build_initial_milestones()),
+            habits: signal(build_initial_habits(today)),
+            time_logs: signal(build_initial_time_logs(now)),
+            notification_privacy: signal(NotificationPrivacy::RedactedWhenLocked),
+            vault_locked: signal(false),
+            vault_id_short: signal(vault_id_short),
+            recovery_phrase_preview: signal(demo_phrase),
+            sync_targets: signal(vec![
+                SyncTargetCard {
+                    kind: BackendKind::OneDrive,
+                    title: "Microsoft OneDrive".to_owned(),
+                    subtitle: "MS Graph approot · /delta · 320 KiB chunks · ECSP v1".to_owned(),
+                    attached: true,
+                    synced_cycles: 1,
+                },
+                SyncTargetCard {
+                    kind: BackendKind::GoogleDrive,
+                    title: "Google Drive".to_owned(),
+                    subtitle: "Hidden appDataFolder · 256 KiB resumable · 410 recovery".to_owned(),
+                    attached: false,
+                    synced_cycles: 0,
+                },
+                SyncTargetCard {
+                    kind: BackendKind::GitHubPublic,
+                    title: "GitHub (Public Hardened)".to_owned(),
+                    subtitle: "Blinded paths · PADMÉ >=4 KiB · Quantized commits · Orphan squash"
+                        .to_owned(),
+                    attached: true,
+                    synced_cycles: 1,
+                },
+                SyncTargetCard {
+                    kind: BackendKind::GitHubPrivate,
+                    title: "GitHub (Private Repo)".to_owned(),
+                    subtitle: "Single-repo Fine-Grained PAT · Atomic Git Data API commits"
+                        .to_owned(),
+                    attached: false,
+                    synced_cycles: 0,
+                },
+                SyncTargetCard {
+                    kind: BackendKind::GitLabPrivate,
+                    title: "GitLab (Cloud & Self-Hosted)".to_owned(),
+                    subtitle: "Single-call multi-action Commits API · Public/Private hardened"
+                        .to_owned(),
+                    attached: false,
+                    synced_cycles: 0,
+                },
+                SyncTargetCard {
+                    kind: BackendKind::LanP2p,
+                    title: "Local Wi-Fi LAN P2P".to_owned(),
+                    subtitle: "XChaCha20-Poly1305 PSK · <100 ms live timer & alarm sync".to_owned(),
+                    attached: true,
+                    synced_cycles: 4,
+                },
+            ]),
+            sync_audit_lines: signal(vec![
+                "ECSP v1 · Zero-Knowledge Mode Active · 0 plaintext bytes on disk".to_owned(),
+                "PUT fast/a94f…c102.clock · 4,096 B (PADMÉ) · Ed25519 verified".to_owned(),
+                "PUT packs/7e/3b81…d920.pack · 4,096 B (PADMÉ) · AAD bound".to_owned(),
+            ]),
+            next_id: signal(100),
+        }
+    }
+
+    /// Allocates the next monotonic entity ID.
+    pub(crate) fn alloc_id(&self) -> u64 {
+        let mut allocated = 0_u64;
+        self.next_id.update(|id| {
+            allocated = *id;
+            *id = id.saturating_add(1);
+        });
+        allocated
+    }
+}
+
+fn build_initial_task_graph(today: NaiveDay) -> TaskGraph {
+    let mut graph = TaskGraph::new();
+    let _ = graph.add_area(Area {
+        id: 1,
+        name: "Engineering".to_owned(),
+        color_hex: "#3B5BDB".to_owned(),
+        sort_order: 0,
+    });
+    let _ = graph.add_area(Area {
+        id: 2,
+        name: "Personal".to_owned(),
+        color_hex: "#0F7A5A".to_owned(),
+        sort_order: 1,
+    });
+
+    let mut p1 = Project::new(10, "Ecclesia Time Planner", ProjectMode::Parallel);
+    p1.area_id = Some(1);
+    p1.color_hex = "#3B5BDB".to_owned();
+    p1.review_interval_days = 7;
+    p1.last_reviewed_date = Some(today.to_tuple());
+    let _ = graph.add_project(p1);
+
+    let mut p2 = Project::new(20, "Zero-Knowledge Security", ProjectMode::Sequential);
+    p2.area_id = Some(1);
+    p2.color_hex = "#0F7A5A".to_owned();
+    p2.review_interval_days = 7;
+    let _ = graph.add_project(p2);
+
+    let mut p3 = Project::new(30, "Daily Rhythms", ProjectMode::SingleActions);
+    p3.area_id = Some(2);
+    p3.color_hex = "#B3903F".to_owned();
+    let _ = graph.add_project(p3);
+
+    let mut t1 = RichTask::new(1, "Design horological clock dial & 6-theme tokens");
+    t1.project_id = Some(10);
+    t1.priority = Priority::P1;
+    t1.energy = EnergyLevel::High;
+    t1.estimate_minutes = Some(75);
+    t1.do_date = Some(today.to_tuple());
+    t1.bucket = DayBucket::Morning;
+    t1.tags = vec!["design".to_owned(), "ui".to_owned()];
+    t1.status = TaskStatus::Completed;
+    let _ = graph.add_task(t1);
+
+    let mut t2 = RichTask::new(2, "Verify zero-knowledge BIP-39 & HKDF key vectors");
+    t2.project_id = Some(20);
+    t2.priority = Priority::P1;
+    t2.energy = EnergyLevel::High;
+    t2.estimate_minutes = Some(60);
+    t2.do_date = Some(today.to_tuple());
+    t2.hard_deadline = Some(today.to_tuple());
+    t2.bucket = DayBucket::Morning;
+    t2.tags = vec!["security".to_owned(), "crypto".to_owned()];
+    t2.status = TaskStatus::Active;
+    let _ = graph.add_task(t2);
+
+    let mut t3 = RichTask::new(3, "Review RFC 5545 DST spring-forward edge cases");
+    t3.project_id = Some(10);
+    t3.priority = Priority::P2;
+    t3.energy = EnergyLevel::Medium;
+    t3.estimate_minutes = Some(45);
+    t3.do_date = Some(today.to_tuple());
+    t3.bucket = DayBucket::Afternoon;
+    t3.tags = vec!["temporal".to_owned()];
+    t3.status = TaskStatus::Active;
+    let _ = graph.add_task(t3);
+
+    let mut t4 = RichTask::new(4, "Evening shutdown ritual & 40-day reading streak");
+    t4.project_id = Some(30);
+    t4.priority = Priority::P3;
+    t4.energy = EnergyLevel::Low;
+    t4.estimate_minutes = Some(30);
+    t4.do_date = Some(today.to_tuple());
+    t4.bucket = DayBucket::Evening;
+    t4.tags = vec!["habits".to_owned()];
+    t4.status = TaskStatus::Active;
+    let _ = graph.add_task(t4);
+
+    let mut t5 = RichTask::new(5, "Audit public GitHub PADMÉ bucket padding");
+    t5.project_id = Some(20);
+    t5.priority = Priority::P2;
+    t5.energy = EnergyLevel::Medium;
+    t5.estimate_minutes = Some(40);
+    t5.tags = vec!["sync".to_owned(), "security".to_owned()];
+    t5.status = TaskStatus::Active;
+    let _ = graph.add_task(t5);
+
+    graph
+}
+
+fn build_initial_time_blocks() -> Vec<TimeBlock> {
+    vec![
+        TimeBlock {
+            id: 1,
+            title: "Morning Deep Work — Horological UI".to_owned(),
+            start_minute: 9 * 60,
+            end_minute: 10 * 60 + 15,
+            task_id: Some(1),
+            calendar_set: "Engineering".to_owned(),
+            buffer_before_min: 0,
+            buffer_after_min: 15,
+            color_hex: "#3B5BDB".to_owned(),
+        },
+        TimeBlock {
+            id: 2,
+            title: "Crypto & ECSP v1 Security Audit".to_owned(),
+            start_minute: 10 * 60 + 30,
+            end_minute: 11 * 60 + 30,
+            task_id: Some(2),
+            calendar_set: "Engineering".to_owned(),
+            buffer_before_min: 0,
+            buffer_after_min: 10,
+            color_hex: "#0F7A5A".to_owned(),
+        },
+        TimeBlock {
+            id: 3,
+            title: "DST & Recurrence Verification".to_owned(),
+            start_minute: 14 * 60,
+            end_minute: 14 * 60 + 45,
+            task_id: Some(3),
+            calendar_set: "Engineering".to_owned(),
+            buffer_before_min: 5,
+            buffer_after_min: 5,
+            color_hex: "#2C8FB8".to_owned(),
+        },
+        TimeBlock {
+            id: 4,
+            title: "Evening Shutdown & Reading".to_owned(),
+            start_minute: 20 * 60 + 30,
+            end_minute: 21 * 60,
+            task_id: Some(4),
+            calendar_set: "Personal".to_owned(),
+            buffer_before_min: 0,
+            buffer_after_min: 0,
+            color_hex: "#B3903F".to_owned(),
+        },
+    ]
+}
+
+fn build_initial_focus_logs(now: AbsoluteInstant) -> Vec<FocusSessionLog> {
+    vec![
+        FocusSessionLog {
+            task_id: Some(1),
+            intention: "Refine 6-theme contrast tokens".to_owned(),
+            reflection: "Clean flow, zero interruptions".to_owned(),
+            distraction_tags: Vec::new(),
+            planned_ms: 25 * 60 * 1000,
+            actual_ms: 25 * 60 * 1000,
+            overtime_ms: 0,
+            completed_at: now,
+            garden_species: GardenSpecies::OliveTree,
+        },
+        FocusSessionLog {
+            task_id: Some(2),
+            intention: "Verify AEAD CBOR AAD tamper suite".to_owned(),
+            reflection: "All 11 KAT vectors passed".to_owned(),
+            distraction_tags: vec!["email".to_owned()],
+            planned_ms: 50 * 60 * 1000,
+            actual_ms: 52 * 60 * 1000,
+            overtime_ms: 2 * 60 * 1000,
+            completed_at: now,
+            garden_species: GardenSpecies::CathedralArch,
+        },
+    ]
+}
+
+fn build_initial_multi_timers() -> MultiTimerBoard {
+    let mut board = MultiTimerBoard::new();
+    let presets = TimerPresetLibrary::built_in();
+    for preset in presets.presets().iter().take(3) {
+        let _ = board.add_from_preset(preset);
+    }
+    let _ = board.add_timer(
+        "Deep Stretch",
+        Duration::from_secs(10 * 60),
+        TimerColor::Cobalt,
+    );
+    board
+}
+
+fn build_initial_routine() -> RoutineRunner {
+    let chain = RoutineChain::new("Morning Clarity Routine")
+        .with_step(RoutineStep::new(
+            "Hydrate & Sunlight",
+            Duration::from_secs(120),
+            AdvanceMode::Auto,
+            CueKind::Chime,
+        ))
+        .with_step(RoutineStep::new(
+            "Mobility & Stretch",
+            Duration::from_secs(300),
+            AdvanceMode::Auto,
+            CueKind::VoicePrompt,
+        ))
+        .with_step(RoutineStep::new(
+            "Review Today's 3 Priorities",
+            Duration::from_secs(300),
+            AdvanceMode::Manual,
+            CueKind::Chime,
+        ))
+        .with_linked_habit(1);
+    RoutineRunner::try_new(&chain).expect("non-empty initial routine chain")
+}
+
+fn build_initial_alarms() -> Vec<AlarmSpec> {
+    vec![
+        AlarmSpec {
+            id: 1,
+            label: "Morning Rise (Math Mission)".to_owned(),
+            time_of_day: TimeOfDay::try_new(6, 30).expect("06:30 is valid"),
+            repeat_weekdays: WeekdaySet::WEEKDAYS,
+            skip_next_date: None,
+            crescendo_secs: 45,
+            snooze_minutes: 9,
+            max_snoozes: 3,
+            wake_check_minutes: Some(5),
+            mission: DismissalMission::Math {
+                difficulty: MathDifficulty::Medium,
+            },
+            enabled: true,
+        },
+        AlarmSpec {
+            id: 2,
+            label: "Evening Wind-Down".to_owned(),
+            time_of_day: TimeOfDay::try_new(21, 45).expect("21:45 is valid"),
+            repeat_weekdays: WeekdaySet::EVERY_DAY,
+            skip_next_date: None,
+            crescendo_secs: 20,
+            snooze_minutes: 10,
+            max_snoozes: 2,
+            wake_check_minutes: None,
+            mission: DismissalMission::Standard,
+            enabled: true,
+        },
+    ]
+}
+
+fn build_initial_milestones() -> Vec<Milestone> {
+    let start = CalendarDate::try_new(2026, 10, 1).expect("valid start date");
+    let launch = CalendarDate::try_new(2027, 3, 15).expect("valid launch date");
+    let origin = CalendarDate::try_new(2026, 8, 12).expect("valid origin date");
+    vec![
+        Milestone::try_countdown(
+            1,
+            "Ecclesia 1.0 Public Release",
+            start,
+            launch,
+            DayCountMode::WorkdaysOnly,
+        )
+        .expect("valid countdown milestone"),
+        Milestone::try_countup(
+            2,
+            "Zero-Distraction Mornings",
+            origin,
+            DayCountMode::CalendarDays,
+            Some(120),
+        )
+        .expect("valid countup milestone"),
+    ]
+}
+
+fn build_initial_habits(today: NaiveDay) -> HabitTracker {
+    let mut tracker = HabitTracker::new();
+    let start = today.add_days(-18);
+    let end = start.add_days(39);
+
+    let h1 = Habit {
+        id: 1,
+        title: "Morning Deep Work (40-Day Challenge)".to_owned(),
+        kind: HabitKind::Timed { target_minutes: 50 },
+        schedule: HabitSchedule::Daily,
+        start_date: start,
+        end_date: Some(end),
+        grace_days_per_week: 1,
+        color_hex: "#3B5BDB".to_owned(),
+        linked_routine_id: None,
+    };
+    let _ = tracker.add_habit(h1);
+
+    let h2 = Habit {
+        id: 2,
+        title: "Hydration".to_owned(),
+        kind: HabitKind::Count {
+            target: 8,
+            unit: "glasses".to_owned(),
+        },
+        schedule: HabitSchedule::Daily,
+        start_date: start,
+        end_date: None,
+        grace_days_per_week: 0,
+        color_hex: "#2C8FB8".to_owned(),
+        linked_routine_id: None,
+    };
+    let _ = tracker.add_habit(h2);
+
+    let h3 = Habit {
+        id: 3,
+        title: "Evening Reading".to_owned(),
+        kind: HabitKind::Check,
+        schedule: HabitSchedule::Daily,
+        start_date: start,
+        end_date: None,
+        grace_days_per_week: 0,
+        color_hex: "#0F7A5A".to_owned(),
+        linked_routine_id: None,
+    };
+    let _ = tracker.add_habit(h3);
+
+    for offset in 1..=14 {
+        let d = today.add_days(-offset);
+        if offset != 6 {
+            let _ = tracker.log_entry(1, d, 50, None);
+        }
+        let _ = tracker.log_entry(2, d, 8, None);
+        if offset != 9 {
+            let _ = tracker.log_entry(3, d, 1, None);
+        }
+    }
+    let _ = tracker.log_entry(2, today, 5, None);
+    tracker
+}
+
+fn build_initial_time_logs(now: AbsoluteInstant) -> Vec<TimeLogEntry> {
+    let base = now.utc_ms() - 4 * 3_600_000;
+    vec![
+        TimeLogEntry {
+            id: 1,
+            task_id: Some(1),
+            project_id: Some(10),
+            tags: vec!["design".to_owned(), "ui".to_owned()],
+            start_utc_ms: base,
+            end_utc_ms: base + 75 * 60_000,
+            billable_cents_per_hour: Some(12_000),
+            source: TimeLogSource::Pomodoro,
+        },
+        TimeLogEntry {
+            id: 2,
+            task_id: Some(2),
+            project_id: Some(20),
+            tags: vec!["security".to_owned(), "crypto".to_owned()],
+            start_utc_ms: base + 90 * 60_000,
+            end_utc_ms: base + 142 * 60_000,
+            billable_cents_per_hour: Some(15_000),
+            source: TimeLogSource::Pomodoro,
+        },
+        TimeLogEntry {
+            id: 3,
+            task_id: Some(3),
+            project_id: Some(10),
+            tags: vec!["temporal".to_owned()],
+            start_utc_ms: base + 160 * 60_000,
+            end_utc_ms: base + 200 * 60_000,
+            billable_cents_per_hour: None,
+            source: TimeLogSource::Manual,
+        },
+    ]
+}

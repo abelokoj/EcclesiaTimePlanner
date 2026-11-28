@@ -1,0 +1,764 @@
+//! Deep Focus studio: horological Pomodoro & Flowtime dial, procedural ambient
+//! soundscape mixer, Zen Bowl chime synthesizer preview, and offline Focus Garden.
+
+use std::time::Duration;
+
+use ecclesia_audio::{
+    BrainwaveBand, ChimePreset, NoiseKind, SoundscapePreset, encode_wav_pcm16, synthesize_chime,
+};
+use ecclesia_clocks::{
+    BreakKind, FocusMode, FocusPhase, FocusPreset, FocusSessionDraft, FocusTimer, format_mm_ss,
+};
+use nsh_core::prelude::*;
+
+use crate::state::{AppStore, now_instant};
+use crate::ui::{
+    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab},
+    dial::focus_dial,
+    icons::{IconKind, icon},
+    theme::radius,
+};
+
+/// Standard CD-quality sample rate used for real-time Zen Bowl chime previews.
+const CHIME_SAMPLE_RATE: u32 = 44_100;
+
+/// Proportional break divisor for Flowtime mode (`elapsed / 5`, i.e. 20% earned break).
+const FLOWTIME_BREAK_DIVISOR: u8 = 5;
+
+/// Diagnostic summary emitted after synthesizing and WAV-encoding a Zen Bowl chime.
+#[derive(Debug, Clone, PartialEq)]
+struct ChimePreviewReport {
+    wav_bytes: usize,
+    duration_secs: f32,
+    peak_amplitude: f32,
+    peak_safe: bool,
+    error_message: Option<String>,
+}
+
+/// Deep Focus screen combining the horological focus dial, ambient soundscape studio,
+/// and offline Focus Garden log.
+pub(crate) fn focus_view(store: AppStore) -> impl IntoElement {
+    let chime_report: Signal<Option<ChimePreviewReport>> = signal(None);
+
+    view()
+        .w_full()
+        .gap(px(24.0))
+        .child(focus_header(store))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(20.0))
+                .items_start()
+                .child(focus_dial_card(store))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(360.0))
+                        .gap(px(20.0))
+                        .child(soundscape_studio_card(store, chime_report))
+                        .child(focus_garden_card(store)),
+                ),
+        )
+}
+
+fn focus_header(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            view()
+                .gap(px(4.0))
+                .child(
+                    text("Deep Focus")
+                        .text_size(px(28.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    text("Drift-free Pomodoro & Flowtime studio, procedural soundscapes, and offline Focus Garden.")
+                        .text_size(px(14.0))
+                        .text_color(move || theme.get().palette().ink_55),
+                ),
+        )
+        .child(ec_badge(theme, BadgeTone::Accent, move || {
+            let (count, total_ms) = store.focus_logs.with(|logs| {
+                let sum = logs.iter().fold(0_u64, |acc, log| acc.saturating_add(log.actual_ms));
+                (logs.len(), sum)
+            });
+            let total_min = total_ms / 60_000;
+            format!("{count} sessions · {total_min}m logged")
+        }))
+}
+
+fn focus_dial_card(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    ec_card(theme)
+        .w(px(384.0))
+        .gap(px(18.0))
+        .items_center()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(IconKind::Target, 18.0, move || {
+                            theme.get().palette().accent
+                        }))
+                        .child(
+                            text("Horological Focus Dial")
+                                .text_size(px(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        ),
+                )
+                .child(ec_badge(theme, BadgeTone::Accent, move || {
+                    let timer = store.focus_timer.get();
+                    match timer.phase() {
+                        FocusPhase::Focus => match timer.mode() {
+                            FocusMode::Flowtime { .. } => "Flowtime".to_owned(),
+                            FocusMode::Pomodoro { .. } => {
+                                format!("Round {}", timer.completed_sessions().saturating_add(1))
+                            }
+                            _ => "Focus".to_owned(),
+                        },
+                        FocusPhase::Break => break_kind_label(timer.break_kind()).to_owned(),
+                    }
+                })),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(6.0))
+                .children(FocusPreset::all().into_iter().map(move |preset| {
+                    ec_pill_tab(
+                        theme,
+                        preset.short_label(),
+                        move || {
+                            let timer = store.focus_timer.get();
+                            matches!(timer.mode(), FocusMode::Pomodoro { .. })
+                                && timer.preset() == preset
+                        },
+                        move || {
+                            store.clock_now.set(now_instant());
+                            store
+                                .focus_timer
+                                .update(|timer| timer.select_preset(preset));
+                        },
+                    )
+                }))
+                .child(ec_pill_tab(
+                    theme,
+                    "Flowtime",
+                    move || matches!(store.focus_timer.get().mode(), FocusMode::Flowtime { .. }),
+                    move || {
+                        store.clock_now.set(now_instant());
+                        store.focus_timer.update(|timer| {
+                            let _ = timer.select_mode(FocusMode::Flowtime {
+                                break_divisor: FLOWTIME_BREAK_DIVISOR,
+                            });
+                        });
+                    },
+                )),
+        )
+        .child(focus_dial(
+            theme,
+            move || {
+                let timer = store.focus_timer.get();
+                let now = store.clock_now.get();
+                if timer.phase() == FocusPhase::Focus
+                    && matches!(timer.mode(), FocusMode::Flowtime { .. })
+                {
+                    let elapsed_secs = timer.elapsed(now).as_secs_f32();
+                    (elapsed_secs % 3600.0) / 3600.0
+                } else {
+                    timer.progress(now)
+                }
+            },
+            move || store.focus_timer.get().is_overtime(store.clock_now.get()),
+            move || {
+                store
+                    .focus_timer
+                    .get()
+                    .format_readout(store.clock_now.get())
+                    .into()
+            },
+            move || {
+                let timer = store.focus_timer.get();
+                let now = store.clock_now.get();
+                match (timer.phase(), timer.mode()) {
+                    (FocusPhase::Focus, FocusMode::Flowtime { .. }) => {
+                        let earned = format_mm_ss(timer.earned_break_at(now));
+                        format!("Flowtime · {earned} break earned").into()
+                    }
+                    (FocusPhase::Focus, _) => {
+                        let state = if timer.is_running() {
+                            "Running"
+                        } else {
+                            "Ready"
+                        };
+                        format!("{} · {state}", timer.preset().short_label()).into()
+                    }
+                    (FocusPhase::Break, _) => {
+                        let state = if timer.is_running() {
+                            "Resting"
+                        } else {
+                            "Paused"
+                        };
+                        format!("{} · {state}", break_kind_label(timer.break_kind())).into()
+                    }
+                }
+            },
+        ))
+        .child(
+            view()
+                .w_full()
+                .gap(px(6.0))
+                .child(
+                    text("Pre-session Intention")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink_70),
+                )
+                .child(ec_input(
+                    theme,
+                    "State a single concrete outcome for this block...",
+                    store.focus_intention,
+                    move |_| {},
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Primary,
+                    move || {
+                        if store.focus_timer.get().is_running() {
+                            "Pause"
+                        } else {
+                            "Start Focus"
+                        }
+                    },
+                    move || {
+                        let now = now_instant();
+                        store.clock_now.set(now);
+                        store.focus_timer.update(|timer| timer.toggle(now));
+                    },
+                ))
+                .child(ec_button(theme, ButtonTone::Secondary, "+5m", move || {
+                    store
+                        .focus_timer
+                        .update(|timer| timer.extend(Duration::from_secs(5 * 60)));
+                }))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "Reset",
+                    move || {
+                        store.clock_now.set(now_instant());
+                        store.focus_timer.update(FocusTimer::reset);
+                    },
+                ))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "Complete Session",
+                    move || {
+                        complete_or_advance_focus(store);
+                    },
+                )),
+        )
+}
+
+fn complete_or_advance_focus(store: AppStore) {
+    let now = now_instant();
+    store.clock_now.set(now);
+
+    let intention_raw = store.focus_intention.get_untracked();
+    let intention = if intention_raw.trim().is_empty() {
+        "Focused work block".to_owned()
+    } else {
+        intention_raw.trim().to_owned()
+    };
+
+    let mut completed_log = None;
+    store.focus_timer.update(|timer| {
+        if timer.phase() == FocusPhase::Focus {
+            let draft = FocusSessionDraft {
+                task_id: None,
+                intention,
+                reflection: "Completed in Deep Focus studio".to_owned(),
+                distraction_tags: Vec::new(),
+                garden_species: None,
+            };
+            if let Ok(log) = timer.complete_focus_session(now, draft) {
+                completed_log = Some(log);
+            }
+        } else {
+            timer.finish_phase_at(now);
+        }
+    });
+
+    if let Some(log) = completed_log {
+        store.focus_logs.update(|logs| logs.push(log));
+    }
+}
+
+fn soundscape_studio_card(
+    store: AppStore,
+    chime_report: Signal<Option<ChimePreviewReport>>,
+) -> impl IntoElement {
+    let theme = store.theme;
+
+    ec_card(theme)
+        .w_full()
+        .gap(px(16.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    text("Ambient Soundscape Studio")
+                        .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                    if store.soundscape_playing.get() {
+                        "Audio Active"
+                    } else {
+                        "Muted"
+                    }
+                })),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Primary,
+                    move || {
+                        if store.soundscape_playing.get() {
+                            "Mute Audio"
+                        } else {
+                            "Start Audio"
+                        }
+                    },
+                    move || {
+                        store.soundscape_playing.update(|playing| *playing = !*playing);
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Deep Focus",
+                            move || {
+                                store
+                                    .soundscape_preset
+                                    .with(|preset| preset.name() == "Deep Focus")
+                            },
+                            move || {
+                                store.soundscape_preset.set(SoundscapePreset::deep_focus());
+                                store.active_noise.set(NoiseKind::Brown);
+                                store.active_band.set(BrainwaveBand::Alpha);
+                            },
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Rainy Study",
+                            move || {
+                                store
+                                    .soundscape_preset
+                                    .with(|preset| preset.name() == "Rainy Study")
+                            },
+                            move || {
+                                store.soundscape_preset.set(SoundscapePreset::rainy_study());
+                                store.active_noise.set(NoiseKind::Pink);
+                            },
+                        )),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    text("Procedural Noise")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink_70),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(
+                            [
+                                (NoiseKind::White, "White"),
+                                (NoiseKind::Pink, "Pink"),
+                                (NoiseKind::Brown, "Brown"),
+                            ]
+                            .into_iter()
+                            .map(move |(kind, label)| {
+                                ec_pill_tab(
+                                    theme,
+                                    label,
+                                    move || store.active_noise.get() == kind,
+                                    move || store.active_noise.set(kind),
+                                )
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    text("Binaural Focus Band")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink_70),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(
+                            [
+                                (BrainwaveBand::Alpha, "Alpha 10 Hz"),
+                                (BrainwaveBand::Beta, "Beta 14 Hz"),
+                                (BrainwaveBand::Gamma, "Gamma 40 Hz"),
+                                (BrainwaveBand::Theta, "Theta 6 Hz"),
+                            ]
+                            .into_iter()
+                            .map(move |(band, label)| {
+                                ec_pill_tab(
+                                    theme,
+                                    label,
+                                    move || store.active_band.get() == band,
+                                    move || store.active_band.set(band),
+                                )
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(radius::WELL))
+                .bg(move || theme.get().palette().well)
+                .gap(px(6.0))
+                .child(
+                    text(move || {
+                        let preset_summary = store.soundscape_preset.with(|preset| {
+                            let gain_pct = (preset.master_gain() * 100.0).round() as u32;
+                            format!(
+                                "{} · {} channels · Master {gain_pct}%",
+                                preset.name(),
+                                preset.channels().len()
+                            )
+                        });
+                        let noise = noise_label(store.active_noise.get());
+                        let band = store.active_band.get();
+                        format!(
+                            "{preset_summary} · {noise} Noise + {:.0} Hz Binaural",
+                            band.beat_hz()
+                        )
+                    })
+                    .text_size(px(12.5))
+                    .tabular_nums()
+                    .text_color(move || theme.get().palette().ink_70),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Preview Zen Chime",
+                            move || {
+                                chime_report.set(Some(synthesize_zen_chime_preview()));
+                            },
+                        ))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(200.0))
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    text(move || {
+                                        chime_report.with(|report| match report {
+                                            None => "Synthesizes a 44.1 kHz stereo PCM16 Zen Bowl WAV on demand.".to_owned(),
+                                            Some(r) => {
+                                                if let Some(err) = &r.error_message {
+                                                    format!("Chime synthesis error: {err}")
+                                                } else {
+                                                    let bytes = format_with_commas(r.wav_bytes);
+                                                    let status = if r.peak_safe {
+                                                        "Peak-safe"
+                                                    } else {
+                                                        "Clipping detected"
+                                                    };
+                                                    format!(
+                                                        "{bytes} B stereo WAV ({:.1}s) · Peak {:.2} · {status}",
+                                                        r.duration_secs, r.peak_amplitude
+                                                    )
+                                                }
+                                            }
+                                        })
+                                    })
+                                    .text_size(px(12.0))
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink_70),
+                                ),
+                        ),
+                ),
+        )
+}
+
+fn synthesize_zen_chime_preview() -> ChimePreviewReport {
+    match synthesize_chime(ChimePreset::ZenBowl, CHIME_SAMPLE_RATE) {
+        Ok(buffer) => {
+            let mut peak = 0.0_f32;
+            let mut peak_safe = true;
+            for &sample in buffer.left().iter().chain(buffer.right().iter()) {
+                if !sample.is_finite() || !(-1.0..=1.0).contains(&sample) {
+                    peak_safe = false;
+                } else {
+                    peak = peak.max(sample.abs());
+                }
+            }
+            match encode_wav_pcm16(buffer.sample_rate(), buffer.left(), buffer.right()) {
+                Ok(wav) => ChimePreviewReport {
+                    wav_bytes: wav.len(),
+                    duration_secs: ChimePreset::ZenBowl.duration_secs(),
+                    peak_amplitude: peak,
+                    peak_safe,
+                    error_message: None,
+                },
+                Err(err) => ChimePreviewReport {
+                    wav_bytes: 0,
+                    duration_secs: 0.0,
+                    peak_amplitude: 0.0,
+                    peak_safe: false,
+                    error_message: Some(err.to_string()),
+                },
+            }
+        }
+        Err(err) => ChimePreviewReport {
+            wav_bytes: 0,
+            duration_secs: 0.0,
+            peak_amplitude: 0.0,
+            peak_safe: false,
+            error_message: Some(err.to_string()),
+        },
+    }
+}
+
+fn focus_garden_card(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    ec_card(theme)
+        .w_full()
+        .gap(px(14.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    text("Offline Focus Garden")
+                        .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(ec_badge(theme, BadgeTone::Success, move || {
+                    let count = store.focus_logs.with(Vec::len);
+                    format!("{count} specimens")
+                })),
+        )
+        .child(dynamic(move || {
+            let logs = store.focus_logs.get();
+            if logs.is_empty() {
+                return view()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(16.0))
+                    .rounded(px(radius::WELL))
+                    .bg(move || theme.get().palette().well)
+                    .child(
+                        text(
+                            "Complete a focus session to grow your first offline garden specimen.",
+                        )
+                        .text_size(px(13.0))
+                        .text_color(move || theme.get().palette().ink_55),
+                    )
+                    .into_element();
+            }
+
+            view()
+                .w_full()
+                .gap(px(10.0))
+                .children(logs.into_iter().rev().map(move |log| {
+                    let duration_summary = format_actual_vs_planned(log.actual_ms, log.planned_ms);
+                    let overtime_badge = (log.overtime_ms > 0).then(|| {
+                        ec_badge(
+                            theme,
+                            BadgeTone::Danger,
+                            format!("+{} overtime", format_compact_ms(log.overtime_ms)),
+                        )
+                    });
+                    let reflection_node = (!log.reflection.trim().is_empty()).then(|| {
+                        text(log.reflection)
+                            .text_size(px(12.0))
+                            .text_color(move || theme.get().palette().ink_55)
+                    });
+
+                    view()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .rounded(px(radius::WELL))
+                        .bg(move || theme.get().palette().well)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    text(log.intention)
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(ec_badge(
+                                    theme,
+                                    BadgeTone::Success,
+                                    log.garden_species.label(),
+                                )),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    text(duration_summary)
+                                        .text_size(px(12.0))
+                                        .tabular_nums()
+                                        .text_color(move || theme.get().palette().ink_70),
+                                )
+                                .child(overtime_badge),
+                        )
+                        .child(reflection_node)
+                }))
+                .into_element()
+        }))
+}
+
+const fn break_kind_label(kind: BreakKind) -> &'static str {
+    match kind {
+        BreakKind::Short => "Short Break",
+        BreakKind::Long => "Long Break",
+        BreakKind::Earned => "Earned Break",
+        _ => "Break",
+    }
+}
+
+const fn noise_label(kind: NoiseKind) -> &'static str {
+    match kind {
+        NoiseKind::White => "White",
+        NoiseKind::Pink => "Pink",
+        NoiseKind::Brown => "Brown",
+        _ => "Ambient",
+    }
+}
+
+fn format_actual_vs_planned(actual_ms: u64, planned_ms: u64) -> String {
+    let actual = format_compact_ms(actual_ms);
+    if planned_ms == 0 {
+        format!("{actual} actual · Flowtime")
+    } else {
+        let planned = format_compact_ms(planned_ms);
+        format!("{actual} actual / {planned} planned")
+    }
+}
+
+fn format_compact_ms(ms: u64) -> String {
+    let total_secs = ms / 1_000;
+    if total_secs < 60 {
+        format!("{total_secs}s")
+    } else {
+        let mins = total_secs / 60;
+        format!("{mins}m")
+    }
+}
+
+fn format_with_commas(value: usize) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}

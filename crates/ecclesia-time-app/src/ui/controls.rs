@@ -4,7 +4,7 @@
 //! `nsh_base` controls or raw hex colors.
 
 use ecclesia_time_core::Priority;
-use nsh_base::button;
+use nsh_base::{button, input};
 use nsh_core::prelude::*;
 
 use super::icons::{IconKind, icon};
@@ -17,6 +17,8 @@ pub(crate) enum ButtonTone {
     Primary,
     /// Subtle surface button with crisp hairline border.
     Secondary,
+    /// Destructive / urgent accent button.
+    Danger,
 }
 
 /// Primary styled button primitive wrapping `nsh_base::button` with keyboard focus
@@ -40,6 +42,7 @@ pub(crate) fn ec_button(
             match tone {
                 ButtonTone::Primary => p.accent,
                 ButtonTone::Secondary => p.line,
+                ButtonTone::Danger => p.danger,
             }
         })
         .bg(move || {
@@ -47,6 +50,7 @@ pub(crate) fn ec_button(
             match tone {
                 ButtonTone::Primary => p.accent,
                 ButtonTone::Secondary => p.card,
+                ButtonTone::Danger => p.danger,
             }
         })
         .hover(move |s| {
@@ -55,6 +59,7 @@ pub(crate) fn ec_button(
                 match tone {
                     ButtonTone::Primary => p.accent.opacity(0.92),
                     ButtonTone::Secondary => p.well,
+                    ButtonTone::Danger => p.danger.opacity(0.92),
                 }
             })
         })
@@ -70,9 +75,70 @@ pub(crate) fn ec_button(
                 .text_color(move || {
                     let p = theme.get().palette();
                     match tone {
-                        ButtonTone::Primary => p.on_accent,
+                        ButtonTone::Primary | ButtonTone::Danger => p.on_accent,
                         ButtonTone::Secondary => p.ink,
                     }
+                }),
+        )
+}
+
+/// Styled controlled text input wrapping `nsh_base::input`.
+pub(crate) fn ec_input(
+    theme: Signal<ThemeId>,
+    placeholder: &'static str,
+    value: Signal<String>,
+    on_submit: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    input()
+        .value(move || value.get())
+        .on_change(move |text: &str| value.set(text.to_owned()))
+        .on_submit(on_submit)
+        .placeholder(placeholder)
+        .placeholder_color(move || theme.get().palette().ink_55)
+        .caret_color(move || theme.get().palette().accent)
+        .h(px(38.0))
+        .px(px(12.0))
+        .text_size(px(13.5))
+        .text_color(move || theme.get().palette().ink)
+        .bg(move || theme.get().palette().well)
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .focus(move |s| s.border_color(move || theme.get().palette().accent))
+}
+
+/// Compact pill segment tab button for sub-view switching.
+pub(crate) fn ec_pill_tab(
+    theme: Signal<ThemeId>,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(label)
+        .selected(selected)
+        .on_press(on_press)
+        .h(px(32.0))
+        .px(px(12.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::PILL))
+        .bg(move || {
+            let p = theme.get().palette();
+            if selected() { p.accent_soft } else { p.well }
+        })
+        .active(|s| s.opacity(0.8))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(
+            text(label)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    let p = theme.get().palette();
+                    if selected() { p.accent } else { p.ink_70 }
                 }),
         )
 }
@@ -134,6 +200,35 @@ pub(crate) fn ec_card(theme: Signal<ThemeId>) -> View {
         .bg(move || theme.get().palette().card)
         .border_1()
         .border_color(move || theme.get().palette().line)
+}
+
+/// Crisp horizontal progress bar (`0.0..=1.0`).
+pub(crate) fn ec_progress_bar(
+    theme: Signal<ThemeId>,
+    fraction: impl Fn() -> f32 + Copy + 'static,
+    tone: BadgeTone,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .h(px(7.0))
+        .rounded(px(radius::PILL))
+        .bg(move || theme.get().palette().well)
+        .overflow_hidden()
+        .child(
+            view()
+                .h_full()
+                .w(move || percentage(fraction().clamp(0.0, 1.0)))
+                .rounded(px(radius::PILL))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    match tone {
+                        BadgeTone::Neutral => p.ink_55,
+                        BadgeTone::Accent => p.accent,
+                        BadgeTone::Danger => p.danger,
+                        BadgeTone::Success => p.success,
+                    }
+                }),
+        )
 }
 
 /// Tactile theme selector chip displaying a dual-tone paper/accent swatch dot.

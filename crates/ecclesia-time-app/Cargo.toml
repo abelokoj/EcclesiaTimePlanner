@@ -15,9 +15,15 @@ name = "ecclesia-time-planner"
 path = "src/main.rs"
 
 [dependencies]
+ecclesia-audio.workspace = true
+ecclesia-calinterop.workspace = true
 ecclesia-clocks.workspace = true
+ecclesia-crypto.workspace = true
+ecclesia-storage.workspace = true
+ecclesia-sync.workspace = true
 ecclesia-temporal.workspace = true
 ecclesia-time-core.workspace = true
+ecclesia-time-platform.workspace = true
 env_logger.workspace = true
 nsh-base.workspace = true
 nsh-core.workspace = true

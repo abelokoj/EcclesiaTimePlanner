@@ -4,6 +4,8 @@ use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
 mod features;
+mod shell;
+mod state;
 mod ui;
 
 /// Native module entry point referenced by `app/nsh.json`.
@@ -15,10 +17,7 @@ fn native(registry: &mut Registry) {
 /// Root component mounted across Windows, macOS, Linux, Android, and iOS.
 #[component]
 pub fn App() -> impl IntoElement {
-    app_window().id("main").content(move || {
-        view()
-            .flex_1()
-            .p_safe_area()
-            .child(features::showcase::showcase())
-    })
+    app_window()
+        .id("main")
+        .content(move || view().flex_1().p_safe_area().child(shell::shell()))
 }

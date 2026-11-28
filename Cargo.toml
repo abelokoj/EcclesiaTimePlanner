@@ -66,10 +66,15 @@ jiff = { version = "1.0", features = ["tzdb-bundle-always"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Workspace crates
-ecclesia-crypto = { path = "crates/ecclesia-crypto" }
-ecclesia-temporal = { path = "crates/ecclesia-temporal" }
+ecclesia-audio = { path = "crates/ecclesia-audio" }
+ecclesia-calinterop = { path = "crates/ecclesia-calinterop" }
 ecclesia-clocks = { path = "crates/ecclesia-clocks" }
+ecclesia-crypto = { path = "crates/ecclesia-crypto" }
+ecclesia-storage = { path = "crates/ecclesia-storage" }
+ecclesia-sync = { path = "crates/ecclesia-sync" }
+ecclesia-temporal = { path = "crates/ecclesia-temporal" }
 ecclesia-time-core = { path = "crates/ecclesia-time-core" }
+ecclesia-time-platform = { path = "crates/ecclesia-time-platform" }
 
 # Shipping builds: compact binary (<= 18 MB core budget) while keeping unwinding so NSH catches view panics cleanly.
 [profile.release]

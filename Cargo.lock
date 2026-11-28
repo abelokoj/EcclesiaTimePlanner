@@ -1093,9 +1093,15 @@ dependencies = [
 name = "ecclesia-time-app"
 version = "0.1.0"
 dependencies = [
+ "ecclesia-audio",
+ "ecclesia-calinterop",
  "ecclesia-clocks",
+ "ecclesia-crypto",
+ "ecclesia-storage",
+ "ecclesia-sync",
  "ecclesia-temporal",
  "ecclesia-time-core",
+ "ecclesia-time-platform",
  "env_logger",
  "nsh-base",
  "nsh-core",
