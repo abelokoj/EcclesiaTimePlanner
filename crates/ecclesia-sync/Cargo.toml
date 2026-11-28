@@ -7,5 +7,20 @@ publish.workspace = true
 repository.workspace = true
 description = "Encrypted multi-backend sync (ECSP v1): OneDrive, Google Drive, Private/Public GitHub & GitLab, and LAN P2P."
 
+[dependencies]
+ecclesia-crypto.workspace = true
+base64.workspace = true
+blake3.workspace = true
+ciborium.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

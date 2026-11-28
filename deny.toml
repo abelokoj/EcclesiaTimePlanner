@@ -5,11 +5,12 @@ all-features = true
 
 [advisories]
 yanked = "deny"
-# Unmaintained (not vulnerable) transitive crates pulled in by NSH v0.7.2 (pinned by D2).
-# Re-evaluate whenever NSH is deliberately upgraded.
+# Unmaintained (not vulnerable) transitive crates pulled in by NSH v0.7.2 (D2) and Loro.
+# Re-evaluate whenever NSH or Loro is deliberately upgraded.
 ignore = [
+    { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill unmaintained, not vulnerable; via loro -> postcard -> heapless" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; via nsh-core, pinned by D2" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; via nsh-core and nsh-base, pinned by D2" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no successor release; via nsh-core and nsh-base, pinned by D2" },
 ]
 
 [licenses]
@@ -26,6 +27,7 @@ allow = [
 ]
 confidence-threshold = 0.8
 exceptions = [
+    { allow = ["BSL-1.0"], crate = "xxhash-rust" },
     { allow = ["CC0-1.0"], crate = "hexf-parse" },
     { allow = ["CC0-1.0"], crate = "bip39" },
     { allow = ["CC0-1.0"], crate = "bitcoin_hashes" },

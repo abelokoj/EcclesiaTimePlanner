@@ -1,8 +1,7 @@
-//! Companion CLI entry point for Ecclesia Time Planner (expanded in Phase 7).
+//! Companion CLI entry point for Ecclesia Time Planner (`ecclesia-time`).
 
-fn main() {
-    println!(
-        "Ecclesia Time Planner CLI v{} (Phase 0 skeleton)",
-        env!("CARGO_PKG_VERSION")
-    );
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    ecclesia_time_cli::run_from_env()
 }

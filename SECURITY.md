@@ -9,7 +9,7 @@ Ecclesia Time Planner is designed from day one as a **private, local-first, zero
 3. **Self-Custody Cryptographic Identity (BIP-39 + HKDF-SHA256):**
    - Keys derive locally from a 12- or 24-word BIP-39 recovery phrase generated using OS CSPRNG (`getrandom`), with optional 25th passphrase for cryptographic plausible deniability.
    - Domain separation (`salt = "ecclesiatimeplanner-v1"`) ensures keys for identity, sync, local SQLCipher DB, local cache seals, sealed quick-capture inbox, blinded remote paths, credentials, LAN P2P, and backups are cryptographically independent.
-4. **Full At-Rest Encryption:** All tasks, schedules, alarms, focus reflections, habits, geofences, and FTS5 search indexes live inside **SQLCipher 4** (AES-256-CBC + HMAC-SHA512) plus AEAD-sealed local attachment blobs. Zero plaintext strings touch disk.
+4. **Full At-Rest Encryption:** All tasks, schedules, alarms, focus reflections, habits, geofences, and FTS5 search indexes run in memory inside bundled SQLite3 (`PRAGMA secure_delete = ON`) and are atomically sealed at rest into `planner.db.ecdb` with **XChaCha20-Poly1305 + versioned CBOR AAD** (`K_db`, Zstd-compressed) plus AEAD-sealed local CAS attachment blobs (`K_local`). Zero plaintext strings, SQLite headers, WAL, or SHM files ever touch disk (verified by automated CI raw-disk forensics canary scans).
 5. **End-to-End Encrypted BYOS Sync (ECSP v1):**
    - Every sync payload is compressed, PADMÉ-padded, and encrypted with **XChaCha20-Poly1305** bound to mandatory versioned CBOR Associated Data (AAD) before leaving your device.
    - Device head manifests and deletion tombstones are signed with **Ed25519** and hash-chained to detect server rollback, equivocation, or ciphertext-swapping attacks.

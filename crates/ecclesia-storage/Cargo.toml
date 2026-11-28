@@ -5,7 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
-description = "Encrypted local storage: SQLCipher 4, sharded Loro CRDT persistence, encrypted FTS5, CAS blobs, and backups."
+description = "Encrypted local storage: AEAD-sealed in-memory SQLite + FTS5, sharded Loro CRDT persistence, encrypted CAS blobs, sealed inbox, and portable backups."
+
+[dependencies]
+ciborium.workspace = true
+ecclesia-clocks.workspace = true
+ecclesia-crypto.workspace = true
+ecclesia-time-core.workspace = true
+hex.workspace = true
+loro.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

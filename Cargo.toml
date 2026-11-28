@@ -30,12 +30,17 @@ nsh-engine = { version = "=0.7.2", default-features = false }
 nsh-testing = { version = "=0.7.2", default-features = false }
 
 # Core utilities
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive"] }
 env_logger = "0.11"
 getrandom = "0.4"
 hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+tempfile = "3"
 thiserror = "2"
+ureq = { version = "3.5", features = ["json"] }
+url = "2.5"
 
 # Cryptography (Phase 1: zero-knowledge self-custody & ECSP v1)
 argon2 = "0.6"
@@ -52,11 +57,16 @@ x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9", features = ["derive"] }
 zstd = { version = "0.14", default-features = false }
 
+# Storage & CRDT (Phase 1)
+loro = "1.19"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "serialize"] }
+
 # Temporal & testing (Phase 2)
 jiff = { version = "1.0", features = ["tzdb-bundle-always"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
-# Workspace crates (add each here as another crate starts depending on it)
+# Workspace crates
+ecclesia-crypto = { path = "crates/ecclesia-crypto" }
 ecclesia-temporal = { path = "crates/ecclesia-temporal" }
 ecclesia-clocks = { path = "crates/ecclesia-clocks" }
 ecclesia-time-core = { path = "crates/ecclesia-time-core" }

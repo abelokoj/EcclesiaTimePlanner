@@ -5,11 +5,29 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
-description = "Companion CLI for Ecclesia Time Planner: sealed quick-add, terminal timer, sync, and reports."
+description = "Companion CLI for Ecclesia Time Planner: sealed quick-add, time math, world clocks, solar times, sleep advisor, crypto audit, and analytics reports."
 
 [lints]
 workspace = true
 
+[lib]
+name = "ecclesia_time_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ecclesia-time"
 path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ecclesia-clocks.workspace = true
+ecclesia-crypto.workspace = true
+ecclesia-temporal.workspace = true
+ecclesia-time-core.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
