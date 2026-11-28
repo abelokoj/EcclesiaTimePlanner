@@ -73,6 +73,16 @@ fn execute_query_submit(store: AppStore, raw: &str) {
         }
     }
 
+    for icon_id in ecclesia_time_platform::AppIconId::all() {
+        if icon_id.label().to_ascii_lowercase().contains(&query) || icon_id.slug() == query {
+            store.app_icon.set(icon_id);
+            let _ = ecclesia_time_platform::apply_app_icon(icon_id);
+            store.command_query.set(String::new());
+            store.command_open.set(false);
+            return;
+        }
+    }
+
     if query.contains("pomodoro") || query.contains("25m") {
         start_pomodoro_and_close(store);
     } else if query.contains("lock") {

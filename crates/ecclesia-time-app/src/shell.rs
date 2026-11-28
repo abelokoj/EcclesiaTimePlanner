@@ -36,6 +36,15 @@ fn section_icon(section: NavSection) -> IconKind {
 pub(crate) fn Shell() -> impl IntoElement {
     let store = AppStore::create();
 
+    // Re-apply any saved non-default app icon shortly after window creation so live
+    // OS window/dock icons and shortcuts stay consistent across launches & self-updates.
+    let _icon_restore = set_timeout(Duration::from_millis(150), move || {
+        let saved = store.app_icon.get_untracked();
+        if !saved.is_default() {
+            let _ = ecclesia_time_platform::apply_app_icon(saved);
+        }
+    });
+
     // Global `Ctrl/Cmd+K` shortcut toggles Command Palette & Time Math.
     on_key("mod+k", move |_| {
         store.command_open.update(|open| *open = !*open);
@@ -111,9 +120,11 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap(px(9.0))
-                        .child(icon(IconKind::Clock, 20.0, move || {
-                            theme.get().palette().accent
-                        }))
+                        .child(
+                            image(move || store.app_icon.get().tile_data_uri())
+                                .size(px(22.0))
+                                .rounded(px(5.0)),
+                        )
                         .child(
                             text("Ecclesia")
                                 .text_size(px(16.0))

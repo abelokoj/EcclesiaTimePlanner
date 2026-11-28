@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="paper-bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FAF8F3"/>
+      <stop offset="100%" stop-color="#EFECE4"/>
+    </linearGradient>
+    <radialGradient id="dial-well" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#FAF8F4"/>
+      <stop offset="88%" stop-color="#F3F0E8"/>
+      <stop offset="100%" stop-color="#E4E0D6"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="229" fill="url(#paper-bezel)"/>
+  <rect x="8" y="8" width="1008" height="1008" rx="221" fill="none" stroke="#E0DCD2" stroke-width="6"/>
+  <circle cx="512" cy="512" r="408" fill="url(#dial-well)" stroke="#D8D3C8" stroke-width="8"/>
+  <!-- 12 o'clock double baton -->
+  <rect x="493" y="142" width="14" height="84" rx="2" fill="#17160F"/>
+  <rect x="517" y="142" width="14" height="84" rx="2" fill="#17160F"/>
+  <!-- Cardinal batons: 3, 6, 9 -->
+  <rect x="798" y="504" width="84" height="16" rx="2" fill="#17160F"/>
+  <rect x="504" y="798" width="16" height="84" rx="2" fill="#17160F"/>
+  <rect x="142" y="504" width="84" height="16" rx="2" fill="#17160F"/>
+  <!-- Non-cardinal hour indices -->
+  <g fill="#17160F">
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(30 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(60 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(120 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(150 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(210 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(240 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(300 512 512)"/>
+    <rect x="506" y="148" width="12" height="72" rx="2" transform="rotate(330 512 512)"/>
+  </g>
+  <!-- Cobalt 10:10 hour and minute hands -->
+  <line x1="566" y1="548" x2="314" y2="380" stroke="#3B5BDB" stroke-width="32" stroke-linecap="round"/>
+  <line x1="454" y1="550" x2="774" y2="338" stroke="#3B5BDB" stroke-width="26" stroke-linecap="round"/>
+  <!-- Vermilion lollipop sweep second hand -->
+  <line x1="472" y1="428" x2="656" y2="812" stroke="#C2451F" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="598" cy="690" r="18" fill="#F7F5F0" stroke="#C2451F" stroke-width="8"/>
+  <!-- Brushed steel center pinion -->
+  <circle cx="512" cy="512" r="24" fill="#D5D7DB" stroke="#8C9099" stroke-width="5"/>
+</svg>

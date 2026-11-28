@@ -1142,12 +1142,16 @@ dependencies = [
 name = "ecclesia-time-platform"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "blake3",
  "ecclesia-clocks",
  "ecclesia-temporal",
+ "objc2",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
   "id": "org.ecclesiasoftlabs.timeplanner",
   "version": "0.1.0",
   "build": 1,
+  "icon": "assets/icons/master/paper-chronometer.png",
   "appearance": "system",
   "rust": "../crates/ecclesia-time-app",
   "root": "App",

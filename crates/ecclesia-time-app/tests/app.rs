@@ -86,10 +86,14 @@ fn navigates_timers_clocks_habits_analytics_vault_sync_and_command_palette() -> 
     app.press("Analytics")?;
     app.wait_for("Markdown")?;
 
-    // Vault & Sync: 6-theme switch, ECSP v1 encrypted sync, and App Lock curtain
+    // Vault & Sync: 6-theme switch, 7-icon switcher, ECSP v1 encrypted sync, and App Lock curtain
     app.press("Vault & Sync")?;
     app.press("label:Theme Forge")?;
     app.wait_for("Forge")?;
+    app.press("label:App Icon Meridian Hourglass")?;
+    app.wait_for("Active: Meridian Hourglass")?;
+    app.press("label:App Icon Swiss Chronometer")?;
+    app.wait_for("Active: Swiss Chronometer")?;
     app.press("Run Encrypted Sync Cycle")?;
     app.press("Lock Vault Now")?;
     app.wait_for("Ecclesia Vault Locked")?;

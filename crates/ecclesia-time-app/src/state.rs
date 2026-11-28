@@ -20,7 +20,7 @@ use ecclesia_time_core::{
     Priority, Project, ProjectMode, RichTask, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry,
     TimeLogSource,
 };
-use ecclesia_time_platform::NotificationPrivacy;
+use ecclesia_time_platform::{AppIconId, NotificationPrivacy, load_saved_app_icon};
 use nsh_core::prelude::*;
 
 use crate::ui::theme::ThemeId;
@@ -108,6 +108,10 @@ pub(crate) struct WorldCityPin {
 pub(crate) struct AppStore {
     /// Active runtime theme (6 editorial/horological palettes).
     pub(crate) theme: Signal<ThemeId>,
+    /// Selected desktop/mobile app icon preset (7 bundled horological icons, device-local).
+    pub(crate) app_icon: Signal<AppIconId>,
+    /// Honest platform status message returned after applying an app icon change.
+    pub(crate) app_icon_status: Signal<Option<String>>,
     /// Active sidebar section.
     pub(crate) section: Signal<NavSection>,
     /// Whether the `Ctrl/Cmd+K` Command Palette & Time Math overlay is open.
@@ -213,6 +217,8 @@ impl AppStore {
 
         Self {
             theme: signal(initial_theme),
+            app_icon: signal(load_saved_app_icon()),
+            app_icon_status: signal(None),
             section: signal(NavSection::Today),
             command_open: signal(false),
             command_query: signal(String::new()),

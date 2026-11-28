@@ -8,12 +8,20 @@ repository.workspace = true
 description = "Target-gated native OS bridges: exact alarms, Live Activities/Live Updates, tray/menu bar, biometrics, and privacy screen."
 
 [dependencies]
+base64.workspace = true
 blake3.workspace = true
 ecclesia-clocks.workspace = true
 ecclesia-temporal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
 
 [lints]
 workspace = true

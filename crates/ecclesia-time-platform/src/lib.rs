@@ -5,11 +5,18 @@
 //! dependencies, allowing every OS bridge (Windows, macOS, Linux, Android, and iOS) to be
 //! compiled and unit-tested deterministically from any host platform.
 
+pub mod app_icon;
 pub mod os;
 pub mod scheduler;
 pub mod security;
 
 use serde::{Deserialize, Serialize};
+
+pub use app_icon::{
+    ALL_APP_ICONS, AppIconApplyReport, AppIconError, AppIconGroup, AppIconId, AppIconNote,
+    apply_app_icon, current_app_icon, load_saved_app_icon, restore_saved_app_icon_on_startup,
+    save_app_icon_choice,
+};
 
 pub use os::{
     AlarmMechanism, LiveSurfaceKind, PlatformCapabilities, PlatformError, PlatformTarget,
