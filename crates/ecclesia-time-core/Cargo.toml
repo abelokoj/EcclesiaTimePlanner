@@ -7,5 +7,11 @@ publish.workspace = true
 repository.workspace = true
 description = "Unified local-first domain graph: tasks, GTD projects, 24h time-blocking, habits, rituals, and analytics."
 
+[dependencies]
+ecclesia-temporal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
 [lints]
 workspace = true

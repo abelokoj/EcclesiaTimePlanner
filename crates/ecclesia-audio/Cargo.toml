@@ -7,5 +7,12 @@ publish.workspace = true
 repository.workspace = true
 description = "Multi-channel ambient focus soundscape mixer, procedural noise/binaural DSP, and alarm crescendo controller."
 
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

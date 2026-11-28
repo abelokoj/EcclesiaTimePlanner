@@ -1,9 +1,48 @@
-//! Unified local-first domain model for tasks, time blocks, and habits.
+//! Unified local-first domain model for tasks, GTD projects, 24-hour visual
+//! time-blocking, habits, daily rituals, and local productivity analytics.
 //!
 //! Pure Rust with zero UI or OS dependencies.
 
+use serde::{Deserialize, Serialize};
+
+pub mod analytics;
+pub mod date;
+pub mod habits;
+pub mod query;
+pub mod tasks;
+pub mod timeline;
+
+pub use analytics::{
+    ActivityHeatmapDay, AnalyticsReport, EstimateAccuracy, IdleDisposition, IdleRecoveryResult,
+    TimeLogEntry, TimeLogSource, export_entries_csv, recover_idle_time,
+};
+pub use date::{NaiveDay, Weekday};
+pub use habits::{
+    ChallengeProgress, Habit, HabitEntry, HabitEntryKind, HabitKind, HabitSchedule, HabitTracker,
+    HeatmapCell, HeatmapCellState, StreakStats, WEEKDAY_FRI, WEEKDAY_MON, WEEKDAY_SAT, WEEKDAY_SUN,
+    WEEKDAY_THU, WEEKDAY_TUE, WEEKDAY_WED, WEEKDAY_WEEKENDS, WEEKDAY_WORKDAYS,
+};
+pub use query::{
+    CompareOp, EisenhowerMatrix, EisenhowerQuadrant, GroupBy, KanbanBoard, KanbanColumn,
+    KanbanGroupBy, MyDaySuggestion, PerspectiveGroup, PerspectiveQuery, QueryExpr, SortBy,
+    SortDirection, StaleProject, StatusFilter, SuggestionReason, WeeklyReviewState,
+    classify_eisenhower, suggest_for_today,
+};
+pub use tasks::{
+    Area, ChecklistItem, ChecklistState, DomainError, EnergyLevel, Project, ProjectMode,
+    ProjectSection, ProjectStatus, RichTask, TaskGraph, TaskStatus,
+};
+pub use timeline::{
+    CapacityStatus, ConflictKind, ConflictScope, DailyCapacityBudget, EveningShutdownSummary,
+    FreeGap, MINUTES_PER_DAY, MorningPlanningSummary, TimeBlock, TimeConflict,
+    build_evening_shutdown, build_morning_planning, compute_daily_capacity, detect_conflicts,
+    find_free_gaps, format_free_slots, format_minute_hhmm,
+};
+
 /// Priority tier modeled after Todoist/GTD (`P1` highest to `P4` normal).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub enum Priority {
     /// Urgent / critical priority.
     P1,
@@ -30,7 +69,7 @@ impl Priority {
 }
 
 /// Time-of-day bucket inspired by Things 3 (`Morning`, `Afternoon`, `Evening`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DayBucket {
     /// Deep-work morning slate.
     #[default]
@@ -54,7 +93,7 @@ impl DayBucket {
 }
 
 /// A lightweight planned task item in the unified temporal graph.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskItem {
     /// Stable identifier.
     pub id: u64,

@@ -27,6 +27,9 @@ allow = [
 confidence-threshold = 0.8
 exceptions = [
     { allow = ["CC0-1.0"], crate = "hexf-parse" },
+    { allow = ["CC0-1.0"], crate = "bip39" },
+    { allow = ["CC0-1.0"], crate = "bitcoin_hashes" },
+    { allow = ["CC0-1.0"], crate = "hex-conservative" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
 ]

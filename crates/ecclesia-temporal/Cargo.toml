@@ -11,4 +11,9 @@ description = "Pure-Rust temporal engine: strict instant/floating/zoned types, d
 workspace = true
 
 [dependencies]
+jiff.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

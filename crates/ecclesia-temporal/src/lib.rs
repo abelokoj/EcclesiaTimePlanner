@@ -1,17 +1,54 @@
-//! Pure-Rust temporal foundations for Ecclesia Time Planner.
+//! Pure-Rust temporal engine for Ecclesia Time Planner.
 //!
 //! Enforces strict separation between physical instants ([`AbsoluteInstant`]),
 //! floating wall-clock schedules ([`FloatingLocal`]), IANA zoned timestamps
-//! ([`ZonedDateTime`]), and drift-free [`RunningAnchor`] timer math.
+//! ([`ZonedDateTime`]), and drift-free [`RunningAnchor`] timer math, alongside
+//! offline IANA timezone/DST resolution, RFC 5545 + after-completion recurrence,
+//! offline NOAA solar ephemeris, natural language task parsing, and command-palette
+//! time math.
+
+pub mod civil;
+pub mod math;
+pub mod nlp;
+pub mod rrule;
+pub mod solar;
+pub mod timezone;
 
 use std::fmt;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub use civil::{CivilDate, CivilTime, Weekday};
+pub use math::{TimeMathKind, TimeMathResult, TimeMathValue, evaluate_time_math};
+pub use nlp::{
+    ByteSpan, HighlightToken, ParsedTaskInput, ReminderSpec, TaskPriority, TimeRange, TokenKind,
+    parse_task_input, parse_task_input_with_escaped,
+};
+pub use rrule::{
+    Frequency, MonthlyRule, OccurrenceOverride, OccurrenceStatus, QuotaPeriod, RRuleSpec,
+    RecurrenceRule, RecurrenceUnit, SolarAnchorContext, VirtualOccurrence, WeekdayRule,
+    expand_occurrences, expand_occurrences_with_solar, next_after_completion, quota_period_bounds,
+    remaining_quota,
+};
+pub use solar::{
+    GeoCoordinates, SolarEvent, SolarTimes, compute_solar_times, compute_solar_times_in_tz,
+};
+pub use timezone::{
+    CityHourSlice, DstAdjustment, DstDirection, DstResolution, DstTransitionInfo, OverlapHourSlice,
+    OverlapQuality, PinnedCity, WorkingBand, WorkingHours, WorldClockReading, WorldOverlapStrip,
+    convert_instant, convert_instant_with_reference, format_multi_tz_meeting, format_utc_offset,
+    is_valid_timezone, resolve_floating, resolve_timezone_alias, upcoming_dst_transition,
+    world_overlap_strip,
+};
 
 /// An immutable point in physical time measured in UTC milliseconds since the
 /// Unix epoch (`1970-01-01T00:00:00Z`).
 ///
 /// Used for active countdown targets, completed focus logs, and CRDT clocks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[repr(transparent)]
 pub struct AbsoluteInstant(i64);
 
@@ -54,7 +91,7 @@ impl AbsoluteInstant {
 ///
 /// Used for wake-up alarms, daily habits, and routines that stay fixed to the
 /// user's local clock across timezone flights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FloatingLocal {
     /// Calendar year (e.g., `2026`).
     pub year: i32,
@@ -70,7 +107,7 @@ pub struct FloatingLocal {
     pub second: u8,
 }
 
-/// Validation failure when constructing a [`FloatingLocal`] or [`ZonedDateTime`].
+/// Validation or resolution failure in the temporal engine.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TemporalError {
     /// A date or time component was outside its valid calendar range.
@@ -84,6 +121,21 @@ pub enum TemporalError {
     /// The IANA timezone identifier was empty.
     #[error("timezone identifier must not be empty")]
     EmptyTimezone,
+    /// The IANA timezone identifier was not found in the bundled tzdb.
+    #[error("unknown IANA timezone: {0}")]
+    UnknownTimezone(String),
+    /// A UTC millisecond timestamp fell outside the supported range.
+    #[error("timestamp out of supported range: {0} ms")]
+    TimestampOutOfRange(i64),
+    /// An RFC 5545 recurrence rule string or specification was invalid.
+    #[error("invalid recurrence rule: {0}")]
+    InvalidRRule(String),
+    /// Geographic coordinates for solar calculation were non-finite or out of bounds.
+    #[error("invalid geographic coordinates: {0}")]
+    InvalidCoordinates(String),
+    /// A date or time string did not match the expected format.
+    #[error("invalid temporal format: {0}")]
+    InvalidFormat(String),
 }
 
 impl FloatingLocal {
@@ -139,6 +191,24 @@ impl FloatingLocal {
             second,
         })
     }
+
+    /// Combines a [`CivilDate`] and [`CivilTime`] into a [`FloatingLocal`].
+    #[must_use]
+    pub const fn from_date_time(date: CivilDate, time: CivilTime) -> Self {
+        date.at_time(time)
+    }
+
+    /// Returns the civil date component.
+    #[must_use]
+    pub const fn date(self) -> CivilDate {
+        CivilDate::from_floating(self)
+    }
+
+    /// Returns the civil wall-clock time component.
+    #[must_use]
+    pub const fn time(self) -> CivilTime {
+        CivilTime::from_floating(self)
+    }
 }
 
 impl fmt::Display for FloatingLocal {
@@ -154,11 +224,11 @@ impl fmt::Display for FloatingLocal {
 /// A civil date-time anchored to a named IANA timezone (e.g., `"America/New_York"`).
 ///
 /// Used for international meetings, flight departures, and cross-timezone deadlines.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ZonedDateTime {
     /// Civil date and time in `tz_id`.
     pub local: FloatingLocal,
-    /// IANA timezone identifier (validated against `jiff-tzdb` in Phase 2).
+    /// Canonical IANA timezone identifier validated against the bundled tzdb.
     pub tz_id: String,
 }
 
@@ -166,18 +236,29 @@ impl ZonedDateTime {
     /// Creates a [`ZonedDateTime`] from a validated [`FloatingLocal`] and IANA zone ID.
     ///
     /// # Errors
-    /// Returns [`TemporalError::EmptyTimezone`] if `tz_id` is blank.
+    /// Returns [`TemporalError::EmptyTimezone`] if `tz_id` is blank or
+    /// [`TemporalError::UnknownTimezone`] if `tz_id` is not in the bundled IANA database.
     pub fn try_new(local: FloatingLocal, tz_id: impl Into<String>) -> Result<Self, TemporalError> {
         let tz_id = tz_id.into();
-        if tz_id.trim().is_empty() {
-            return Err(TemporalError::EmptyTimezone);
-        }
-        Ok(Self { local, tz_id })
+        let tz = timezone::lookup_tz(&tz_id)?;
+        let canonical = timezone::canonical_tz_name(&tz, &tz_id);
+        Ok(Self {
+            local,
+            tz_id: canonical,
+        })
+    }
+
+    /// Resolves this zoned date-time to a physical [`AbsoluteInstant`] with deterministic DST rules.
+    ///
+    /// # Errors
+    /// Returns [`TemporalError`] if the underlying date-time or timezone cannot be resolved.
+    pub fn resolve(&self) -> Result<DstResolution, TemporalError> {
+        resolve_floating(self.local, &self.tz_id)
     }
 }
 
 /// Lifecycle state of a drift-free [`RunningAnchor`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnchorState {
     /// Paused or idle; elapsed time is frozen at `accumulated`.
     Paused,
@@ -194,7 +275,7 @@ pub enum AnchorState {
 /// elapsed and remaining durations are always computed deterministically from the anchor
 /// and the current instant. Syncing this tiny state converges live clocks across devices
 /// with zero tick traffic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RunningAnchor {
     accumulated: Duration,
     state: AnchorState,
@@ -342,6 +423,7 @@ mod tests {
         assert_eq!(local.to_string(), "2026-11-28 07:00:00");
         assert!(ZonedDateTime::try_new(local, "America/New_York").is_ok());
         assert!(ZonedDateTime::try_new(local, "   ").is_err());
+        assert!(ZonedDateTime::try_new(local, "Mars/Olympus_Mons").is_err());
     }
 
     #[test]

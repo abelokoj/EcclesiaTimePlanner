@@ -7,5 +7,27 @@ publish.workspace = true
 repository.workspace = true
 description = "Zero-knowledge cryptography: BIP-39, HKDF-SHA256, XChaCha20-Poly1305+AAD, Ed25519, X25519 sealed inbox, Argon2id, PADME."
 
+[dependencies]
+argon2.workspace = true
+bip39.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+ciborium.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
