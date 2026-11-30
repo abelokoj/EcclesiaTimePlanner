@@ -9,6 +9,7 @@
   "root": "App",
   "capabilities": {
     "application": true,
+    "audio": true,
     "clipboard": true,
     "notifications": true,
     "windows": { "kinds": ["normal"] }

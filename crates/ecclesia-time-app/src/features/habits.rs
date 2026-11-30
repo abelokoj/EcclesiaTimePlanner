@@ -14,13 +14,17 @@ use nsh_core::prelude::*;
 
 use crate::state::AppStore;
 use crate::ui::{
-    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_progress_bar},
+    controls::{
+        BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
+    },
     icons::{IconKind, icon},
     theme::{ThemeId, radius},
 };
 
 /// Weekday column headers in ISO Monday-first order.
-const WEEKDAY_HEADERS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+const WEEKDAY_HEADERS_MON: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+/// Weekday column headers in Sunday-first order.
+const WEEKDAY_HEADERS_SUN: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
 
 /// Renders the Streakpaper-inspired Habits & Challenges workspace driven live
 /// from `store.habits` and `store.today`.
@@ -37,6 +41,7 @@ pub(crate) fn habits_view(store: AppStore) -> impl IntoElement {
         .gap(px(24.0))
         .child(habits_header(store))
         .child(summary_strip(store))
+        .child(add_habit_card(store))
         .child(
             view()
                 .w_full()
@@ -219,6 +224,79 @@ fn summary_strip(store: AppStore) -> impl IntoElement {
                     BadgeTone::Accent,
                 )),
         )
+}
+
+fn add_habit_card(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let title_draft = signal(String::new());
+    let mode = signal(0_u8); // 0 = Check, 1 = Count (8x), 2 = Timed (30m)
+
+    let submit = move || {
+        let raw = title_draft.get_untracked();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let id = store.alloc_id();
+        let today = store.today.get_untracked();
+        let kind = match mode.get_untracked() {
+            1 => HabitKind::Count {
+                target: 8,
+                unit: "reps".to_owned(),
+            },
+            2 => HabitKind::Timed { target_minutes: 30 },
+            _ => HabitKind::Check,
+        };
+        let habit = Habit {
+            id,
+            title: trimmed.to_owned(),
+            kind,
+            schedule: HabitSchedule::Daily,
+            start_date: today,
+            end_date: None,
+            grace_days_per_week: 1,
+            color_hex: "#0F7A5A".to_owned(),
+            linked_routine_id: None,
+        };
+        store.habits.update(|tracker| {
+            let _ = tracker.add_habit(habit);
+        });
+        title_draft.set(String::new());
+    };
+
+    ec_card(theme).w_full().gap(px(10.0)).child(
+        view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(view().flex_1().min_w(px(200.0)).child(ec_input(
+                theme,
+                "New daily habit (e.g. Morning Prayer, 30m Walk, Drink Water)...",
+                title_draft,
+                move |_| submit(),
+            )))
+            .child(ec_pill_tab(
+                theme,
+                "Check",
+                move || mode.get() == 0,
+                move || mode.set(0),
+            ))
+            .child(ec_pill_tab(
+                theme,
+                "Count (8×)",
+                move || mode.get() == 1,
+                move || mode.set(1),
+            ))
+            .child(ec_pill_tab(
+                theme,
+                "Timed (30m)",
+                move || mode.get() == 2,
+                move || mode.set(2),
+            ))
+            .child(ec_button(theme, ButtonTone::Primary, "Add Habit", submit)),
+    )
 }
 
 fn habit_card(store: AppStore, habit_id: u64) -> impl IntoElement {
@@ -571,6 +649,16 @@ fn habit_action_row(store: AppStore, habit_id: u64, kind: HabitKind) -> impl Int
                     mark_grace_day(store, habit_id);
                 },
             ))
+            .child(ec_button(
+                theme,
+                ButtonTone::Secondary,
+                "Delete",
+                move || {
+                    store.habits.update(|t| {
+                        t.remove_habit(habit_id);
+                    });
+                },
+            ))
             .into_element(),
         HabitKind::Count { .. } => view()
             .flex_row()
@@ -599,6 +687,16 @@ fn habit_action_row(store: AppStore, habit_id: u64, kind: HabitKind) -> impl Int
                     mark_grace_day(store, habit_id);
                 },
             ))
+            .child(ec_button(
+                theme,
+                ButtonTone::Secondary,
+                "Delete",
+                move || {
+                    store.habits.update(|t| {
+                        t.remove_habit(habit_id);
+                    });
+                },
+            ))
             .into_element(),
         HabitKind::Timed { .. } => view()
             .flex_row()
@@ -625,6 +723,16 @@ fn habit_action_row(store: AppStore, habit_id: u64, kind: HabitKind) -> impl Int
                 "Grace Day",
                 move || {
                     mark_grace_day(store, habit_id);
+                },
+            ))
+            .child(ec_button(
+                theme,
+                ButtonTone::Secondary,
+                "Delete",
+                move || {
+                    store.habits.update(|t| {
+                        t.remove_habit(habit_id);
+                    });
                 },
             ))
             .into_element(),
@@ -674,7 +782,18 @@ fn habit_month_heatmap(store: AppStore, habit_id: u64) -> impl IntoElement {
                 return view().into_element();
             }
 
-            let leading = usize::from(cells[0].weekday.index_mon0());
+            let week_starts_monday = store.week_starts_monday.get();
+            let mon0 = usize::from(cells[0].weekday.index_mon0());
+            let leading = if week_starts_monday {
+                mon0
+            } else {
+                (mon0 + 1) % 7
+            };
+            let weekday_headers = if week_starts_monday {
+                WEEKDAY_HEADERS_MON
+            } else {
+                WEEKDAY_HEADERS_SUN
+            };
             let mut slots: Vec<Option<HeatmapCell>> = Vec::with_capacity(leading + cells.len() + 6);
             slots.resize(leading, None);
             for cell in cells {
@@ -693,7 +812,7 @@ fn habit_month_heatmap(store: AppStore, habit_id: u64) -> impl IntoElement {
                     view()
                         .flex_row()
                         .gap(px(5.0))
-                        .children(WEEKDAY_HEADERS.into_iter().map(move |day_label| {
+                        .children(weekday_headers.into_iter().map(move |day_label| {
                             view().w(px(30.0)).items_center().child(
                                 text(day_label)
                                     .text_size(crate::ui::fpx(10.5))

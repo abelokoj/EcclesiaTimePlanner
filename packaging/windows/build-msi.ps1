@@ -27,14 +27,15 @@ Also supports silent and scripted deployments:
   - Skip associations: msiexec /i EcclesiaTimePlanner-....msi REGISTERFILETYPES="" /qn
 
 .PARAMETER Release
-N in the file name: the count of releases ever published, starting at 1 (use 0 for test builds).
+N in the file name (`EcclesiaTimePlanner-vYY-MM-DD.N-vSEMVER-win-x64.msi`): monotonic build/release counter matching
+EcclesiaPDF's DD3 convention. Omit (or pass -1) to automatically pick the next unused release number in OutDir.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File packaging/windows/build-msi.ps1 -Release 0
+powershell -ExecutionPolicy Bypass -File packaging/windows/build-msi.ps1
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [int] $Release,
+    [int] $Release = -1,
     [string] $Exe,
     [string] $CliExe,
     [string] $OutDir = 'dist',
@@ -480,8 +481,24 @@ try {
     }
     New-Item -ItemType Directory -Force $OutDir | Out-Null
     $OutDir = (Resolve-Path $OutDir).Path
-    $name = "EcclesiaTimePlanner-v$Date.$Release-v$version-windows-x64"
-    $msi = Join-Path $OutDir "$name.msi"
+    # Follow EcclesiaPDF's monotonic DD3 release numbering (vYY-MM-DD.N-vSEMVER-win-x64.msi),
+    # never deleting or overwriting previously built installers in $OutDir.
+    if ($Release -lt 0) {
+        $existingMsis = @(Get-ChildItem -Path $OutDir -Filter 'EcclesiaTimePlanner-*.msi' -File -ErrorAction SilentlyContinue)
+        $maxRelease = 0
+        foreach ($item in $existingMsis) {
+            if ($item.Name -match '^EcclesiaTimePlanner-v\d{2}-\d{2}-\d{2}\.(\d+)-v\d+\.\d+\.\d+-') {
+                $n = [int]$Matches[1]
+                if ($n -gt $maxRelease) { $maxRelease = $n }
+            }
+        }
+        $Release = [Math]::Max($maxRelease, $existingMsis.Count) + 1
+    }
+    $msi = Join-Path $OutDir "EcclesiaTimePlanner-v$Date.$Release-v$version-win-x64.msi"
+    while (Test-Path $msi) {
+        $Release++
+        $msi = Join-Path $OutDir "EcclesiaTimePlanner-v$Date.$Release-v$version-win-x64.msi"
+    }
 }
 finally { Pop-Location }
 
@@ -540,7 +557,6 @@ try {
     }
 
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    Remove-Item -Force -ErrorAction SilentlyContinue $msi
     $db = Invoke-Com $installer 'OpenDatabase' @($msi, 3) # msiOpenDatabaseModeCreate
 
     function Invoke-Sql([string] $sql, $record = $null) {

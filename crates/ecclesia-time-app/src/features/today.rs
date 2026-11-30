@@ -3,14 +3,14 @@
 //! Daily Capacity Budget, and Morning Ritual / Evening Shutdown summaries.
 
 use ecclesia_temporal::{
-    RecurrenceRule, RecurrenceUnit,
+    RecurrenceRule, RecurrenceUnit, instant_to_local,
     nlp::{ParsedTaskInput, TaskPriority, parse_task_input},
     rrule::QuotaPeriod,
 };
 use ecclesia_time_core::{
     CapacityStatus, ConflictScope, DayBucket, FreeGap, MINUTES_PER_DAY, Priority, RichTask,
     TaskGraph, TaskStatus, TimeBlock, Weekday, build_evening_shutdown, build_morning_planning,
-    compute_daily_capacity, detect_conflicts, find_free_gaps, format_minute_hhmm,
+    compute_daily_capacity, detect_conflicts, find_free_gaps,
 };
 use nsh_core::prelude::*;
 
@@ -21,6 +21,7 @@ use crate::ui::{
         BadgeTone, ButtonTone, TaskRowSpec, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab,
         ec_progress_bar, ec_task_row,
     },
+    format_minute_clock,
     icons::{IconKind, icon},
     theme::radius,
 };
@@ -655,13 +656,14 @@ fn bucket_section(
         return section;
     }
 
+    let use_24h = store.use_24h_clock.get();
     for task in bucket_tasks {
         let task_id = task.id;
         let time_slot = blocks.iter().find(|b| b.task_id == Some(task_id)).map(|b| {
             SharedString::from(format!(
                 "{}–{}",
-                format_minute_hhmm(b.start_minute),
-                format_minute_hhmm(b.end_minute)
+                format_minute_clock(b.start_minute, use_24h),
+                format_minute_clock(b.end_minute, use_24h)
             ))
         });
         let project_label = resolve_project_label(graph, task);
@@ -690,13 +692,8 @@ fn bucket_section(
 
 fn timeline_and_dial_column(store: AppStore) -> impl IntoElement {
     let now_minute = move || {
-        let secs = store
-            .clock_now
-            .get()
-            .utc_ms()
-            .div_euclid(1_000)
-            .rem_euclid(86_400);
-        (secs / 60) as u16
+        let local = instant_to_local(store.clock_now.get());
+        u16::from(local.hour) * 60 + u16::from(local.minute)
     };
 
     view()
@@ -937,10 +934,11 @@ fn visual_day_timeline_card(store: AppStore) -> impl IntoElement {
 }
 
 fn timeline_block_row(store: AppStore, block: &TimeBlock, has_conflict: bool) -> View {
+    let use_24h = store.use_24h_clock.get();
     let time_range = format!(
         "{}–{}",
-        format_minute_hhmm(block.start_minute),
-        format_minute_hhmm(block.end_minute)
+        format_minute_clock(block.start_minute, use_24h),
+        format_minute_clock(block.end_minute, use_24h)
     );
     let duration_label = format_duration_compact(u32::from(block.duration_minutes()));
     let buffer_total = block
@@ -1013,10 +1011,11 @@ fn timeline_block_row(store: AppStore, block: &TimeBlock, has_conflict: bool) ->
 }
 
 fn timeline_gap_row(store: AppStore, gap: FreeGap) -> View {
+    let use_24h = store.use_24h_clock.get();
     let window = format!(
         "{}–{}",
-        format_minute_hhmm(gap.start_minute),
-        format_minute_hhmm(gap.end_minute)
+        format_minute_clock(gap.start_minute, use_24h),
+        format_minute_clock(gap.end_minute, use_24h)
     );
     let free_label = format!(
         "{} free",

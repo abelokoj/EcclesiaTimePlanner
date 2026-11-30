@@ -38,8 +38,8 @@ pub use timezone::{
     CityHourSlice, DstAdjustment, DstDirection, DstResolution, DstTransitionInfo, OverlapHourSlice,
     OverlapQuality, PinnedCity, WorkingBand, WorkingHours, WorldClockReading, WorldOverlapStrip,
     convert_instant, convert_instant_with_reference, format_multi_tz_meeting, format_utc_offset,
-    is_valid_timezone, resolve_floating, resolve_timezone_alias, upcoming_dst_transition,
-    world_overlap_strip,
+    instant_to_local, is_valid_timezone, resolve_floating, resolve_timezone_alias,
+    system_timezone_id, upcoming_dst_transition, world_overlap_strip,
 };
 
 /// An immutable point in physical time measured in UTC milliseconds since the

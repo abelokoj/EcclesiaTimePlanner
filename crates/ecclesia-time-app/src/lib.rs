@@ -3,7 +3,9 @@
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
+mod audio_playback;
 mod features;
+mod persistence;
 mod shell;
 mod state;
 mod ui;

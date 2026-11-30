@@ -4,14 +4,15 @@
 
 use std::collections::BTreeSet;
 
+use ecclesia_temporal::nlp::{TaskPriority, parse_task_input};
 use ecclesia_time_core::{
-    EisenhowerMatrix, EisenhowerQuadrant, KanbanBoard, KanbanColumn, KanbanGroupBy, NaiveDay,
-    PerspectiveQuery, ProjectMode, ProjectStatus, RichTask, StaleProject, TaskGraph, TaskStatus,
-    WeeklyReviewState,
+    DayBucket, EisenhowerMatrix, EisenhowerQuadrant, KanbanBoard, KanbanColumn, KanbanGroupBy,
+    NaiveDay, PerspectiveQuery, Priority, ProjectMode, ProjectStatus, RichTask, StaleProject,
+    TaskGraph, TaskStatus, WeeklyReviewState,
 };
 use nsh_core::prelude::*;
 
-use crate::state::AppStore;
+use crate::state::{AppStore, to_civil_date};
 use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, TaskRowSpec, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab,
@@ -69,11 +70,13 @@ const PERSPECTIVE_PRESETS: [(&str, &str); 4] = [
 pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
     let active_tab = signal(TasksSubView::AvailableGtd);
     let query_text = signal("priority <= P2 AND NOT blocked".to_owned());
+    let new_task_text = signal(String::new());
 
     view()
         .w_full()
         .gap(px(20.0))
         .child(tasks_header(store, active_tab))
+        .child(tasks_quick_add_bar(store, new_task_text))
         .child(dynamic(move || match active_tab.get() {
             TasksSubView::AvailableGtd => available_gtd_view(store),
             TasksSubView::Eisenhower => eisenhower_matrix_view(store),
@@ -146,6 +149,72 @@ fn tasks_header(store: AppStore, active_tab: Signal<TasksSubView>) -> impl IntoE
                     )
                 })),
         )
+}
+
+fn tasks_quick_add_bar(store: AppStore, draft: Signal<String>) -> impl IntoElement {
+    let submit = move |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let today = store.today.get_untracked();
+        let parsed = parse_task_input(trimmed, to_civil_date(today));
+        let title = if parsed.clean_title.trim().is_empty() {
+            trimmed.to_owned()
+        } else {
+            parsed.clean_title.clone()
+        };
+        let id = store.alloc_id();
+        let mut task = RichTask::new(id, title);
+        task.status = TaskStatus::Active;
+        task.priority = match parsed.priority {
+            Some(TaskPriority::P1) => Priority::P1,
+            Some(TaskPriority::P2) => Priority::P2,
+            Some(TaskPriority::P3) => Priority::P3,
+            _ => Priority::P4,
+        };
+        task.estimate_minutes = parsed
+            .estimate_minutes
+            .map(|m| u16::try_from(m).unwrap_or(u16::MAX))
+            .or(Some(30));
+        task.do_date = parsed
+            .due_date
+            .map(|d| (d.year, d.month, d.day))
+            .or_else(|| Some(today.to_tuple()));
+        task.bucket = DayBucket::Morning;
+        for ctx in &parsed.contexts {
+            if !task.has_tag(ctx) {
+                task.tags.push(ctx.clone());
+            }
+        }
+        store.task_graph.update(|graph| {
+            let _ = graph.add_task(task);
+        });
+        draft.set(String::new());
+    };
+
+    ec_card(store.theme).w_full().child(
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(view().flex_1().child(ec_input(
+                store.theme,
+                "Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
+                draft,
+                submit,
+            )))
+            .child(ec_button(
+                store.theme,
+                ButtonTone::Primary,
+                "Add Task",
+                move || {
+                    let raw = draft.get_untracked();
+                    submit(&raw);
+                },
+            )),
+    )
 }
 
 fn available_gtd_view(store: AppStore) -> View {
@@ -980,23 +1049,41 @@ fn render_task_row(store: AppStore, graph: &TaskGraph, task: &RichTask) -> impl 
         .map(|(y, m, d)| SharedString::from(format!("Due {y:04}-{m:02}-{d:02}")));
     let project_label = resolve_project_label(graph, task);
 
-    ec_task_row(
-        store.theme,
-        TaskRowSpec {
-            title: task.title.clone().into(),
-            time_slot,
-            project: project_label.into(),
-            priority: task.priority,
-            estimate_minutes: task.estimate_minutes.unwrap_or(0),
-        },
-        move || {
-            store.task_graph.with(|g| {
-                g.task(task_id)
-                    .is_some_and(|t| t.status == TaskStatus::Completed)
-            })
-        },
-        move || toggle_task_completion(store, task_id),
-    )
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(view().flex_1().child(ec_task_row(
+            store.theme,
+            TaskRowSpec {
+                title: task.title.clone().into(),
+                time_slot,
+                project: project_label.into(),
+                priority: task.priority,
+                estimate_minutes: task.estimate_minutes.unwrap_or(0),
+            },
+            move || {
+                store.task_graph.with(|g| {
+                    g.task(task_id)
+                        .is_some_and(|t| t.status == TaskStatus::Completed)
+                })
+            },
+            move || toggle_task_completion(store, task_id),
+        )))
+        .child(ec_button(
+            store.theme,
+            ButtonTone::Secondary,
+            "Delete",
+            move || {
+                store.task_graph.update(|g| {
+                    g.remove_task(task_id);
+                });
+                store.time_blocks.update(|blocks| {
+                    blocks.retain(|b| b.task_id != Some(task_id));
+                });
+            },
+        ))
 }
 
 fn empty_notice(store: AppStore, message: &'static str) -> View {

@@ -1,4 +1,4 @@
-//! Runtime-swappable 6-theme tactile paper & horological palette (`DESIGN.md`).
+//! Runtime-swappable 8-theme tactile paper & horological palette (`DESIGN.md`).
 //!
 //! All hairlines, inset wells, and muted inks derive systematically from each
 //! theme's primary `ink` color so every light and dark theme maintains >= 4.5:1
@@ -7,7 +7,7 @@
 use nsh_core::element::{Hsla, Rgba, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
-/// Six built-in editorial & horological themes (3 light, 3 dark).
+/// Eight built-in editorial & horological themes (3 light, 5 dark).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum ThemeId {
     /// Warm editorial paper (default light).
@@ -23,12 +23,16 @@ pub(crate) enum ThemeId {
     Nord,
     /// Warm amber forge (dark).
     Forge,
+    /// Classic Dracula violet-charcoal palette (`#282A36` / `#F8F8F2` / `#BD93F9`).
+    Dracula,
+    /// Material Darker palette matching ChatGPT Desktop (`#212121` / `#EEFFFF` / `#80CBC4`).
+    Material,
 }
 
 impl ThemeId {
-    /// Returns all six themes in selector order.
+    /// Returns all eight themes in selector order.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 6] {
+    pub(crate) const fn all() -> [Self; 8] {
         [
             Self::Paper,
             Self::Snow,
@@ -36,6 +40,8 @@ impl ThemeId {
             Self::Ink,
             Self::Nord,
             Self::Forge,
+            Self::Dracula,
+            Self::Material,
         ]
     }
 
@@ -49,6 +55,8 @@ impl ThemeId {
             Self::Ink => "Ink",
             Self::Nord => "Nord",
             Self::Forge => "Forge",
+            Self::Dracula => "Dracula",
+            Self::Material => "Material",
         }
     }
 
@@ -121,6 +129,28 @@ impl ThemeId {
                 on_accent: 0x1D1B18,
                 danger: 0xFB4934,
                 success: 0xB8BB26,
+            }),
+            Self::Dracula => ThemePalette::from_spec(PaletteSpec {
+                tone: ThemeTone::Dark,
+                paper: 0x282A36,
+                card: 0x32343F,
+                well: 0x40424D,
+                ink: 0xF8F8F2,
+                accent: 0xBD93F9,
+                on_accent: 0x1C1D26,
+                danger: 0xFF5555,
+                success: 0x50FA7B,
+            }),
+            Self::Material => ThemePalette::from_spec(PaletteSpec {
+                tone: ThemeTone::Dark,
+                paper: 0x212121,
+                card: 0x272727,
+                well: 0x303131,
+                ink: 0xEEFFFF,
+                accent: 0x80CBC4,
+                on_accent: 0x162423,
+                danger: 0xF07178,
+                success: 0xC3E88D,
             }),
         }
     }

@@ -347,6 +347,17 @@ impl HabitTracker {
         Ok(())
     }
 
+    /// Removes a habit and all of its historical log/grace entries.
+    ///
+    /// Returns `true` if a habit with `habit_id` existed and was removed.
+    pub fn remove_habit(&mut self, habit_id: u64) -> bool {
+        if self.habits.remove(&habit_id).is_none() {
+            return false;
+        }
+        self.entries.retain(|&(hid, _), _| hid != habit_id);
+        true
+    }
+
     /// Looks up a habit by ID.
     #[must_use]
     pub fn habit(&self, habit_id: u64) -> Option<&Habit> {

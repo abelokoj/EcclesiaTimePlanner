@@ -20,12 +20,12 @@ all = { level = "warn", priority = -1 }
 # Every dependency is declared once here; workspace crates reference `name.workspace = true`.
 [workspace.dependencies]
 # UI: Native Shell (NSH), pinned to the installed CLI's exact version (AGENTS.md D2).
-# Pure Rust mode: no JavaScript VM, no optional heavy modules until needed.
-nsh-core = { version = "=0.7.2", features = ["svg"] }
+# Pure Rust mode: no JavaScript VM, native audio enabled, no unused heavy SVG rasterizer.
+nsh-core = { version = "=0.7.2", default-features = false }
 nsh-base = { version = "=0.7.2", default-features = false }
-nsh-platform-windows = { version = "=0.7.2", default-features = false, features = ["svg"] }
-nsh-platform-macos = { version = "=0.7.2", default-features = false, features = ["svg"] }
-nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["svg"] }
+nsh-platform-windows = { version = "=0.7.2", default-features = false, features = ["media"] }
+nsh-platform-macos = { version = "=0.7.2", default-features = false }
+nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["sound"] }
 nsh-engine = { version = "=0.7.2", default-features = false }
 nsh-testing = { version = "=0.7.2", default-features = false }
 

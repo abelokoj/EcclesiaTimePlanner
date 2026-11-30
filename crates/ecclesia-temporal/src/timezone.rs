@@ -713,6 +713,34 @@ pub(crate) fn from_jiff_datetime(dt: JiffDateTime) -> FloatingLocal {
     }
 }
 
+/// Returns the host operating system's IANA timezone identifier (e.g., `"America/New_York"`),
+/// falling back cleanly to `"UTC"` if the host timezone cannot be identified.
+#[must_use]
+pub fn system_timezone_id() -> String {
+    TimeZone::system().iana_name().unwrap_or("UTC").to_owned()
+}
+
+/// Converts a physical [`AbsoluteInstant`] into the host operating system's local
+/// wall-clock [`FloatingLocal`], falling back to UTC if timestamp conversion is out of range.
+#[must_use]
+pub fn instant_to_local(instant: AbsoluteInstant) -> FloatingLocal {
+    let tz = TimeZone::system();
+    if let Ok(ts) = Timestamp::from_millisecond(instant.utc_ms()) {
+        return from_jiff_datetime(tz.to_datetime(ts));
+    }
+    let secs_of_day = instant.utc_ms().div_euclid(1_000).rem_euclid(86_400);
+    let epoch_days = instant.utc_ms().div_euclid(MILLIS_PER_DAY);
+    let civil = CivilDate::from_epoch_days(epoch_days);
+    FloatingLocal {
+        year: civil.year,
+        month: civil.month,
+        day: civil.day,
+        hour: (secs_of_day / 3_600) as u8,
+        minute: ((secs_of_day % 3_600) / 60) as u8,
+        second: (secs_of_day % 60) as u8,
+    }
+}
+
 /// Formats a UTC offset in seconds as `UTC+HH:MM` or `UTC-HH:MM`.
 #[must_use]
 pub fn format_utc_offset(offset_seconds: i32) -> String {

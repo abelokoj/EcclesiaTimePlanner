@@ -91,6 +91,17 @@ fn regenerate_vault_identity(store: AppStore) {
 /// verifying blinded paths, PADMÉ >= 4 KiB padding, CBOR AAD, Ed25519 signatures, and
 /// Public-Repo Hardening commit quantization.
 fn run_encrypted_sync_cycle(store: AppStore) {
+    if store.strict_offline_mode.get_untracked() {
+        append_audit_lines(
+            store,
+            [
+                "SYNC BLOCKED · Strict Offline Mode active (AGENTS.md D9) · Disable in Settings -> Privacy & Security to sync"
+                    .to_owned(),
+            ],
+        );
+        return;
+    }
+
     let attached_kinds: Vec<BackendKind> = store.sync_targets.with(|targets| {
         targets
             .iter()
@@ -283,11 +294,13 @@ fn header_row(store: AppStore) -> impl IntoElement {
                         },
                     )
                 }))
-                .child(ec_badge(
-                    theme,
-                    BadgeTone::Accent,
-                    "ECSP v1 · Zero-Knowledge",
-                ))
+                .child(ec_badge(theme, BadgeTone::Accent, move || {
+                    if store.strict_offline_mode.get() {
+                        "Strict Offline Mode"
+                    } else {
+                        "ECSP v1 · Zero-Knowledge"
+                    }
+                }))
                 .child(ec_button(
                     theme,
                     ButtonTone::Secondary,
@@ -465,7 +478,10 @@ fn notification_privacy_strip(store: AppStore) -> impl IntoElement {
                     theme,
                     "Full",
                     move || store.notification_privacy.get() == NotificationPrivacy::Full,
-                    move || store.notification_privacy.set(NotificationPrivacy::Full),
+                    move || {
+                        store.notification_privacy.set(NotificationPrivacy::Full);
+                        store.persist_settings();
+                    },
                 ))
                 .child(ec_pill_tab(
                     theme,
@@ -477,6 +493,7 @@ fn notification_privacy_strip(store: AppStore) -> impl IntoElement {
                         store
                             .notification_privacy
                             .set(NotificationPrivacy::RedactedWhenLocked);
+                        store.persist_settings();
                     },
                 ))
                 .child(ec_pill_tab(
@@ -487,6 +504,7 @@ fn notification_privacy_strip(store: AppStore) -> impl IntoElement {
                         store
                             .notification_privacy
                             .set(NotificationPrivacy::AlwaysPrivate);
+                        store.persist_settings();
                     },
                 )),
         )

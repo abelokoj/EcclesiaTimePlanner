@@ -14,7 +14,7 @@ use ecclesia_clocks::{
 };
 use ecclesia_crypto::{RecoveryMnemonic, VaultKeyring, WordCount};
 use ecclesia_sync::BackendKind;
-use ecclesia_temporal::{AbsoluteInstant, CivilDate};
+use ecclesia_temporal::{AbsoluteInstant, CivilDate, instant_to_local};
 use ecclesia_time_core::{
     Area, DayBucket, EnergyLevel, Habit, HabitKind, HabitSchedule, HabitTracker, NaiveDay,
     Priority, Project, ProjectMode, RichTask, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry,
@@ -26,6 +26,10 @@ use ecclesia_time_platform::{
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::persistence::{
+    WorkspaceSnapshot, clear_workspace_snapshot, is_ephemeral_test_process,
+    load_workspace_snapshot, save_workspace_snapshot,
+};
 use crate::ui::{
     DEFAULT_FONT_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX,
     MIN_UI_SCALE_PCT, set_current_font_px, theme::ThemeId,
@@ -133,12 +137,25 @@ pub(crate) struct SyncTargetCard {
 }
 
 /// Pinned World Clock city entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WorldCityPin {
     /// Display city name.
     pub(crate) city: String,
     /// IANA timezone identifier.
     pub(crate) tz_id: String,
+}
+
+/// Global live alert displayed at the top of the shell when an alarm fires or a timer finishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActiveClockAlert {
+    /// An enabled wall-clock alarm reached its scheduled local minute.
+    Alarm {
+        alarm_id: u64,
+        label: String,
+        time_label: String,
+    },
+    /// A countdown timer on the Multi-Timer board finished and is ringing.
+    Timer { timer_id: u64, label: String },
 }
 
 /// Reactive state container shared across all screens of Ecclesia Time Planner.
@@ -230,6 +247,10 @@ pub(crate) struct AppStore {
     pub(crate) sync_targets: Signal<Vec<SyncTargetCard>>,
     /// Zero-plaintext Network & Crypto Inspector audit lines.
     pub(crate) sync_audit_lines: Signal<Vec<String>>,
+    /// Timestamp (`utc_ms`) of the most recent user interaction for auto-lock enforcement.
+    pub(crate) last_activity_ms: Signal<i64>,
+    /// Active global ringing alert banner (finished timer or triggered alarm).
+    pub(crate) active_alert: Signal<Option<ActiveClockAlert>>,
     /// Monotonic counter for allocating fresh task/block/timer IDs.
     pub(crate) next_id: Signal<u64>,
 }
@@ -238,6 +259,14 @@ pub(crate) struct AppStore {
 #[must_use]
 pub(crate) fn now_instant() -> AbsoluteInstant {
     AbsoluteInstant::from_utc_ms(nsh_core::time::unix_ms() as i64)
+}
+
+/// Derives the local calendar day (`NaiveDay`) from `instant` using the host OS timezone.
+#[must_use]
+pub(crate) fn local_today(instant: AbsoluteInstant) -> NaiveDay {
+    let local = instant_to_local(instant);
+    NaiveDay::try_new(local.year, local.month, local.day)
+        .unwrap_or_else(|_| NaiveDay::try_new(2026, 11, 28).expect("2026-11-28 is valid"))
 }
 
 /// Converts a [`NaiveDay`] to an [`ecclesia_temporal::CivilDate`].
@@ -262,23 +291,76 @@ impl AppStore {
         let initial_font = saved_prefs.font_size_px.clamp(MIN_FONT_PX, MAX_FONT_PX);
         set_current_font_px(initial_font);
 
-        let today = NaiveDay::try_new(2026, 11, 28).expect("2026-11-28 is a valid date");
         let now = now_instant();
+        let today = local_today(now);
 
-        // Derive a real local vault identity preview via BIP-39 + HKDF-SHA256.
-        let demo_phrase = RecoveryMnemonic::generate(WordCount::Words24)
-            .map(|m| m.phrase().to_owned())
-            .unwrap_or_else(|_| {
-                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-                    .to_owned()
+        let saved_workspace = load_workspace_snapshot();
+
+        // Reuse persisted BIP-39 vault identity if present, otherwise generate a fresh 24-word one.
+        let recovery_phrase = saved_workspace
+            .as_ref()
+            .map(|s| s.recovery_phrase.clone())
+            .filter(|p| RecoveryMnemonic::parse(p).is_ok())
+            .unwrap_or_else(|| {
+                RecoveryMnemonic::generate(WordCount::Words24)
+                    .map(|m| m.phrase().to_owned())
+                    .unwrap_or_else(|_| {
+                        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+                            .to_owned()
+                    })
             });
-        let vault_id_short = RecoveryMnemonic::parse(&demo_phrase)
+        let vault_id_short = RecoveryMnemonic::parse(&recovery_phrase)
             .and_then(|m| VaultKeyring::from_mnemonic(&m, None))
             .map(|kr| {
                 let full = kr.vault_id().to_hex();
                 format!("{}…{}", &full[..8], &full[full.len() - 6..])
             })
             .unwrap_or_else(|_| "00000000…000000".to_owned());
+
+        let (
+            task_graph,
+            time_blocks,
+            world_cities,
+            alarms,
+            milestones,
+            habits,
+            focus_logs,
+            time_logs,
+            attached_override,
+            next_id,
+        ) = match saved_workspace {
+            Some(snap) => (
+                snap.task_graph,
+                snap.time_blocks,
+                snap.world_cities,
+                snap.alarms,
+                snap.milestones,
+                snap.habits,
+                snap.focus_logs,
+                snap.time_logs,
+                Some(snap.attached_backends),
+                snap.next_id.max(100),
+            ),
+            None => (
+                build_initial_task_graph(today),
+                build_initial_time_blocks(),
+                default_world_cities(),
+                build_initial_alarms(),
+                build_initial_milestones(),
+                build_initial_habits(today),
+                build_initial_focus_logs(now),
+                build_initial_time_logs(now),
+                None,
+                100,
+            ),
+        };
+
+        let mut sync_targets = default_sync_targets();
+        if let Some(attached) = attached_override {
+            for target in &mut sync_targets {
+                target.attached = attached.contains(&target.kind);
+            }
+        }
 
         Self {
             theme: signal(initial_theme),
@@ -293,14 +375,14 @@ impl AppStore {
             clock_now: signal(now),
             today: signal(today),
             quick_add_text: signal(String::new()),
-            task_graph: signal(build_initial_task_graph(today)),
-            time_blocks: signal(build_initial_time_blocks()),
+            task_graph: signal(task_graph),
+            time_blocks: signal(time_blocks),
             daily_capacity_min: signal(saved_prefs.daily_capacity_min.clamp(120, 720)),
             focus_timer: signal(FocusTimer::new(FocusPreset::Pomodoro)),
             focus_intention: signal(
                 "Ship zero-knowledge encrypted sync & horological UI".to_owned(),
             ),
-            focus_logs: signal(build_initial_focus_logs(now)),
+            focus_logs: signal(focus_logs),
             soundscape_preset: signal(SoundscapePreset::deep_focus()),
             soundscape_playing: signal(false),
             active_noise: signal(NoiseKind::Pink),
@@ -308,29 +390,12 @@ impl AppStore {
             multi_timers: signal(build_initial_multi_timers()),
             routine_runner: signal(build_initial_routine()),
             stopwatch: signal(Stopwatch::new()),
-            world_cities: signal(vec![
-                WorldCityPin {
-                    city: "New York".to_owned(),
-                    tz_id: "America/New_York".to_owned(),
-                },
-                WorldCityPin {
-                    city: "London".to_owned(),
-                    tz_id: "Europe/London".to_owned(),
-                },
-                WorldCityPin {
-                    city: "Lagos".to_owned(),
-                    tz_id: "Africa/Lagos".to_owned(),
-                },
-                WorldCityPin {
-                    city: "Tokyo".to_owned(),
-                    tz_id: "Asia/Tokyo".to_owned(),
-                },
-            ]),
+            world_cities: signal(world_cities),
             scrubber_hour_utc: signal(14),
-            alarms: signal(build_initial_alarms()),
-            milestones: signal(build_initial_milestones()),
-            habits: signal(build_initial_habits(today)),
-            time_logs: signal(build_initial_time_logs(now)),
+            alarms: signal(alarms),
+            milestones: signal(milestones),
+            habits: signal(habits),
+            time_logs: signal(time_logs),
             notification_privacy: signal(saved_prefs.notification_privacy),
             use_24h_clock: signal(saved_prefs.use_24h_clock),
             week_starts_monday: signal(saved_prefs.week_starts_monday),
@@ -340,61 +405,70 @@ impl AppStore {
             reduced_motion: signal(saved_prefs.reduced_motion),
             vault_locked: signal(false),
             vault_id_short: signal(vault_id_short),
-            recovery_phrase_preview: signal(demo_phrase),
-            sync_targets: signal(vec![
-                SyncTargetCard {
-                    kind: BackendKind::OneDrive,
-                    title: "Microsoft OneDrive".to_owned(),
-                    subtitle: "MS Graph approot · /delta · 320 KiB chunks · ECSP v1".to_owned(),
-                    attached: true,
-                    synced_cycles: 1,
-                },
-                SyncTargetCard {
-                    kind: BackendKind::GoogleDrive,
-                    title: "Google Drive".to_owned(),
-                    subtitle: "Hidden appDataFolder · 256 KiB resumable · 410 recovery".to_owned(),
-                    attached: false,
-                    synced_cycles: 0,
-                },
-                SyncTargetCard {
-                    kind: BackendKind::GitHubPublic,
-                    title: "GitHub (Public Hardened)".to_owned(),
-                    subtitle: "Blinded paths · PADMÉ >=4 KiB · Quantized commits · Orphan squash"
-                        .to_owned(),
-                    attached: true,
-                    synced_cycles: 1,
-                },
-                SyncTargetCard {
-                    kind: BackendKind::GitHubPrivate,
-                    title: "GitHub (Private Repo)".to_owned(),
-                    subtitle: "Single-repo Fine-Grained PAT · Atomic Git Data API commits"
-                        .to_owned(),
-                    attached: false,
-                    synced_cycles: 0,
-                },
-                SyncTargetCard {
-                    kind: BackendKind::GitLabPrivate,
-                    title: "GitLab (Cloud & Self-Hosted)".to_owned(),
-                    subtitle: "Single-call multi-action Commits API · Public/Private hardened"
-                        .to_owned(),
-                    attached: false,
-                    synced_cycles: 0,
-                },
-                SyncTargetCard {
-                    kind: BackendKind::LanP2p,
-                    title: "Local Wi-Fi LAN P2P".to_owned(),
-                    subtitle: "XChaCha20-Poly1305 PSK · <100 ms live timer & alarm sync".to_owned(),
-                    attached: true,
-                    synced_cycles: 4,
-                },
-            ]),
+            recovery_phrase_preview: signal(recovery_phrase),
+            sync_targets: signal(sync_targets),
             sync_audit_lines: signal(vec![
                 "ECSP v1 · Zero-Knowledge Mode Active · 0 plaintext bytes on disk".to_owned(),
                 "PUT fast/a94f…c102.clock · 4,096 B (PADMÉ) · Ed25519 verified".to_owned(),
                 "PUT packs/7e/3b81…d920.pack · 4,096 B (PADMÉ) · AAD bound".to_owned(),
             ]),
-            next_id: signal(100),
+            last_activity_ms: signal(now.utc_ms()),
+            active_alert: signal(None),
+            next_id: signal(next_id),
         }
+    }
+
+    /// Marks recent user interaction so inactivity auto-lock timers reset cleanly.
+    pub(crate) fn touch_activity(&self) {
+        self.last_activity_ms.set(now_instant().utc_ms());
+    }
+
+    /// Encrypts and persists all workspace data atomically to `vault.ecbin`.
+    pub(crate) fn save_workspace(&self) {
+        let attached_backends = self.sync_targets.with_untracked(|targets| {
+            targets
+                .iter()
+                .filter(|t| t.attached)
+                .map(|t| t.kind)
+                .collect()
+        });
+        let snapshot = WorkspaceSnapshot {
+            schema_version: 1,
+            recovery_phrase: self.recovery_phrase_preview.get_untracked(),
+            task_graph: self.task_graph.get_untracked(),
+            time_blocks: self.time_blocks.get_untracked(),
+            world_cities: self.world_cities.get_untracked(),
+            alarms: self.alarms.get_untracked(),
+            milestones: self.milestones.get_untracked(),
+            habits: self.habits.get_untracked(),
+            focus_logs: self.focus_logs.get_untracked(),
+            time_logs: self.time_logs.get_untracked(),
+            attached_backends,
+            next_id: self.next_id.get_untracked(),
+        };
+        save_workspace_snapshot(&snapshot);
+    }
+
+    /// Clears persisted vault snapshot and restores fresh sample workspace data for today.
+    pub(crate) fn reset_workspace_to_demo(&self) {
+        clear_workspace_snapshot();
+        let now = now_instant();
+        let today = local_today(now);
+        self.today.set(today);
+        self.task_graph.set(build_initial_task_graph(today));
+        self.time_blocks.set(build_initial_time_blocks());
+        self.world_cities.set(default_world_cities());
+        self.alarms.set(build_initial_alarms());
+        self.milestones.set(build_initial_milestones());
+        self.habits.set(build_initial_habits(today));
+        self.focus_logs.set(build_initial_focus_logs(now));
+        self.time_logs.set(build_initial_time_logs(now));
+        self.multi_timers.set(build_initial_multi_timers());
+        self.routine_runner.set(build_initial_routine());
+        self.stopwatch.set(Stopwatch::new());
+        self.sync_targets.set(default_sync_targets());
+        self.next_id.set(100);
+        self.save_workspace();
     }
 
     /// Requests opening (or focusing) the dedicated EcclesiaPDF-style Settings window.
@@ -469,6 +543,9 @@ impl Default for PersistedPrefs {
 
 impl PersistedPrefs {
     fn path() -> Option<std::path::PathBuf> {
+        if is_ephemeral_test_process() {
+            return None;
+        }
         local_app_data_dir().map(|dir| dir.join("settings.json"))
     }
 
@@ -496,6 +573,75 @@ impl PersistedPrefs {
             }
         }
     }
+}
+
+fn default_world_cities() -> Vec<WorldCityPin> {
+    vec![
+        WorldCityPin {
+            city: "New York".to_owned(),
+            tz_id: "America/New_York".to_owned(),
+        },
+        WorldCityPin {
+            city: "London".to_owned(),
+            tz_id: "Europe/London".to_owned(),
+        },
+        WorldCityPin {
+            city: "Lagos".to_owned(),
+            tz_id: "Africa/Lagos".to_owned(),
+        },
+        WorldCityPin {
+            city: "Tokyo".to_owned(),
+            tz_id: "Asia/Tokyo".to_owned(),
+        },
+    ]
+}
+
+fn default_sync_targets() -> Vec<SyncTargetCard> {
+    vec![
+        SyncTargetCard {
+            kind: BackendKind::OneDrive,
+            title: "Microsoft OneDrive".to_owned(),
+            subtitle: "MS Graph approot · /delta · 320 KiB chunks · ECSP v1".to_owned(),
+            attached: true,
+            synced_cycles: 1,
+        },
+        SyncTargetCard {
+            kind: BackendKind::GoogleDrive,
+            title: "Google Drive".to_owned(),
+            subtitle: "Hidden appDataFolder · 256 KiB resumable · 410 recovery".to_owned(),
+            attached: false,
+            synced_cycles: 0,
+        },
+        SyncTargetCard {
+            kind: BackendKind::GitHubPublic,
+            title: "GitHub (Public Hardened)".to_owned(),
+            subtitle: "Blinded paths · PADMÉ >=4 KiB · Quantized commits · Orphan squash"
+                .to_owned(),
+            attached: true,
+            synced_cycles: 1,
+        },
+        SyncTargetCard {
+            kind: BackendKind::GitHubPrivate,
+            title: "GitHub (Private Repo)".to_owned(),
+            subtitle: "Single-repo Fine-Grained PAT · Atomic Git Data API commits".to_owned(),
+            attached: false,
+            synced_cycles: 0,
+        },
+        SyncTargetCard {
+            kind: BackendKind::GitLabPrivate,
+            title: "GitLab (Cloud & Self-Hosted)".to_owned(),
+            subtitle: "Single-call multi-action Commits API · Public/Private hardened".to_owned(),
+            attached: false,
+            synced_cycles: 0,
+        },
+        SyncTargetCard {
+            kind: BackendKind::LanP2p,
+            title: "Local Wi-Fi LAN P2P".to_owned(),
+            subtitle: "XChaCha20-Poly1305 PSK · <100 ms live timer & alarm sync".to_owned(),
+            attached: true,
+            synced_cycles: 4,
+        },
+    ]
 }
 
 fn build_initial_task_graph(today: NaiveDay) -> TaskGraph {

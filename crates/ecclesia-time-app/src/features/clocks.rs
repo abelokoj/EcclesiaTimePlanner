@@ -4,15 +4,16 @@
 
 use ecclesia_clocks::{
     alarm::{
-        DEFAULT_FALL_ASLEEP_LATENCY_MINUTES, DismissalMission, MathDifficulty, MissionChallenge,
-        MissionOutcome, MissionResponse, TimeOfDay, Weekday, WeekdaySet, suggest_bedtimes,
+        AlarmSpec, DEFAULT_FALL_ASLEEP_LATENCY_MINUTES, DismissalMission, MathDifficulty,
+        MissionChallenge, MissionOutcome, MissionResponse, TimeOfDay, Weekday, WeekdaySet,
+        suggest_bedtimes,
     },
-    milestone::{CalendarDate, DayCountMode, MilestoneDirection},
+    milestone::{CalendarDate, DayCountMode, Milestone, MilestoneDirection},
 };
 use ecclesia_temporal::{
     AbsoluteInstant, CivilDate, DstDirection, OverlapQuality, PinnedCity, WorkingBand,
-    convert_instant, format_multi_tz_meeting, format_utc_offset, upcoming_dst_transition,
-    world_overlap_strip,
+    convert_instant, format_multi_tz_meeting, format_utc_offset, is_valid_timezone,
+    resolve_timezone_alias, upcoming_dst_transition, world_overlap_strip,
 };
 use ecclesia_time_core::NaiveDay;
 use nsh_base::button;
@@ -24,6 +25,7 @@ use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
     },
+    format_clock_hm, format_clock_hms,
     icons::{IconKind, icon},
     theme::{ThemeId, radius},
 };
@@ -162,7 +164,10 @@ fn clocks_header(store: AppStore) -> impl IntoElement {
         )
         .child(ec_badge(theme, BadgeTone::Neutral, move || {
             let (h, m, s) = utc_hms(store.clock_now.get());
-            format!("UTC {h:02}:{m:02}:{s:02}")
+            format!(
+                "UTC {}",
+                format_clock_hms(h, m, s, store.use_24h_clock.get())
+            )
         }))
 }
 
@@ -173,10 +178,111 @@ fn clocks_header(store: AppStore) -> impl IntoElement {
 fn world_clock_section(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
     let city_list = computed(move || store.world_cities.get());
+    let custom_city_input = signal(String::new());
+    let city_error: Signal<Option<String>> = signal(None);
+
+    let add_city_pin = move |city_name: String, tz_id: String| {
+        let already = store
+            .world_cities
+            .with_untracked(|list| list.iter().any(|c| c.tz_id.eq_ignore_ascii_case(&tz_id)));
+        if already {
+            city_error.set(Some(format!("{city_name} ({tz_id}) is already pinned.")));
+            return;
+        }
+        store.world_cities.update(|list| {
+            list.push(WorldCityPin {
+                city: city_name,
+                tz_id,
+            });
+        });
+        city_error.set(None);
+    };
+
+    let submit_custom_city = move |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let resolved_tz = if is_valid_timezone(trimmed) {
+            Some(trimmed.to_owned())
+        } else {
+            resolve_timezone_alias(trimmed)
+        };
+        if let Some(tz_id) = resolved_tz {
+            let display = tz_id.rsplit('/').next().unwrap_or(&tz_id).replace('_', " ");
+            add_city_pin(display, tz_id);
+            custom_city_input.set(String::new());
+        } else {
+            city_error.set(Some(format!(
+                "Unknown timezone \"{trimmed}\". Try an IANA ID like Europe/Dublin or alias like PST, CET, IST."
+            )));
+        }
+    };
+
+    let quick_cities: [(&'static str, &'static str); 8] = [
+        ("Dublin", "Europe/Dublin"),
+        ("Los Angeles", "America/Los_Angeles"),
+        ("Chicago", "America/Chicago"),
+        ("Paris", "Europe/Paris"),
+        ("Berlin", "Europe/Berlin"),
+        ("Dubai", "Asia/Dubai"),
+        ("Singapore", "Asia/Singapore"),
+        ("Sydney", "Australia/Sydney"),
+    ];
 
     view()
         .w_full()
         .gap(px(20.0))
+        .child(
+            ec_card(theme)
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    text("Add World Clock City")
+                        .text_size(crate::ui::fpx(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(view().flex_1().min_w(px(220.0)).child(ec_input(
+                            theme,
+                            "IANA timezone or alias (e.g. Europe/Dublin, Asia/Kolkata, PST)...",
+                            custom_city_input,
+                            submit_custom_city,
+                        )))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Primary,
+                            "Add City",
+                            move || {
+                                let raw = custom_city_input.get_untracked();
+                                submit_custom_city(&raw);
+                            },
+                        )),
+                )
+                .child(view().flex_row().flex_wrap().gap(px(6.0)).children(
+                    quick_cities.into_iter().map(move |(city, tz)| {
+                        ec_button(theme, ButtonTone::Secondary, city, move || {
+                            add_city_pin(city.to_owned(), tz.to_owned());
+                        })
+                    }),
+                ))
+                .child(dynamic(move || {
+                    let Some(err) = city_error.get() else {
+                        return view().into_element();
+                    };
+                    text(err)
+                        .text_size(crate::ui::fpx(12.0))
+                        .text_color(move || theme.get().palette().danger)
+                        .into_element()
+                })),
+        )
         .child(
             view()
                 .w_full()
@@ -214,6 +320,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
     let tz_band_label = pin.tz_id.clone();
     let tz_dst = pin.tz_id.clone();
     let tz_dst_has_alert = pin.tz_id.clone();
+    let tz_remove = pin.tz_id.clone();
 
     ec_card(theme)
         .flex_1()
@@ -241,21 +348,37 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
-                .child(reactive_badge(
-                    theme,
-                    move || {
-                        let band = convert_instant(store.clock_now.get(), &tz_band_tone)
-                            .map(|r| r.working_band)
-                            .unwrap_or(WorkingBand::Sleep);
-                        working_band_tone(band)
-                    },
-                    move || {
-                        let band = convert_instant(store.clock_now.get(), &tz_band_label)
-                            .map(|r| r.working_band)
-                            .unwrap_or(WorkingBand::Sleep);
-                        working_band_label(band).into()
-                    },
-                )),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(reactive_badge(
+                            theme,
+                            move || {
+                                let band = convert_instant(store.clock_now.get(), &tz_band_tone)
+                                    .map(|r| r.working_band)
+                                    .unwrap_or(WorkingBand::Sleep);
+                                working_band_tone(band)
+                            },
+                            move || {
+                                let band = convert_instant(store.clock_now.get(), &tz_band_label)
+                                    .map(|r| r.working_band)
+                                    .unwrap_or(WorkingBand::Sleep);
+                                working_band_label(band).into()
+                            },
+                        ))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Remove",
+                            move || {
+                                store
+                                    .world_cities
+                                    .update(|list| list.retain(|c| c.tz_id != tz_remove));
+                            },
+                        )),
+                ),
         )
         .child(
             view()
@@ -264,8 +387,9 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                 .gap(px(6.0))
                 .child(
                     text(move || {
+                        let use_24h = store.use_24h_clock.get();
                         convert_instant(store.clock_now.get(), &tz_hm)
-                            .map(|r| format!("{:02}:{:02}", r.local.hour, r.local.minute))
+                            .map(|r| format_clock_hm(r.local.hour, r.local.minute, use_24h))
                             .unwrap_or_else(|_| "--:--".to_owned())
                     })
                     .text_size(crate::ui::fpx(34.0))
@@ -640,7 +764,7 @@ fn desk_clock_section(
                         .child(
                             text(move || {
                                 let (h, m, s) = time_hms();
-                                format!("{h:02}:{m:02}:{s:02}")
+                                format_clock_hms(h, m, s, store.use_24h_clock.get())
                             })
                             .text_size(crate::ui::fpx(22.0))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -651,7 +775,7 @@ fn desk_clock_section(
                     DeskClockStyle::SplitFlap => flip_clock_display(theme, time_hms).into_element(),
                     DeskClockStyle::MinimalTypographic => text(move || {
                         let (h, m, s) = time_hms();
-                        format!("{h:02}:{m:02}:{s:02}")
+                        format_clock_hms(h, m, s, store.use_24h_clock.get())
                     })
                     .text_size(crate::ui::fpx(64.0))
                     .font_weight(FontWeight::BOLD)
@@ -734,6 +858,7 @@ fn alarms_section(
     view()
         .w_full()
         .gap(px(20.0))
+        .child(add_alarm_card(store))
         .child(sleep_cycle_advisor_card(store))
         .child(
             view()
@@ -769,6 +894,157 @@ fn alarms_section(
             mission_answer,
             mission_feedback,
         ))
+}
+
+fn add_alarm_card(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let label_draft = signal(String::new());
+    let hour = signal(7_u8);
+    let minute = signal(0_u8);
+    let repeat_mode = signal(0_u8); // 0 = Every day, 1 = Mon-Fri, 2 = One-shot
+    let math_mission = signal(false);
+
+    let add_alarm = move || {
+        let id = store.alloc_id();
+        let h = hour.get_untracked() % 24;
+        let m = minute.get_untracked() % 60;
+        let raw_label = label_draft.get_untracked();
+        let label = if raw_label.trim().is_empty() {
+            format!(
+                "Alarm {}",
+                format_clock_hm(h, m, store.use_24h_clock.get_untracked())
+            )
+        } else {
+            raw_label.trim().to_owned()
+        };
+        let weekdays = match repeat_mode.get_untracked() {
+            0 => WeekdaySet::EVERY_DAY,
+            1 => WeekdaySet::WEEKDAYS,
+            _ => WeekdaySet::EMPTY,
+        };
+        let mission = if math_mission.get_untracked() {
+            DismissalMission::Math {
+                difficulty: MathDifficulty::Medium,
+            }
+        } else {
+            DismissalMission::Standard
+        };
+        let spec = AlarmSpec {
+            id,
+            label,
+            time_of_day: TimeOfDay { hour: h, minute: m },
+            repeat_weekdays: weekdays,
+            skip_next_date: None,
+            crescendo_secs: 20,
+            snooze_minutes: 9,
+            max_snoozes: 3,
+            wake_check_minutes: None,
+            mission,
+            enabled: true,
+        };
+        store.alarms.update(|list| {
+            list.push(spec);
+            list.sort_by_key(|a| (a.time_of_day.hour, a.time_of_day.minute, a.id));
+        });
+        label_draft.set(String::new());
+    };
+
+    ec_card(theme)
+        .w_full()
+        .gap(px(12.0))
+        .child(
+            text("New Alarm")
+                .text_size(crate::ui::fpx(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(view().flex_1().min_w(px(180.0)).child(ec_input(
+                    theme,
+                    "Alarm label (e.g. Morning Devotion, Standup)...",
+                    label_draft,
+                    move |_| add_alarm(),
+                )))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "−1h",
+                    move || {
+                        hour.update(|h| *h = (*h + 23) % 24);
+                    },
+                ))
+                .child(ec_button(theme, ButtonTone::Secondary, "+1h", move || {
+                    hour.update(|h| *h = (*h + 1) % 24);
+                }))
+                .child(ec_badge(theme, BadgeTone::Accent, move || {
+                    format_clock_hm(hour.get(), minute.get(), store.use_24h_clock.get())
+                }))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "−5m",
+                    move || {
+                        minute.update(|m| *m = (*m + 55) % 60);
+                    },
+                ))
+                .child(ec_button(theme, ButtonTone::Secondary, "+5m", move || {
+                    minute.update(|m| *m = (*m + 5) % 60);
+                }))
+                .child(ec_button(theme, ButtonTone::Secondary, "+1m", move || {
+                    minute.update(|m| *m = (*m + 1) % 60);
+                })),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Every day",
+                            move || repeat_mode.get() == 0,
+                            move || repeat_mode.set(0),
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Mon–Fri",
+                            move || repeat_mode.get() == 1,
+                            move || repeat_mode.set(1),
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "One-shot",
+                            move || repeat_mode.get() == 2,
+                            move || repeat_mode.set(2),
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Math Mission",
+                            move || math_mission.get(),
+                            move || math_mission.update(|v| *v = !*v),
+                        )),
+                )
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Primary,
+                    "Add Alarm",
+                    add_alarm,
+                )),
+        )
 }
 
 fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
@@ -808,9 +1084,14 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                         )
                         .child(
                             text(move || {
+                                let wake = primary_wake.get();
+                                let formatted = format_clock_hm(
+                                    wake.hour,
+                                    wake.minute,
+                                    store.use_24h_clock.get(),
+                                );
                                 format!(
-                                    "Recommended bedtimes for {} wake alarm ({}m fall-asleep latency)",
-                                    primary_wake.get(),
+                                    "Recommended bedtimes for {formatted} wake alarm ({}m fall-asleep latency)",
                                     DEFAULT_FALL_ASLEEP_LATENCY_MINUTES,
                                 )
                             })
@@ -820,10 +1101,15 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                         ),
                 )
                 .child(ec_badge(theme, BadgeTone::Accent, move || {
-                    format!("Wake {}", primary_wake.get())
+                    let wake = primary_wake.get();
+                    format!(
+                        "Wake {}",
+                        format_clock_hm(wake.hour, wake.minute, store.use_24h_clock.get())
+                    )
                 })),
         )
         .child(dynamic(move || {
+            let use_24h = store.use_24h_clock.get();
             let suggestions =
                 suggest_bedtimes(primary_wake.get(), DEFAULT_FALL_ASLEEP_LATENCY_MINUTES);
             view()
@@ -845,6 +1131,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                     } else {
                         "Early morning"
                     };
+                    let bed_str = format_clock_hm(s.time.hour, s.time.minute, use_24h);
                     view()
                         .flex_1()
                         .min_w(px(180.0))
@@ -861,7 +1148,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                                 .justify_between()
                                 .gap(px(8.0))
                                 .child(
-                                    text(format!("{} · {} cycles", s.time, s.cycles))
+                                    text(format!("{bed_str} · {} cycles", s.cycles))
                                         .text_size(crate::ui::fpx(16.0))
                                         .font_weight(FontWeight::BOLD)
                                         .tabular_nums()
@@ -924,10 +1211,17 @@ fn alarm_card(
                         .gap(px(14.0))
                         .child(
                             text(move || {
+                                let use_24h = store.use_24h_clock.get();
                                 store.alarms.with(|list| {
                                     list.iter()
                                         .find(|a| a.id == alarm_id)
-                                        .map(|a| format!("{}", a.time_of_day))
+                                        .map(|a| {
+                                            format_clock_hm(
+                                                a.time_of_day.hour,
+                                                a.time_of_day.minute,
+                                                use_24h,
+                                            )
+                                        })
                                         .unwrap_or_else(|| "--:--".to_owned())
                                 })
                             })
@@ -1054,6 +1348,16 @@ fn alarm_card(
                                 }
                             }
                         });
+                    },
+                ))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "Delete",
+                    move || {
+                        store
+                            .alarms
+                            .update(|list| list.retain(|a| a.id != alarm_id));
                     },
                 )),
         )
@@ -1375,10 +1679,129 @@ fn milestones_section(store: AppStore) -> impl IntoElement {
             .milestones
             .with(|list| list.iter().map(|m| m.id()).collect::<Vec<u64>>())
     });
+    let title_draft = signal(String::new());
+    let date_draft = signal("2027-06-01".to_owned());
+    let is_countup = signal(false);
+    let ms_error: Signal<Option<String>> = signal(None);
+
+    let add_milestone = move || {
+        let title = title_draft.get_untracked().trim().to_owned();
+        if title.is_empty() {
+            ms_error.set(Some("Enter a milestone title.".to_owned()));
+            return;
+        }
+        let date_str = date_draft.get_untracked();
+        let parts: Vec<&str> = date_str.trim().split('-').collect();
+        let parsed_date = if parts.len() == 3 {
+            match (
+                parts[0].parse::<i32>(),
+                parts[1].parse::<u8>(),
+                parts[2].parse::<u8>(),
+            ) {
+                (Ok(y), Ok(m), Ok(d)) => CalendarDate::try_new(y, m, d).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(anchor_or_target) = parsed_date else {
+            ms_error.set(Some(
+                "Use date format YYYY-MM-DD (e.g. 2027-06-01).".to_owned(),
+            ));
+            return;
+        };
+        let id = store.alloc_id();
+        let today = today_calendar_date(store);
+        let created = if is_countup.get_untracked() {
+            Milestone::try_countup(
+                id,
+                title,
+                anchor_or_target,
+                DayCountMode::CalendarDays,
+                None,
+            )
+        } else {
+            Milestone::try_countdown(
+                id,
+                title,
+                today,
+                anchor_or_target,
+                DayCountMode::CalendarDays,
+            )
+        };
+        match created {
+            Ok(ms) => {
+                store.milestones.update(|list| list.push(ms));
+                title_draft.set(String::new());
+                ms_error.set(None);
+            }
+            Err(err) => {
+                ms_error.set(Some(format!("Could not create milestone: {err}")));
+            }
+        }
+    };
 
     view()
         .w_full()
         .gap(px(14.0))
+        .child(
+            ec_card(theme)
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    text("New Milestone")
+                        .text_size(crate::ui::fpx(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(view().flex_1().min_w(px(180.0)).child(ec_input(
+                            theme,
+                            "Milestone title (e.g. Book Launch, Anniversary)...",
+                            title_draft,
+                            move |_| add_milestone(),
+                        )))
+                        .child(view().w(px(136.0)).child(ec_input(
+                            theme,
+                            "YYYY-MM-DD",
+                            date_draft,
+                            move |_| add_milestone(),
+                        )))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Days Until",
+                            move || !is_countup.get(),
+                            move || is_countup.set(false),
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Days Since",
+                            move || is_countup.get(),
+                            move || is_countup.set(true),
+                        ))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Primary,
+                            "Add Milestone",
+                            add_milestone,
+                        )),
+                )
+                .child(dynamic(move || {
+                    let Some(err) = ms_error.get() else {
+                        return view().into_element();
+                    };
+                    text(err)
+                        .text_size(crate::ui::fpx(12.0))
+                        .text_color(move || theme.get().palette().danger)
+                        .into_element()
+                })),
+        )
         .child(
             view()
                 .w_full()
@@ -1589,17 +2012,35 @@ fn milestone_card(store: AppStore, milestone_id: u64) -> impl IntoElement {
                         format!("{count} resets")
                     }
                 }))
-                .child((direction == MilestoneDirection::CountUp).then(|| {
-                    ec_button(theme, ButtonTone::Secondary, "Reset Today", move || {
-                        let today = today_calendar_date(store);
-                        let now = store.clock_now.get_untracked();
-                        store.milestones.update(|list| {
-                            if let Some(m) = list.iter_mut().find(|m| m.id() == milestone_id) {
-                                m.reset_on_date(today, now, "Manual reset");
-                            }
-                        });
-                    })
-                })),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child((direction == MilestoneDirection::CountUp).then(|| {
+                            ec_button(theme, ButtonTone::Secondary, "Reset Today", move || {
+                                let today = today_calendar_date(store);
+                                let now = store.clock_now.get_untracked();
+                                store.milestones.update(|list| {
+                                    if let Some(m) =
+                                        list.iter_mut().find(|m| m.id() == milestone_id)
+                                    {
+                                        m.reset_on_date(today, now, "Manual reset");
+                                    }
+                                });
+                            })
+                        }))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Delete",
+                            move || {
+                                store
+                                    .milestones
+                                    .update(|list| list.retain(|m| m.id() != milestone_id));
+                            },
+                        )),
+                ),
         )
 }
 

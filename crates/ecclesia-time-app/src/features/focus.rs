@@ -9,8 +9,10 @@ use ecclesia_audio::{
 use ecclesia_clocks::{
     BreakKind, FocusMode, FocusPhase, FocusPreset, FocusSessionDraft, FocusTimer, format_mm_ss,
 };
+use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
+use crate::audio_playback::{play_chime_preset, play_wav_bytes};
 use crate::state::{AppStore, now_instant};
 use crate::ui::{
     controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab},
@@ -323,7 +325,26 @@ fn complete_or_advance_focus(store: AppStore) {
     });
 
     if let Some(log) = completed_log {
+        let log_id = store.alloc_id();
+        let end_ms = now.utc_ms();
+        let actual_ms = i64::try_from(log.actual_ms.max(60_000)).unwrap_or(60_000);
+        let start_ms = end_ms.saturating_sub(actual_ms);
+        store.time_logs.update(|entries| {
+            entries.push(TimeLogEntry {
+                id: log_id,
+                task_id: log.task_id,
+                project_id: Some(10),
+                tags: vec!["focus".to_owned()],
+                start_utc_ms: start_ms,
+                end_utc_ms: end_ms,
+                billable_cents_per_hour: None,
+                source: TimeLogSource::Pomodoro,
+            });
+        });
         store.focus_logs.update(|logs| logs.push(log));
+        if store.chimes_enabled.get_untracked() {
+            play_chime_preset(ChimePreset::ZenBowl, 0.85);
+        }
     }
 }
 
@@ -577,13 +598,17 @@ fn synthesize_zen_chime_preview() -> ChimePreviewReport {
                 }
             }
             match encode_wav_pcm16(buffer.sample_rate(), buffer.left(), buffer.right()) {
-                Ok(wav) => ChimePreviewReport {
-                    wav_bytes: wav.len(),
-                    duration_secs: ChimePreset::ZenBowl.duration_secs(),
-                    peak_amplitude: peak,
-                    peak_safe,
-                    error_message: None,
-                },
+                Ok(wav) => {
+                    let wav_len = wav.len();
+                    play_wav_bytes(wav, 0.85);
+                    ChimePreviewReport {
+                        wav_bytes: wav_len,
+                        duration_secs: ChimePreset::ZenBowl.duration_secs(),
+                        peak_amplitude: peak,
+                        peak_safe,
+                        error_message: None,
+                    }
+                }
                 Err(err) => ChimePreviewReport {
                     wav_bytes: 0,
                     duration_secs: 0.0,

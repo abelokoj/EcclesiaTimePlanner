@@ -66,8 +66,8 @@ try {
     $sizeMb = [math]::Round($msiItem.Length / 1MB, 2)
     Write-Host "Built: $($msiItem.Name) ($sizeMb MB)"
 
-    # 1. DD3 naming and size budget (<= 18 MB)
-    Assert-True ($msiItem.Name -match '^EcclesiaTimePlanner-v\d{2}-\d{2}-\d{2}\.0-v\d+\.\d+\.\d+-windows-x64\.msi$') "MSI name violates DD3: $($msiItem.Name)"
+    # 1. EcclesiaPDF-style DD3 naming (`win-x64`) and size budget (<= 18 MB)
+    Assert-True ($msiItem.Name -match '^EcclesiaTimePlanner-v\d{2}-\d{2}-\d{2}\.0-v\d+\.\d+\.\d+-win-x64\.msi$') "MSI name violates DD3 win-x64 convention: $($msiItem.Name)"
     Assert-True ($msiItem.Length -le (18 * 1MB)) "MSI size $sizeMb MB exceeds 18 MB budget"
 
     # 2. Open MSI read-only and validate every table and cross-reference
@@ -191,6 +191,17 @@ try {
             $dstHash = (Get-FileHash -Path $match.FullName -Algorithm SHA256).Hash
             Assert-True ($srcHash -eq $dstHash) "SHA-256 mismatch for '$name'"
         }
+    }
+
+    # 4. Rebuilding into the same directory preserves the previous MSI untouched and increments .N monotonically
+    $builtSecond = & $buildScript @buildArgs
+    $msiPathSecond = ($builtSecond | Select-Object -Last 1).FullName
+    Assert-True (Test-Path $msiPath) "Previous MSI was deleted or moved when building a new one"
+    Assert-True ($null -ne $msiPathSecond -and (Test-Path $msiPathSecond)) "Second build did not create a new MSI"
+    Assert-True ($msiPathSecond -ne $msiPath) "Second build overwrote the previous MSI instead of bumping the release number"
+    if ($msiPathSecond) {
+        $secondName = Split-Path -Leaf $msiPathSecond
+        Assert-True ($secondName -match '^EcclesiaTimePlanner-v\d{2}-\d{2}-\d{2}\.1-v\d+\.\d+\.\d+-win-x64\.msi$') "Expected second build to bump release number to .1-v...-win-x64.msi, got '$secondName'"
     }
 
     if ($failures.Count -gt 0) {

@@ -19,6 +19,7 @@ fn main() -> impl std::process::Termination {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "org.ecclesiasoftlabs.timeplanner".to_owned(),
             size: (1180, 760),
+            notifications: true,
             ..Default::default()
         },
     )

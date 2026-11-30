@@ -3,20 +3,26 @@
 
 use std::time::Duration;
 
+use ecclesia_audio::ChimePreset;
 use ecclesia_clocks::{
     format_mm_ss,
     multi_timer::{
-        MultiTimerBoard, NamedTimer, TimerExtendStep, TimerId, TimerPresetKind, TimerPresetLibrary,
+        MultiTimerBoard, NamedTimer, TimerColor, TimerExtendStep, TimerId, TimerPresetKind,
+        TimerPresetLibrary,
     },
     routine::{AdvanceMode, CueKind, RoutineChain, RoutineRunner, RoutineStatus, RoutineStep},
     stopwatch::{Stopwatch, format_mm_ss_cc},
 };
-use ecclesia_temporal::AbsoluteInstant;
+use ecclesia_temporal::{AbsoluteInstant, instant_to_local};
 use nsh_core::prelude::*;
 
+use crate::audio_playback::play_chime_preset;
 use crate::state::{AppStore, now_instant};
 use crate::ui::{
-    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_pill_tab, ec_progress_bar},
+    controls::{
+        BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
+    },
+    format_clock_hms,
     icons::{IconKind, icon},
     theme::radius,
 };
@@ -50,6 +56,9 @@ pub(crate) fn timers_view_with_tab(
             store.routine_runner.update(|runner| {
                 let _ = runner.advance_if_due(now);
             });
+            if store.chimes_enabled.get_untracked() {
+                play_chime_preset(ChimePreset::BreakBell, 0.85);
+            }
         }
     });
 
@@ -130,6 +139,9 @@ fn timers_header(store: AppStore) -> impl IntoElement {
 
 fn multi_timer_panel(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
+    let custom_label = signal(String::new());
+    let custom_minutes = signal(10_u64);
+    let custom_seconds = signal(0_u64);
     let timer_ids = computed(move || {
         store.multi_timers.with(|board| {
             board
@@ -139,6 +151,26 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                 .collect::<Vec<_>>()
         })
     });
+
+    let add_custom_timer = move || {
+        let total_secs = custom_minutes
+            .get_untracked()
+            .saturating_mul(60)
+            .saturating_add(custom_seconds.get_untracked());
+        if total_secs == 0 {
+            return;
+        }
+        let raw_label = custom_label.get_untracked();
+        let label = if raw_label.trim().is_empty() {
+            format!("Timer {}", format_mm_ss(Duration::from_secs(total_secs)))
+        } else {
+            raw_label.trim().to_owned()
+        };
+        store.multi_timers.update(|board| {
+            let _ = board.add_timer(label, Duration::from_secs(total_secs), TimerColor::Cobalt);
+        });
+        custom_label.set(String::new());
+    };
 
     view()
         .w_full()
@@ -207,6 +239,52 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                                 })
                             }),
                         ),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .pt(px(10.0))
+                        .border_t_1()
+                        .border_color(move || theme.get().palette().line)
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(view().flex_1().min_w(px(180.0)).child(ec_input(
+                            theme,
+                            "Custom timer label (e.g. Standup, Baking)...",
+                            custom_label,
+                            move |_| add_custom_timer(),
+                        )))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "−1m",
+                            move || {
+                                custom_minutes.update(|m| *m = m.saturating_sub(1));
+                            },
+                        ))
+                        .child(ec_badge(theme, BadgeTone::Accent, move || {
+                            format!("{:02}:{:02}", custom_minutes.get(), custom_seconds.get())
+                        }))
+                        .child(ec_button(theme, ButtonTone::Secondary, "+1m", move || {
+                            custom_minutes.update(|m| *m = m.saturating_add(1).min(180));
+                        }))
+                        .child(ec_button(theme, ButtonTone::Secondary, "+15s", move || {
+                            let next_s = custom_seconds.get_untracked() + 15;
+                            if next_s >= 60 {
+                                custom_seconds.set(next_s - 60);
+                                custom_minutes.update(|m| *m = m.saturating_add(1).min(180));
+                            } else {
+                                custom_seconds.set(next_s);
+                            }
+                        }))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Primary,
+                            "Add Custom Timer",
+                            add_custom_timer,
+                        )),
                 ),
         )
         .child(when(
@@ -544,7 +622,9 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                 store
                                     .routine_runner
                                     .with(|r| match r.projected_finish_at(now) {
-                                        Some(eta) => format_utc_hms(eta),
+                                        Some(eta) => {
+                                            format_local_hms(eta, store.use_24h_clock.get())
+                                        }
                                         None => "Completed".to_owned(),
                                     })
                             },
@@ -1133,10 +1213,7 @@ const fn cue_kind_label(cue: CueKind) -> &'static str {
     }
 }
 
-fn format_utc_hms(instant: AbsoluteInstant) -> String {
-    let secs_of_day = instant.utc_ms().div_euclid(1_000).rem_euclid(86_400);
-    let hours = secs_of_day / 3_600;
-    let minutes = (secs_of_day % 3_600) / 60;
-    let seconds = secs_of_day % 60;
-    format!("{hours:02}:{minutes:02}:{seconds:02} UTC")
+fn format_local_hms(instant: AbsoluteInstant, use_24h: bool) -> String {
+    let local = instant_to_local(instant);
+    format_clock_hms(local.hour, local.minute, local.second, use_24h)
 }

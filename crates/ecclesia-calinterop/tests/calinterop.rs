@@ -356,8 +356,15 @@ fn local_self_hosted_ics_and_caldav_etag_conflict_protection() {
     let ics_addr = ics_listener.local_addr().unwrap();
     let ics_thread = thread::spawn(move || {
         if let Ok((mut stream, _)) = ics_listener.accept() {
-            let mut req_buf = [0_u8; 1024];
-            let _ = stream.read(&mut req_buf);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut req_bytes = Vec::with_capacity(1024);
+            let mut chunk = [0_u8; 512];
+            while !req_bytes.windows(4).any(|w| w == b"\r\n\r\n") && req_bytes.len() < 8192 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req_bytes.extend_from_slice(&chunk[..n]),
+                }
+            }
             let body = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local-1\r\nSUMMARY:Local Feed Event\r\nDTSTART:20261128T100000Z\r\nDTEND:20261128T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -365,6 +372,8 @@ fn local_self_hosted_ics_and_caldav_etag_conflict_protection() {
                 body
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
 
@@ -380,9 +389,37 @@ fn local_self_hosted_ics_and_caldav_etag_conflict_protection() {
     let dav_addr = dav_listener.local_addr().unwrap();
     let dav_thread = thread::spawn(move || {
         if let Ok((mut stream, _)) = dav_listener.accept() {
-            let mut req_buf = [0_u8; 2048];
-            let n = stream.read(&mut req_buf).unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&req_buf[..n]).into_owned();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut req_bytes = Vec::with_capacity(2048);
+            let mut chunk = [0_u8; 512];
+            while !req_bytes.windows(4).any(|w| w == b"\r\n\r\n") && req_bytes.len() < 8192 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req_bytes.extend_from_slice(&chunk[..n]),
+                }
+            }
+            // Drain the declared Content-Length body before responding so Windows Winsock
+            // does not emit TCP RST on unread receive-buffer bytes when closing the socket.
+            if let Some(header_end) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&req_bytes[..header_end]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let total_expected = header_end + 4 + content_len;
+                while req_bytes.len() < total_expected {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req_bytes.extend_from_slice(&chunk[..n]),
+                    }
+                }
+            }
+            let req_text = String::from_utf8_lossy(&req_bytes).into_owned();
             let has_if_match = req_text
                 .to_ascii_lowercase()
                 .contains("if-match: \"stale-etag\"");
@@ -393,6 +430,8 @@ fn local_self_hosted_ics_and_caldav_etag_conflict_protection() {
             };
             let resp = format!("{status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
 

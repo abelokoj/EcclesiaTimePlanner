@@ -5,7 +5,10 @@
 //! provides instant navigation, theme switching, focus starts, and vault locking.
 
 use ecclesia_clocks::FocusPreset;
-use ecclesia_temporal::math::{TimeMathKind, evaluate_time_math};
+use ecclesia_temporal::{
+    math::{TimeMathKind, evaluate_time_math},
+    system_timezone_id,
+};
 use nsh_base::button;
 use nsh_core::prelude::*;
 
@@ -53,7 +56,8 @@ fn execute_query_submit(store: AppStore, raw: &str) {
     }
 
     // Keep the overlay open when the user submits a valid time-math expression.
-    if evaluate_time_math(&query, store.clock_now.get(), "UTC").is_some() {
+    let local_tz = system_timezone_id();
+    if evaluate_time_math(&query, store.clock_now.get(), &local_tz).is_some() {
         return;
     }
 
@@ -69,6 +73,7 @@ fn execute_query_submit(store: AppStore, raw: &str) {
     for theme_id in ThemeId::all() {
         if theme_id.label().to_ascii_lowercase() == query {
             store.theme.set(theme_id);
+            store.persist_settings();
             store.command_query.set(String::new());
             store.command_open.set(false);
             return;
@@ -79,6 +84,7 @@ fn execute_query_submit(store: AppStore, raw: &str) {
         if icon_id.label().to_ascii_lowercase().contains(&query) || icon_id.slug() == query {
             store.app_icon.set(icon_id);
             let _ = ecclesia_time_platform::apply_app_icon(icon_id);
+            store.persist_settings();
             store.command_query.set(String::new());
             store.command_open.set(false);
             return;
@@ -179,7 +185,8 @@ fn time_math_banner(store: AppStore) -> impl IntoElement {
     dynamic(move || {
         let query = store.command_query.get();
         let now = store.clock_now.get();
-        let result = evaluate_time_math(&query, now, "UTC")?;
+        let local_tz = system_timezone_id();
+        let result = evaluate_time_math(&query, now, &local_tz)?;
 
         Some(
             view()
@@ -258,6 +265,16 @@ fn quick_actions_row(store: AppStore) -> impl IntoElement {
                 ))
                 .child(ec_button(
                     theme,
+                    ButtonTone::Secondary,
+                    "Open Settings",
+                    move || {
+                        store.command_query.set(String::new());
+                        store.command_open.set(false);
+                        store.open_settings();
+                    },
+                ))
+                .child(ec_button(
+                    theme,
                     ButtonTone::Danger,
                     "Lock Vault",
                     move || {
@@ -282,8 +299,9 @@ fn navigation_grid(store: AppStore) -> impl IntoElement {
         )
         .child(dynamic(move || {
             let query = store.command_query.get().trim().to_ascii_lowercase();
+            let local_tz = system_timezone_id();
             let is_math = !query.is_empty()
-                && evaluate_time_math(&query, store.clock_now.get(), "UTC").is_some();
+                && evaluate_time_math(&query, store.clock_now.get(), &local_tz).is_some();
 
             let mut sections: Vec<NavSection> = NavSection::all().into_iter().collect();
             if !query.is_empty() && !is_math {
@@ -311,7 +329,8 @@ fn navigation_grid(store: AppStore) -> impl IntoElement {
                             store.command_query.set(String::new());
                             store.command_open.set(false);
                         })
-                        .h(px(38.0))
+                        .min_h(px(38.0))
+                        .py(px(6.0))
                         .px(px(12.0))
                         .flex_row()
                         .items_center()

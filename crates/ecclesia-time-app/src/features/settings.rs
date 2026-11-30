@@ -121,7 +121,7 @@ impl SettingsSection {
     const fn search_terms(self) -> &'static str {
         match self {
             Self::Appearance => {
-                "appearance theme paper snow dawn ink nord forge ui scale zoom font size text app icon chronometer obsidian titanium sandstone brass meridian hourglass"
+                "appearance theme paper snow dawn ink nord forge dracula material dark purple teal ui scale zoom font size text app icon chronometer obsidian titanium sandstone brass meridian hourglass"
             }
             Self::ScheduleAndClocks => {
                 "schedule clock 24 hour 12 hour capacity daily budget week monday sunday focus preset pomodoro flowtime deep work"
@@ -192,10 +192,23 @@ impl SettingsWindow {
                 };
                 on_key_with("escape", in_fields, move |_| close());
                 view()
+                    .relative()
                     .flex_1()
+                    .overflow_hidden()
                     .bg(move || store.theme.get().palette().paper)
-                    .text_color(move || store.theme.get().palette().ink)
-                    .child(settings_body(store, close))
+                    .child(
+                        view()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .origin_top_left()
+                            .scale(move || f32::from(store.ui_scale_pct.get()) / 100.0)
+                            .w(move || percentage(100.0 / f32::from(store.ui_scale_pct.get())))
+                            .h(move || percentage(100.0 / f32::from(store.ui_scale_pct.get())))
+                            .bg(move || store.theme.get().palette().paper)
+                            .text_color(move || store.theme.get().palette().ink)
+                            .child(settings_body(store, close)),
+                    )
             });
 
         match open_window(win) {
@@ -207,6 +220,11 @@ impl SettingsWindow {
                 self.fallback_open.set(true);
             }
         }
+    }
+
+    /// Returns `true` when the centered in-window modal fallback is currently visible.
+    pub(crate) fn is_fallback_open(self) -> bool {
+        self.fallback_open.get_untracked()
     }
 
     /// Closes Settings whether presented as a standalone OS window or modal fallback.
@@ -271,7 +289,10 @@ fn settings_body(store: AppStore, close: impl Fn() + Copy + 'static) -> View {
         .flex_1()
         .flex_row()
         .min_h(px(0.0))
-        .child(settings_sidebar(store, active_section, search_query, close))
+        .child(dynamic(move || {
+            let _fs = store.font_size_px.get();
+            settings_sidebar(store, active_section, search_query, close).into_element()
+        }))
         .child(
             view()
                 .flex_1()
@@ -398,8 +419,9 @@ fn sidebar_section_row(
                 .accessibility_label(format!("Settings section {}", section.title()))
                 .selected(move || active_section.get() == section)
                 .on_press(move || active_section.set(section))
-                .h(px(36.0))
+                .min_h(px(36.0))
                 .px(px(10.0))
+                .py(px(6.0))
                 .relative()
                 .flex_row()
                 .items_center()
@@ -1341,27 +1363,47 @@ fn shortcuts_section(store: AppStore) -> View {
         ),
         (
             "Open Settings",
-            "Open the dedicated Settings window from anywhere",
+            "Open or focus the dedicated Settings window from anywhere",
             "Ctrl / Cmd + ,",
         ),
         (
-            "Zoom UI In (+5%)",
-            "Increase overall application UI scale up to 140%",
+            "Jump to Planner Workspaces",
+            "1 Today · 2 Tasks · 3 Focus · 4 Habits · 5 Analytics",
+            "Ctrl / Cmd + 1 – 5",
+        ),
+        (
+            "Jump to Clock & Time Workspaces",
+            "6 Timers · 7 Alarm · 8 Stopwatch · 9 World Clock",
+            "Ctrl / Cmd + 6 – 9",
+        ),
+        (
+            "Zoom Overall UI In (+5%)",
+            "Increase overall application UI scale up to 140% (supports + / =)",
             "Ctrl / Cmd + =",
         ),
         (
-            "Zoom UI Out (−5%)",
+            "Zoom Overall UI Out (−5%)",
             "Decrease overall application UI scale down to 80%",
             "Ctrl / Cmd + -",
         ),
         (
-            "Reset UI Scale (100%)",
+            "Reset Overall UI Scale (100%)",
             "Restore overall UI scale to natural 100%",
             "Ctrl / Cmd + 0",
         ),
         (
-            "Close Overlay / Settings",
-            "Dismiss Settings or Command Palette immediately",
+            "Increase / Decrease App Font Size",
+            "Adjust text size independently (11 pt – 22 pt); Ctrl+Alt+0 resets to 14 pt",
+            "Ctrl / Cmd + Alt + = / - / 0",
+        ),
+        (
+            "Lock / Unlock Vault Curtain",
+            "Toggle the Zero-Knowledge Lock Curtain immediately",
+            "Ctrl / Cmd + Shift + L",
+        ),
+        (
+            "Close Overlay / Settings / Alert",
+            "Dismiss Command Palette, Settings, or active timer/alarm alert",
             "Escape",
         ),
     ];
@@ -1452,9 +1494,23 @@ fn advanced_section(store: AppStore, close: impl Fn() + Copy + 'static) -> View 
         ),
     );
 
+    let reset_workspace_row = setting_row(
+        store,
+        "Reset Workspace to Sample Data",
+        "Clears the encrypted local vault snapshot and restores fresh sample tasks, clocks, and habits for today.",
+        ec_button(
+            theme,
+            ButtonTone::Danger,
+            "Reset Sample Workspace",
+            move || {
+                store.reset_workspace_to_demo();
+            },
+        ),
+    );
+
     view().w_full().gap(px(18.0)).child(settings_group_card(
         store,
         "Storage, Sync & Recovery",
-        vec![path_row, vault_row, reset_row],
+        vec![path_row, vault_row, reset_row, reset_workspace_row],
     ))
 }

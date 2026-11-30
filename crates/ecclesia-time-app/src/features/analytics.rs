@@ -66,24 +66,22 @@ pub(crate) fn analytics_view(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
     let export_format = signal(ExportFormat::Markdown);
 
-    scroll().flex_1().child(
-        view()
-            .p(px(28.0))
-            .gap(px(24.0))
-            .child(header_row(store))
-            .child(kpi_strip(store))
-            .child(peak_histogram_card(store))
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(20.0))
-                    .items_start()
-                    .child(project_breakdown_card(store))
-                    .child(tag_breakdown_card(store)),
-            )
-            .child(export_preview_card(store, theme, export_format)),
-    )
+    view()
+        .w_full()
+        .gap(px(24.0))
+        .child(header_row(store))
+        .child(kpi_strip(store))
+        .child(peak_histogram_card(store))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(20.0))
+                .items_start()
+                .child(project_breakdown_card(store))
+                .child(tag_breakdown_card(store)),
+        )
+        .child(export_preview_card(store, theme, export_format))
 }
 
 fn header_row(store: AppStore) -> impl IntoElement {
@@ -124,7 +122,10 @@ fn header_row(store: AppStore) -> impl IntoElement {
                         r.peak_hour()
                             .map(|h| (h, r.hourly_histogram[usize::from(h)]))
                     }) {
-                        Some((hour, mins)) => format!("Peak {hour:02}:00 UTC ({mins}m)"),
+                        Some((hour, mins)) => format!(
+                            "Peak {} UTC ({mins}m)",
+                            crate::ui::format_clock_hm(hour, 0, store.use_24h_clock.get())
+                        ),
                         None => "Peak —".to_owned(),
                     },
                 )),

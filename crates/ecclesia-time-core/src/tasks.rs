@@ -535,6 +535,22 @@ impl TaskGraph {
         Ok(())
     }
 
+    /// Removes a task by ID and clears any dependency/parent links referencing it.
+    ///
+    /// Returns `true` if a task with `id` existed and was removed.
+    pub fn remove_task(&mut self, id: u64) -> bool {
+        if self.tasks.remove(&id).is_none() {
+            return false;
+        }
+        for other in self.tasks.values_mut() {
+            other.blocked_by.retain(|&blocker| blocker != id);
+            if other.parent_id == Some(id) {
+                other.parent_id = None;
+            }
+        }
+        true
+    }
+
     /// Looks up an area by ID.
     #[must_use]
     pub fn area(&self, id: u64) -> Option<&Area> {

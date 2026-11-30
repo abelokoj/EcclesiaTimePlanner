@@ -47,3 +47,47 @@ pub(crate) fn fpx(base: f32) -> Points {
     let ratio = f32::from(current_font_px()) / f32::from(DEFAULT_FONT_PX);
     px((base * ratio).clamp(9.0, 96.0))
 }
+
+/// Formats `(hour, minute)` in either 24-hour (`14:30`) or 12-hour (`2:30 PM`) notation.
+#[must_use]
+pub(crate) fn format_clock_hm(hour: u8, minute: u8, use_24h: bool) -> String {
+    let h = hour % 24;
+    let m = minute % 60;
+    if use_24h {
+        format!("{h:02}:{m:02}")
+    } else {
+        let period = if h < 12 { "AM" } else { "PM" };
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        format!("{h12}:{m:02} {period}")
+    }
+}
+
+/// Formats `(hour, minute, second)` in either 24-hour (`14:30:05`) or 12-hour (`2:30:05 PM`) notation.
+#[must_use]
+pub(crate) fn format_clock_hms(hour: u8, minute: u8, second: u8, use_24h: bool) -> String {
+    let h = hour % 24;
+    let m = minute % 60;
+    let s = second % 60;
+    if use_24h {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        let period = if h < 12 { "AM" } else { "PM" };
+        let h12 = match h % 12 {
+            0 => 12,
+            v => v,
+        };
+        format!("{h12}:{m:02}:{s:02} {period}")
+    }
+}
+
+/// Formats a minute-of-day (`0..1440`) using the active 24h / 12h clock preference.
+#[must_use]
+pub(crate) fn format_minute_clock(minute_of_day: u16, use_24h: bool) -> String {
+    let wrapped = minute_of_day % 1440;
+    let h = (wrapped / 60) as u8;
+    let m = (wrapped % 60) as u8;
+    format_clock_hm(h, m, use_24h)
+}
