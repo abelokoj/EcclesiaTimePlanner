@@ -106,10 +106,11 @@ pub(crate) fn swiss_analog_clock(
     .size(px(size_px))
 }
 
-/// Renders a tactile Split-Flap Desk Flip Clock readout (`HH : MM : SS`).
+/// Renders a tactile Split-Flap Desk Flip Clock readout (`HH : MM : SS`, plus `AM`/`PM` in 12-hour mode).
 pub(crate) fn flip_clock_display(
     theme: Signal<ThemeId>,
     time_hms: impl Fn() -> (u8, u8, u8) + Copy + 'static,
+    use_24h: Signal<bool>,
 ) -> impl IntoElement {
     let flap = move |digits: Box<dyn Fn() -> SharedString>| {
         view()
@@ -150,7 +151,16 @@ pub(crate) fn flip_clock_display(
         .items_center()
         .gap(px(10.0))
         .child(flap(Box::new(move || {
-            format!("{:02}", time_hms().0).into()
+            let h = time_hms().0 % 24;
+            let display_h = if use_24h.get() {
+                h
+            } else {
+                match h % 12 {
+                    0 => 12,
+                    v => v,
+                }
+            };
+            format!("{display_h:02}").into()
         })))
         .child(sep())
         .child(flap(Box::new(move || {
@@ -160,6 +170,25 @@ pub(crate) fn flip_clock_display(
         .child(flap(Box::new(move || {
             format!("{:02}", time_hms().2).into()
         })))
+        .child(when(
+            move || !use_24h.get(),
+            move || {
+                view()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(radius::WELL))
+                    .bg(move || theme.get().palette().accent_soft)
+                    .border_1()
+                    .border_color(move || theme.get().palette().accent)
+                    .child(
+                        text(move || if (time_hms().0 % 24) < 12 { "AM" } else { "PM" })
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().accent),
+                    )
+            },
+        ))
 }
 
 /// Renders a Structured-inspired Radial 24-Hour Day Dial showing scheduled time blocks

@@ -14,11 +14,16 @@ use ecclesia_clocks::{
 };
 use ecclesia_crypto::{RecoveryMnemonic, VaultKeyring, WordCount};
 use ecclesia_sync::BackendKind;
-use ecclesia_temporal::{AbsoluteInstant, CivilDate, instant_to_local};
+use ecclesia_temporal::{
+    AbsoluteInstant, CivilDate, convert_instant, instant_to_local, system_timezone_id,
+};
 use ecclesia_time_core::{
-    Area, DayBucket, EnergyLevel, Habit, HabitKind, HabitSchedule, HabitTracker, NaiveDay,
-    Priority, Project, ProjectMode, RichTask, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry,
-    TimeLogSource,
+    ActiveWorkShift, ActivityCategoryKind, ActivityCrumb, ActivityPrivacyPolicy, ActivityRule,
+    Area, BudgetKind, Client, CurrencyCode, DayBucket, EnergyLevel, ExpenseEntry, Habit, HabitKind,
+    HabitSchedule, HabitTracker, LeaveAllowance, LeaveEntry, LeaveKind, NaiveDay, Priority,
+    Project, ProjectBillingConfig, ProjectMode, RichTask, RoundingRule, TagModifier,
+    TagModifierRule, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry, TimeLogSource, WorkFavorite,
+    WorkSchedule, resolve_effective_rate_cents,
 };
 use ecclesia_time_platform::{
     AppIconId, NotificationPrivacy, load_saved_app_icon, local_app_data_dir,
@@ -27,12 +32,14 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::persistence::{
-    WorkspaceSnapshot, clear_workspace_snapshot, is_ephemeral_test_process,
-    load_workspace_snapshot, save_workspace_snapshot,
+    DEFAULT_IDLE_THRESHOLD_MINUTES, WorkspaceSnapshot, clear_workspace_snapshot,
+    is_ephemeral_test_process, load_workspace_snapshot, save_workspace_snapshot,
 };
 use crate::ui::{
-    DEFAULT_FONT_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX,
-    MIN_UI_SCALE_PCT, set_current_font_px, theme::ThemeId,
+    DEFAULT_FONT_PX, DEFAULT_SIDEBAR_ICON_SIZE_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX,
+    MAX_SIDEBAR_ICON_SIZE_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX, MIN_SIDEBAR_ICON_SIZE_PX,
+    MIN_UI_SCALE_PCT, TickmarkShape, set_current_font_px, set_current_tickmark_shape,
+    theme::ThemeId,
 };
 
 /// Top-level workspace navigation sections.
@@ -43,6 +50,8 @@ pub(crate) enum NavSection {
     Today,
     /// Full GTD Tasks workspace (Available, Eisenhower 2x2, Kanban, Perspectives, Weekly Review).
     Tasks,
+    /// Dedicated Work-Time & Shift Tracker (Clock In/Out, Timesheet Grid, Overtime, Billing, Activity).
+    WorkTime,
     /// Deep Focus studio: Pomodoro/Flowtime dial, Focus Garden, Ambient Soundscape Mixer.
     Focus,
     /// Multi-Timer Grid & Chained Routines / HIIT.
@@ -64,10 +73,11 @@ pub(crate) enum NavSection {
 impl NavSection {
     /// Planner workspaces displayed in the primary sidebar group.
     #[must_use]
-    pub(crate) const fn planner_sections() -> [Self; 5] {
+    pub(crate) const fn planner_sections() -> [Self; 6] {
         [
             Self::Today,
             Self::Tasks,
+            Self::WorkTime,
             Self::Focus,
             Self::Habits,
             Self::Analytics,
@@ -88,10 +98,11 @@ impl NavSection {
 
     /// All navigation sections in Command Palette traversal order.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 10] {
+    pub(crate) const fn all() -> [Self; 11] {
         [
             Self::Today,
             Self::Tasks,
+            Self::WorkTime,
             Self::Focus,
             Self::Timers,
             Self::Alarms,
@@ -109,6 +120,7 @@ impl NavSection {
         match self {
             Self::Today => "Today",
             Self::Tasks => "Tasks",
+            Self::WorkTime => "Work Time",
             Self::Focus => "Focus",
             Self::Timers => "Timers",
             Self::Alarms => "Alarm",
@@ -152,24 +164,45 @@ pub(crate) enum ActiveClockAlert {
     Alarm {
         alarm_id: u64,
         label: String,
-        time_label: String,
+        hour: u8,
+        minute: u8,
     },
     /// A countdown timer on the Multi-Timer board finished and is ringing.
     Timer { timer_id: u64, label: String },
 }
 
+/// Active OS idle-time recovery prompt raised when a running work shift or focus timer
+/// crosses the configured idle threshold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingIdleRecovery {
+    /// UTC milliseconds when OS inactivity began.
+    pub(crate) idle_start_utc_ms: i64,
+    /// UTC milliseconds when the recovery prompt was captured.
+    pub(crate) detected_at_utc_ms: i64,
+    /// Whole idle minutes detected.
+    pub(crate) idle_minutes: u32,
+    /// Label of the running timer (`"Work Shift"` or `"Focus Session"`).
+    pub(crate) target_label: String,
+    /// `true` if recovering an [`ActiveWorkShift`], `false` for a running [`FocusTimer`].
+    pub(crate) is_work_shift: bool,
+}
+
 /// Reactive state container shared across all screens of Ecclesia Time Planner.
 #[derive(Clone, Copy)]
 pub(crate) struct AppStore {
-    /// Active runtime theme (6 editorial/horological palettes).
+    /// Active runtime theme (8 editorial/horological palettes).
     pub(crate) theme: Signal<ThemeId>,
     /// Overall application UI scale percentage (`80..=140`, default `100%`).
     pub(crate) ui_scale_pct: Signal<u16>,
     /// Separate base app font size in logical points (`11..=22`, default `14 pt`).
     pub(crate) font_size_px: Signal<u16>,
+    /// Sidebar & chrome navigation icon size in logical points (`14..=36`, default `24 px`, matching EcclesiaPDF).
+    pub(crate) sidebar_icon_size_px: Signal<u16>,
+    /// App-wide checkmark/checkbox container shape (`RoundedBox` or `Circular`).
+    pub(crate) tickmark_shape: Signal<TickmarkShape>,
     /// Monotonic trigger incremented whenever any surface asks to open the Settings window.
     pub(crate) settings_open_tick: Signal<u64>,
-    /// Selected desktop/mobile app icon preset (7 bundled horological icons, device-local).
+    /// Selected desktop/mobile app icon preset (12 bundled horological & Tango icons, device-local).
     pub(crate) app_icon: Signal<AppIconId>,
     /// Honest platform status message returned after applying an app icon change.
     pub(crate) app_icon_status: Signal<Option<String>>,
@@ -251,6 +284,38 @@ pub(crate) struct AppStore {
     pub(crate) last_activity_ms: Signal<i64>,
     /// Active global ringing alert banner (finished timer or triggered alarm).
     pub(crate) active_alert: Signal<Option<ActiveClockAlert>>,
+    /// Per-weekday work schedule, overtime thresholds, carry-over, and auto-break deduction rule.
+    pub(crate) work_schedule: Signal<WorkSchedule>,
+    /// Currently running work shift (Punch In / Pause Break / Resume / Clock Out).
+    pub(crate) active_shift: Signal<Option<ActiveWorkShift>>,
+    /// Pinned 1-click work-shift favorites.
+    pub(crate) work_favorites: Signal<Vec<WorkFavorite>>,
+    /// Planned or recorded PTO, sick, personal, comp-time, and public holiday entries.
+    pub(crate) leaves: Signal<Vec<LeaveEntry>>,
+    /// Annual PTO allowance & carry-over configuration.
+    pub(crate) leave_allowance: Signal<LeaveAllowance>,
+    /// Local encrypted billable clients list.
+    pub(crate) clients: Signal<Vec<Client>>,
+    /// Project billing rates, client links, and budgets/retainers.
+    pub(crate) project_billing: Signal<Vec<ProjectBillingConfig>>,
+    /// Tag rate/flat/duration modifier rules (`1.5x`, `+$50`, `-30m`).
+    pub(crate) tag_modifiers: Signal<Vec<TagModifierRule>>,
+    /// Non-time project/client expenses.
+    pub(crate) expenses: Signal<Vec<ExpenseEntry>>,
+    /// Workspace billing duration rounding rule.
+    pub(crate) rounding_rule: Signal<RoundingRule>,
+    /// Workspace display and billing currency.
+    pub(crate) currency: Signal<CurrencyCode>,
+    /// Opt-in local passive activity privacy policy (strictly OFF by default).
+    pub(crate) activity_policy: Signal<ActivityPrivacyPolicy>,
+    /// Deterministic local app/window categorization rules.
+    pub(crate) activity_rules: Signal<Vec<ActivityRule>>,
+    /// Local encrypted passive activity crumbs (pruned per `activity_policy.retention_days`).
+    pub(crate) activity_crumbs: Signal<Vec<ActivityCrumb>>,
+    /// Idle recovery prompt threshold in minutes (`5` by default).
+    pub(crate) idle_threshold_minutes: Signal<u16>,
+    /// Pending OS idle-time recovery banner state.
+    pub(crate) pending_idle_recovery: Signal<Option<PendingIdleRecovery>>,
     /// Monotonic counter for allocating fresh task/block/timer IDs.
     pub(crate) next_id: Signal<u64>,
 }
@@ -267,6 +332,15 @@ pub(crate) fn local_today(instant: AbsoluteInstant) -> NaiveDay {
     let local = instant_to_local(instant);
     NaiveDay::try_new(local.year, local.month, local.day)
         .unwrap_or_else(|_| NaiveDay::try_new(2026, 11, 28).expect("2026-11-28 is valid"))
+}
+
+/// Returns the host OS local UTC offset in signed minutes at `instant`.
+#[must_use]
+pub(crate) fn local_tz_offset_minutes(instant: AbsoluteInstant) -> i32 {
+    let tz_id = system_timezone_id();
+    convert_instant(instant, &tz_id)
+        .map(|reading| reading.utc_offset_seconds / 60)
+        .unwrap_or(0)
 }
 
 /// Converts a [`NaiveDay`] to an [`ecclesia_temporal::CivilDate`].
@@ -328,6 +402,21 @@ impl AppStore {
             time_logs,
             attached_override,
             next_id,
+            work_schedule,
+            active_shift,
+            work_favorites,
+            leaves,
+            leave_allowance,
+            clients,
+            project_billing,
+            tag_modifiers,
+            expenses,
+            rounding_rule,
+            currency,
+            activity_policy,
+            activity_rules,
+            activity_crumbs,
+            idle_threshold_minutes,
         ) = match saved_workspace {
             Some(snap) => (
                 snap.task_graph,
@@ -340,6 +429,21 @@ impl AppStore {
                 snap.time_logs,
                 Some(snap.attached_backends),
                 snap.next_id.max(100),
+                snap.work_schedule,
+                snap.active_shift,
+                snap.work_favorites,
+                snap.leaves,
+                snap.leave_allowance,
+                snap.clients,
+                snap.project_billing,
+                snap.tag_modifiers,
+                snap.expenses,
+                snap.rounding_rule,
+                snap.currency,
+                snap.activity_policy,
+                snap.activity_rules,
+                snap.activity_crumbs,
+                snap.idle_threshold_minutes.clamp(1, 120),
             ),
             None => (
                 build_initial_task_graph(today),
@@ -352,6 +456,25 @@ impl AppStore {
                 build_initial_time_logs(now),
                 None,
                 100,
+                WorkSchedule::default(),
+                None,
+                build_initial_work_favorites(),
+                build_initial_leaves(today),
+                LeaveAllowance {
+                    year: today.year,
+                    annual_pto_days: 20.0,
+                    carry_over_pto_days: 2.0,
+                },
+                build_initial_clients(),
+                build_initial_project_billing(),
+                build_initial_tag_modifiers(),
+                build_initial_expenses(today),
+                RoundingRule::default(),
+                CurrencyCode::Usd,
+                ActivityPrivacyPolicy::default(),
+                build_initial_activity_rules(),
+                Vec::new(),
+                DEFAULT_IDLE_THRESHOLD_MINUTES,
             ),
         };
 
@@ -362,10 +485,17 @@ impl AppStore {
             }
         }
 
+        set_current_tickmark_shape(saved_prefs.tickmark_shape);
         Self {
             theme: signal(initial_theme),
             ui_scale_pct: signal(initial_scale),
             font_size_px: signal(initial_font),
+            sidebar_icon_size_px: signal(
+                saved_prefs
+                    .sidebar_icon_size_px
+                    .clamp(MIN_SIDEBAR_ICON_SIZE_PX, MAX_SIDEBAR_ICON_SIZE_PX),
+            ),
+            tickmark_shape: signal(saved_prefs.tickmark_shape),
             settings_open_tick: signal(0),
             app_icon: signal(load_saved_app_icon()),
             app_icon_status: signal(None),
@@ -414,8 +544,54 @@ impl AppStore {
             ]),
             last_activity_ms: signal(now.utc_ms()),
             active_alert: signal(None),
+            work_schedule: signal(work_schedule),
+            active_shift: signal(active_shift),
+            work_favorites: signal(work_favorites),
+            leaves: signal(leaves),
+            leave_allowance: signal(leave_allowance),
+            clients: signal(clients),
+            project_billing: signal(project_billing),
+            tag_modifiers: signal(tag_modifiers),
+            expenses: signal(expenses),
+            rounding_rule: signal(rounding_rule),
+            currency: signal(currency),
+            activity_policy: signal(activity_policy),
+            activity_rules: signal(activity_rules),
+            activity_crumbs: signal(activity_crumbs),
+            idle_threshold_minutes: signal(idle_threshold_minutes),
+            pending_idle_recovery: signal(None),
             next_id: signal(next_id),
         }
+    }
+
+    /// Resolves `(billable, resolved_client_id, hourly_rate_cents)` for a project/client
+    /// combination using the W3 rate cascade (`ProjectBillingConfig -> Client -> None`).
+    #[must_use]
+    pub(crate) fn resolve_project_billable_rate(
+        &self,
+        project_id: Option<u64>,
+        client_id: Option<u64>,
+    ) -> (bool, Option<u64>, Option<u32>) {
+        let proj_cfg = project_id.and_then(|pid| {
+            self.project_billing
+                .with_untracked(|list| list.iter().find(|cfg| cfg.project_id == pid).cloned())
+        });
+        let resolved_client_id = client_id.or_else(|| proj_cfg.as_ref().and_then(|p| p.client_id));
+        let client = resolved_client_id.and_then(|cid| {
+            self.clients
+                .with_untracked(|list| list.iter().find(|c| c.id == cid).cloned())
+        });
+        let probe = TimeLogEntry {
+            project_id,
+            client_id: resolved_client_id,
+            ..TimeLogEntry::default()
+        };
+        let rate =
+            resolve_effective_rate_cents(&probe, None, proj_cfg.as_ref(), client.as_ref(), None);
+        let default_billable = proj_cfg
+            .as_ref()
+            .map_or(rate.is_some(), |cfg| cfg.default_billable);
+        (default_billable, resolved_client_id, rate)
     }
 
     /// Marks recent user interaction so inactivity auto-lock timers reset cleanly.
@@ -433,7 +609,7 @@ impl AppStore {
                 .collect()
         });
         let snapshot = WorkspaceSnapshot {
-            schema_version: 1,
+            schema_version: 2,
             recovery_phrase: self.recovery_phrase_preview.get_untracked(),
             task_graph: self.task_graph.get_untracked(),
             time_blocks: self.time_blocks.get_untracked(),
@@ -445,6 +621,21 @@ impl AppStore {
             time_logs: self.time_logs.get_untracked(),
             attached_backends,
             next_id: self.next_id.get_untracked(),
+            work_schedule: self.work_schedule.get_untracked(),
+            active_shift: self.active_shift.get_untracked(),
+            work_favorites: self.work_favorites.get_untracked(),
+            leaves: self.leaves.get_untracked(),
+            leave_allowance: self.leave_allowance.get_untracked(),
+            clients: self.clients.get_untracked(),
+            project_billing: self.project_billing.get_untracked(),
+            tag_modifiers: self.tag_modifiers.get_untracked(),
+            expenses: self.expenses.get_untracked(),
+            rounding_rule: self.rounding_rule.get_untracked(),
+            currency: self.currency.get_untracked(),
+            activity_policy: self.activity_policy.get_untracked(),
+            activity_rules: self.activity_rules.get_untracked(),
+            activity_crumbs: self.activity_crumbs.get_untracked(),
+            idle_threshold_minutes: self.idle_threshold_minutes.get_untracked(),
         };
         save_workspace_snapshot(&snapshot);
     }
@@ -467,6 +658,27 @@ impl AppStore {
         self.routine_runner.set(build_initial_routine());
         self.stopwatch.set(Stopwatch::new());
         self.sync_targets.set(default_sync_targets());
+        self.work_schedule.set(WorkSchedule::default());
+        self.active_shift.set(None);
+        self.work_favorites.set(build_initial_work_favorites());
+        self.leaves.set(build_initial_leaves(today));
+        self.leave_allowance.set(LeaveAllowance {
+            year: today.year,
+            annual_pto_days: 20.0,
+            carry_over_pto_days: 2.0,
+        });
+        self.clients.set(build_initial_clients());
+        self.project_billing.set(build_initial_project_billing());
+        self.tag_modifiers.set(build_initial_tag_modifiers());
+        self.expenses.set(build_initial_expenses(today));
+        self.rounding_rule.set(RoundingRule::default());
+        self.currency.set(CurrencyCode::Usd);
+        self.activity_policy.set(ActivityPrivacyPolicy::default());
+        self.activity_rules.set(build_initial_activity_rules());
+        self.activity_crumbs.set(Vec::new());
+        self.idle_threshold_minutes
+            .set(DEFAULT_IDLE_THRESHOLD_MINUTES);
+        self.pending_idle_recovery.set(None);
         self.next_id.set(100);
         self.save_workspace();
     }
@@ -483,6 +695,8 @@ impl AppStore {
             theme: Some(self.theme.get_untracked()),
             ui_scale_pct: self.ui_scale_pct.get_untracked(),
             font_size_px: self.font_size_px.get_untracked(),
+            sidebar_icon_size_px: self.sidebar_icon_size_px.get_untracked(),
+            tickmark_shape: self.tickmark_shape.get_untracked(),
             daily_capacity_min: self.daily_capacity_min.get_untracked(),
             use_24h_clock: self.use_24h_clock.get_untracked(),
             week_starts_monday: self.week_starts_monday.get_untracked(),
@@ -513,6 +727,8 @@ struct PersistedPrefs {
     theme: Option<ThemeId>,
     ui_scale_pct: u16,
     font_size_px: u16,
+    sidebar_icon_size_px: u16,
+    tickmark_shape: TickmarkShape,
     daily_capacity_min: u32,
     use_24h_clock: bool,
     week_starts_monday: bool,
@@ -529,6 +745,8 @@ impl Default for PersistedPrefs {
             theme: None,
             ui_scale_pct: DEFAULT_UI_SCALE_PCT,
             font_size_px: DEFAULT_FONT_PX,
+            sidebar_icon_size_px: DEFAULT_SIDEBAR_ICON_SIZE_PX,
+            tickmark_shape: TickmarkShape::default(),
             daily_capacity_min: 360,
             use_24h_clock: true,
             week_starts_monday: true,
@@ -978,6 +1196,10 @@ fn build_initial_time_logs(now: AbsoluteInstant) -> Vec<TimeLogEntry> {
             end_utc_ms: base + 75 * 60_000,
             billable_cents_per_hour: Some(12_000),
             source: TimeLogSource::Pomodoro,
+            notes: "Horological dial contrast tokens".to_owned(),
+            billable: true,
+            client_id: Some(1),
+            ..TimeLogEntry::default()
         },
         TimeLogEntry {
             id: 2,
@@ -988,6 +1210,10 @@ fn build_initial_time_logs(now: AbsoluteInstant) -> Vec<TimeLogEntry> {
             end_utc_ms: base + 142 * 60_000,
             billable_cents_per_hour: Some(15_000),
             source: TimeLogSource::Pomodoro,
+            notes: "BIP-39 & HKDF key vector audit".to_owned(),
+            billable: true,
+            client_id: Some(2),
+            ..TimeLogEntry::default()
         },
         TimeLogEntry {
             id: 3,
@@ -998,6 +1224,180 @@ fn build_initial_time_logs(now: AbsoluteInstant) -> Vec<TimeLogEntry> {
             end_utc_ms: base + 200 * 60_000,
             billable_cents_per_hour: None,
             source: TimeLogSource::Manual,
+            notes: "RFC 5545 DST verification".to_owned(),
+            billable: false,
+            client_id: Some(1),
+            ..TimeLogEntry::default()
+        },
+    ]
+}
+
+fn build_initial_work_favorites() -> Vec<WorkFavorite> {
+    vec![
+        WorkFavorite {
+            id: 1,
+            label: "Ecclesia Engineering".to_owned(),
+            task_id: Some(1),
+            project_id: Some(10),
+            client_id: Some(1),
+            tags: vec!["engineering".to_owned()],
+            billable: true,
+            billable_cents_per_hour: Some(12_000),
+        },
+        WorkFavorite {
+            id: 2,
+            label: "Security Audit".to_owned(),
+            task_id: Some(2),
+            project_id: Some(20),
+            client_id: Some(2),
+            tags: vec!["security".to_owned()],
+            billable: true,
+            billable_cents_per_hour: Some(15_000),
+        },
+        WorkFavorite {
+            id: 3,
+            label: "Daily Admin & Planning".to_owned(),
+            task_id: None,
+            project_id: Some(30),
+            client_id: None,
+            tags: vec!["admin".to_owned()],
+            billable: false,
+            billable_cents_per_hour: None,
+        },
+    ]
+}
+
+fn build_initial_leaves(today: NaiveDay) -> Vec<LeaveEntry> {
+    let holiday = today.add_days(14);
+    vec![LeaveEntry {
+        id: 1,
+        kind: LeaveKind::PublicHoliday,
+        start_day: holiday,
+        end_day: holiday,
+        day_fraction_bps: 10_000,
+        note: "Regional Public Holiday".to_owned(),
+    }]
+}
+
+fn build_initial_clients() -> Vec<Client> {
+    vec![
+        Client {
+            id: 1,
+            name: "Ecclesia Studio".to_owned(),
+            currency: CurrencyCode::Usd,
+            default_rate_cents_per_hour: Some(12_000),
+            billing_email: "billing@ecclesia.local".to_owned(),
+            billing_address: "Local Encrypted Vault Client #1".to_owned(),
+            rounding_rule: RoundingRule::default(),
+            archived: false,
+        },
+        Client {
+            id: 2,
+            name: "Meridian Security".to_owned(),
+            currency: CurrencyCode::Usd,
+            default_rate_cents_per_hour: Some(15_000),
+            billing_email: "ap@meridian.local".to_owned(),
+            billing_address: "Local Encrypted Vault Client #2".to_owned(),
+            rounding_rule: RoundingRule::default(),
+            archived: false,
+        },
+    ]
+}
+
+fn build_initial_project_billing() -> Vec<ProjectBillingConfig> {
+    vec![
+        ProjectBillingConfig {
+            project_id: 10,
+            client_id: Some(1),
+            default_billable: true,
+            billable_rate_cents_per_hour: Some(12_000),
+            cost_rate_cents_per_hour: Some(6_500),
+            budget_kind: BudgetKind::Hours,
+            budget_limit: 40,
+            alert_threshold_pct: 80,
+        },
+        ProjectBillingConfig {
+            project_id: 20,
+            client_id: Some(2),
+            default_billable: true,
+            billable_rate_cents_per_hour: Some(15_000),
+            cost_rate_cents_per_hour: Some(7_500),
+            budget_kind: BudgetKind::FixedFeeCents,
+            budget_limit: 450_000,
+            alert_threshold_pct: 80,
+        },
+        ProjectBillingConfig {
+            project_id: 30,
+            client_id: None,
+            default_billable: false,
+            billable_rate_cents_per_hour: None,
+            cost_rate_cents_per_hour: None,
+            budget_kind: BudgetKind::Hours,
+            budget_limit: 0,
+            alert_threshold_pct: 80,
+        },
+    ]
+}
+
+fn build_initial_tag_modifiers() -> Vec<TagModifierRule> {
+    vec![
+        TagModifierRule {
+            tag: "overtime".to_owned(),
+            modifier: TagModifier::RateMultiplierBps(15_000),
+        },
+        TagModifierRule {
+            tag: "callout".to_owned(),
+            modifier: TagModifier::FlatCents(5_000),
+        },
+    ]
+}
+
+fn build_initial_expenses(today: NaiveDay) -> Vec<ExpenseEntry> {
+    vec![ExpenseEntry {
+        id: 1,
+        project_id: Some(10),
+        client_id: Some(1),
+        day: today,
+        category: "Software".to_owned(),
+        description: "Hardware Security Key & Build Signing".to_owned(),
+        amount_cents: 12_500,
+        currency: CurrencyCode::Usd,
+        billable: true,
+        invoiced_ref: None,
+    }]
+}
+
+fn build_initial_activity_rules() -> Vec<ActivityRule> {
+    vec![
+        ActivityRule {
+            id: 1,
+            name: "Rust & Code IDE".to_owned(),
+            app_contains: Some("code".to_owned()),
+            title_contains: None,
+            category: ActivityCategoryKind::Productive,
+            project_id: Some(10),
+            tags: vec!["engineering".to_owned()],
+            priority: 20,
+        },
+        ActivityRule {
+            id: 2,
+            name: "Terminal & Build Shell".to_owned(),
+            app_contains: Some("terminal".to_owned()),
+            title_contains: None,
+            category: ActivityCategoryKind::Productive,
+            project_id: Some(10),
+            tags: vec!["dev".to_owned()],
+            priority: 15,
+        },
+        ActivityRule {
+            id: 3,
+            name: "Security Docs & Specs".to_owned(),
+            app_contains: None,
+            title_contains: Some("security".to_owned()),
+            category: ActivityCategoryKind::Productive,
+            project_id: Some(20),
+            tags: vec!["security".to_owned()],
+            priority: 10,
         },
     ]
 }

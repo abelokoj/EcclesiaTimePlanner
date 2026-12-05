@@ -585,7 +585,8 @@ pub fn world_overlap_strip(
     })
 }
 
-/// Formats a clean multi-timezone meeting summary for an arbitrary `instant` and `duration_minutes`.
+/// Formats a clean multi-timezone meeting summary for an arbitrary `instant` and `duration_minutes`
+/// in 24-hour notation.
 ///
 /// # Errors
 /// Returns [`TemporalError`] if any pinned city has an invalid timezone identifier.
@@ -594,6 +595,34 @@ pub fn format_multi_tz_meeting(
     duration_minutes: u16,
     cities: &[PinnedCity],
 ) -> Result<String, TemporalError> {
+    format_multi_tz_meeting_with_clock(instant, duration_minutes, cities, true)
+}
+
+/// Formats a clean multi-timezone meeting summary for an arbitrary `instant` and `duration_minutes`,
+/// honoring either 24-hour (`14:00-15:00`) or 12-hour (`2:00 PM-3:00 PM`) clock display.
+///
+/// # Errors
+/// Returns [`TemporalError`] if any pinned city has an invalid timezone identifier.
+pub fn format_multi_tz_meeting_with_clock(
+    instant: AbsoluteInstant,
+    duration_minutes: u16,
+    cities: &[PinnedCity],
+    use_24h: bool,
+) -> Result<String, TemporalError> {
+    let fmt_hm = |hour: u8, minute: u8| -> String {
+        let h = hour % 24;
+        let m = minute % 60;
+        if use_24h {
+            format!("{h:02}:{m:02}")
+        } else {
+            let period = if h < 12 { "AM" } else { "PM" };
+            let h12 = match h % 12 {
+                0 => 12,
+                v => v,
+            };
+            format!("{h12}:{m:02} {period}")
+        }
+    };
     let end_instant = AbsoluteInstant::from_utc_ms(
         instant
             .utc_ms()
@@ -606,12 +635,10 @@ pub fn format_multi_tz_meeting(
         let end = convert_instant(end_instant, &city.tz_id)?;
         let _ = write!(
             out,
-            " | {} {:02}:{:02}-{:02}:{:02} {}",
+            " | {} {}-{} {}",
             city.label,
-            start.local.hour,
-            start.local.minute,
-            end.local.hour,
-            end.local.minute,
+            fmt_hm(start.local.hour, start.local.minute),
+            fmt_hm(end.local.hour, end.local.minute),
             start.abbreviation,
         );
         if start.day_delta > 0 {

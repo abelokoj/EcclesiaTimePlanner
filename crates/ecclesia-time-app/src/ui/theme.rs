@@ -1,4 +1,4 @@
-//! Runtime-swappable 8-theme tactile paper & horological palette (`DESIGN.md`).
+//! Runtime-swappable 10-theme tactile paper, Quiet.md & horological palette (`DESIGN.md`).
 //!
 //! All hairlines, inset wells, and muted inks derive systematically from each
 //! theme's primary `ink` color so every light and dark theme maintains >= 4.5:1
@@ -7,7 +7,7 @@
 use nsh_core::element::{Hsla, Rgba, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
-/// Eight built-in editorial & horological themes (3 light, 5 dark).
+/// Ten built-in editorial, Quiet.md & horological themes (4 light, 6 dark).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum ThemeId {
     /// Warm editorial paper (default light).
@@ -17,6 +17,8 @@ pub(crate) enum ThemeId {
     Snow,
     /// Soft rose-warm dawn (light).
     Dawn,
+    /// Quiet.md light palette (`#EFF0F1` sunken chrome / `#FFFFFF` sheet / `#1F2225` ink / `#3A85F7` accent).
+    QuietLight,
     /// Warm obsidian ink (default dark).
     Ink,
     /// Cool Scandinavian slate (dark).
@@ -27,37 +29,52 @@ pub(crate) enum ThemeId {
     Dracula,
     /// Material Darker palette matching ChatGPT Desktop (`#212121` / `#EEFFFF` / `#80CBC4`).
     Material,
+    /// Quiet.md dark palette (`#18191B` sunken chrome / `#1F2022` dark sheet / `#2C2C2E` raised / `#5D99F8` accent).
+    QuietDark,
 }
 
 impl ThemeId {
-    /// Returns all eight themes in selector order.
+    /// Returns all ten themes in selector order.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 8] {
+    pub(crate) const fn all() -> [Self; 10] {
         [
             Self::Paper,
             Self::Snow,
             Self::Dawn,
+            Self::QuietLight,
             Self::Ink,
             Self::Nord,
             Self::Forge,
             Self::Dracula,
             Self::Material,
+            Self::QuietDark,
         ]
     }
 
-    /// Returns the display name for UI chips and accessibility labels.
+    /// Returns the display name for UI chips, dropdowns, and accessibility labels.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Paper => "Paper",
             Self::Snow => "Snow",
             Self::Dawn => "Dawn",
+            Self::QuietLight => "Quiet Light",
             Self::Ink => "Ink",
             Self::Nord => "Nord",
             Self::Forge => "Forge",
             Self::Dracula => "Dracula",
             Self::Material => "Material",
+            Self::QuietDark => "Quiet Dark",
         }
+    }
+
+    /// Returns `true` for dark themes so native OS window title bars & chrome sync automatically.
+    #[must_use]
+    pub(crate) const fn is_dark(self) -> bool {
+        matches!(
+            self,
+            Self::Ink | Self::Nord | Self::Forge | Self::Dracula | Self::Material | Self::QuietDark
+        )
     }
 
     /// Resolves the complete semantic [`ThemePalette`] for this theme.
@@ -96,6 +113,17 @@ impl ThemeId {
                 on_accent: 0xFFFFFF,
                 danger: 0xB4434A,
                 success: 0x286983,
+            }),
+            Self::QuietLight => ThemePalette::from_spec(PaletteSpec {
+                tone: ThemeTone::Light,
+                paper: 0xEFF0F1,
+                card: 0xFFFFFF,
+                well: 0xF1F2F3,
+                ink: 0x1F2225,
+                accent: 0x3A85F7,
+                on_accent: 0xFFFFFF,
+                danger: 0xE7000B,
+                success: 0x2F7D4F,
             }),
             Self::Ink => ThemePalette::from_spec(PaletteSpec {
                 tone: ThemeTone::Dark,
@@ -151,6 +179,17 @@ impl ThemeId {
                 on_accent: 0x162423,
                 danger: 0xF07178,
                 success: 0xC3E88D,
+            }),
+            Self::QuietDark => ThemePalette::from_spec(PaletteSpec {
+                tone: ThemeTone::Dark,
+                paper: 0x18191B,
+                card: 0x1F2022,
+                well: 0x2C2C2E,
+                ink: 0xE8EAEC,
+                accent: 0x5D99F8,
+                on_accent: 0x101624,
+                danger: 0xFF6467,
+                success: 0x4ADE80,
             }),
         }
     }

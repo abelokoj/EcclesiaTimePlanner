@@ -124,6 +124,8 @@ fn build_demo_dataset(as_of: NaiveDay) -> Result<(TaskGraph, Vec<TimeLogEntry>),
             end_utc_ms: utc_ms(day_0, 10, 30),
             billable_cents_per_hour: Some(15_000),
             source: TimeLogSource::Pomodoro,
+            billable: true,
+            ..TimeLogEntry::default()
         },
         TimeLogEntry {
             id: 2,
@@ -134,6 +136,8 @@ fn build_demo_dataset(as_of: NaiveDay) -> Result<(TaskGraph, Vec<TimeLogEntry>),
             end_utc_ms: utc_ms(day_minus_1, 11, 15),
             billable_cents_per_hour: Some(18_000),
             source: TimeLogSource::Flowtime,
+            billable: true,
+            ..TimeLogEntry::default()
         },
         TimeLogEntry {
             id: 3,
@@ -144,6 +148,7 @@ fn build_demo_dataset(as_of: NaiveDay) -> Result<(TaskGraph, Vec<TimeLogEntry>),
             end_utc_ms: utc_ms(day_minus_3, 15, 0),
             billable_cents_per_hour: None,
             source: TimeLogSource::Stopwatch,
+            ..TimeLogEntry::default()
         },
         TimeLogEntry {
             id: 4,
@@ -154,6 +159,7 @@ fn build_demo_dataset(as_of: NaiveDay) -> Result<(TaskGraph, Vec<TimeLogEntry>),
             end_utc_ms: utc_ms(day_minus_5, 9, 45),
             billable_cents_per_hour: None,
             source: TimeLogSource::Manual,
+            ..TimeLogEntry::default()
         },
     ];
 

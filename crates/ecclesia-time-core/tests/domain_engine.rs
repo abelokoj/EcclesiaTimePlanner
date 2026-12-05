@@ -650,6 +650,8 @@ fn analytics_report_idle_recovery_and_csv_json_markdown_exports() {
         end_utc_ms: utc_ms(as_of, 11, 15),
         billable_cents_per_hour: Some(12_000),
         source: TimeLogSource::Pomodoro,
+        billable: true,
+        ..TimeLogEntry::default()
     };
 
     // Entry 2: 2 days earlier, 30m at 14:00 -> 14:30 UTC.
@@ -662,6 +664,7 @@ fn analytics_report_idle_recovery_and_csv_json_markdown_exports() {
         end_utc_ms: utc_ms(prev_day, 14, 30),
         billable_cents_per_hour: None,
         source: TimeLogSource::Manual,
+        ..TimeLogEntry::default()
     };
 
     // Idle recovery tests.

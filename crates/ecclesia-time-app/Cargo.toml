@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
-description = "Pure Rust NSH v0.7.2 UI application for Ecclesia Time Planner."
+description = "Pure Rust NSH UI application for Ecclesia Time Planner."
 
 [lints]
 workspace = true

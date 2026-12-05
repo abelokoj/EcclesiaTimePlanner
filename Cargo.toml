@@ -19,15 +19,15 @@ all = { level = "warn", priority = -1 }
 
 # Every dependency is declared once here; workspace crates reference `name.workspace = true`.
 [workspace.dependencies]
-# UI: Native Shell (NSH), pinned to the installed CLI's exact version (AGENTS.md D2).
+# UI: Native Shell (NSH) 0.8+ (AGENTS.md D2 — caret-tracked, not hard-pinned to 0.7.2).
 # Pure Rust mode: no JavaScript VM, native audio enabled, no unused heavy SVG rasterizer.
-nsh-core = { version = "=0.7.2", default-features = false }
-nsh-base = { version = "=0.7.2", default-features = false }
-nsh-platform-windows = { version = "=0.7.2", default-features = false, features = ["media"] }
-nsh-platform-macos = { version = "=0.7.2", default-features = false }
-nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["sound"] }
-nsh-engine = { version = "=0.7.2", default-features = false }
-nsh-testing = { version = "=0.7.2", default-features = false }
+nsh-core = { version = "0.8", default-features = false }
+nsh-base = { version = "0.8", default-features = false }
+nsh-platform-windows = { version = "0.8", default-features = false, features = ["media"] }
+nsh-platform-macos = { version = "0.8", default-features = false }
+nsh-platform-linux = { version = "0.8", default-features = false, features = ["sound"] }
+nsh-engine = { version = "0.8", default-features = false }
+nsh-testing = { version = "0.8", default-features = false }
 
 # Core utilities
 base64 = "0.23"
@@ -47,7 +47,9 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -86,7 +88,7 @@ ecclesia-temporal = { path = "crates/ecclesia-temporal" }
 ecclesia-time-core = { path = "crates/ecclesia-time-core" }
 ecclesia-time-platform = { path = "crates/ecclesia-time-platform" }
 
-# Shipping builds: compact binary (<= 18 MB core budget) while keeping unwinding so NSH catches view panics cleanly.
+# Shipping builds: compact binary (<= 25 MB core budget) while keeping unwinding so NSH catches view panics cleanly.
 [profile.release]
 opt-level = "z"
 lto = "fat"

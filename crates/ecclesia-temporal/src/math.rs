@@ -96,19 +96,83 @@ pub fn evaluate_time_math(
         return None;
     }
 
-    if let Some(res) = try_eval_unix(trimmed, now, local_tz) {
+    if let Some(res) = try_eval_unix(trimmed, now, local_tz, true) {
         return Some(res);
     }
     if let Some(res) = try_eval_date_range(trimmed) {
         return Some(res);
     }
-    if let Some(res) = try_eval_timezone_conversion(trimmed, now, local_tz) {
+    if let Some(res) = try_eval_timezone_conversion(trimmed, now, local_tz, true) {
         return Some(res);
     }
-    try_eval_time_arithmetic(trimmed, now, local_tz)
+    try_eval_time_arithmetic(trimmed, now, local_tz, true)
 }
 
-fn try_eval_unix(trimmed: &str, now: AbsoluteInstant, local_tz: &str) -> Option<TimeMathResult> {
+/// Evaluates an offline Time Math expression while honoring the user's 24-hour (`true`)
+/// or 12-hour AM/PM (`false`) clock display preference.
+#[must_use]
+pub fn evaluate_time_math_with_clock(
+    query: &str,
+    now: AbsoluteInstant,
+    local_tz: &str,
+    use_24h: bool,
+) -> Option<TimeMathResult> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(res) = try_eval_unix(trimmed, now, local_tz, use_24h) {
+        return Some(res);
+    }
+    if let Some(res) = try_eval_date_range(trimmed) {
+        return Some(res);
+    }
+    if let Some(res) = try_eval_timezone_conversion(trimmed, now, local_tz, use_24h) {
+        return Some(res);
+    }
+    try_eval_time_arithmetic(trimmed, now, local_tz, use_24h)
+}
+
+fn format_civil_time_hm(t: CivilTime, use_24h: bool) -> String {
+    if use_24h {
+        t.format_hh_mm()
+    } else {
+        let period = if t.hour < 12 { "AM" } else { "PM" };
+        let h12 = match t.hour % 12 {
+            0 => 12,
+            v => v,
+        };
+        format!("{h12}:{:02} {period}", t.minute)
+    }
+}
+
+fn format_civil_time_hms(t: CivilTime, use_24h: bool) -> String {
+    if use_24h {
+        t.to_string()
+    } else {
+        let period = if t.hour < 12 { "AM" } else { "PM" };
+        let h12 = match t.hour % 12 {
+            0 => 12,
+            v => v,
+        };
+        format!("{h12}:{:02}:{:02} {period}", t.minute, t.second)
+    }
+}
+
+fn format_floating_local(fl: FloatingLocal, use_24h: bool) -> String {
+    if use_24h {
+        fl.to_string()
+    } else {
+        format!("{} {}", fl.date(), format_civil_time_hms(fl.time(), false))
+    }
+}
+
+fn try_eval_unix(
+    trimmed: &str,
+    now: AbsoluteInstant,
+    local_tz: &str,
+    use_24h: bool,
+) -> Option<TimeMathResult> {
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     if parts.len() != 2 {
         return None;
@@ -134,7 +198,12 @@ fn try_eval_unix(trimmed: &str, now: AbsoluteInstant, local_tz: &str) -> Option<
 
     let utc = convert_instant(instant, "UTC").ok()?.local;
     let local = convert_instant(instant, local_tz).ok()?;
-    let display = format!("{utc} UTC | {} {}", local.local, local.abbreviation);
+    let display = format!(
+        "{} UTC | {} {}",
+        format_floating_local(utc, use_24h),
+        format_floating_local(local.local, use_24h),
+        local.abbreviation
+    );
     let detail = format!(
         "Unix {}s | {} ({})",
         instant.utc_ms().div_euclid(1_000),
@@ -198,6 +267,7 @@ fn try_eval_timezone_conversion(
     trimmed: &str,
     now: AbsoluteInstant,
     local_tz: &str,
+    use_24h: bool,
 ) -> Option<TimeMathResult> {
     // Split on case-insensitive ` to ` or ` in `.
     let lower = trimmed.to_ascii_lowercase();
@@ -249,7 +319,7 @@ fn try_eval_timezone_conversion(
     };
 
     let converted = convert_instant_with_reference(instant, &target_tz, &source_tz).ok()?;
-    let hh_mm = converted.local.time().format_hh_mm();
+    let hh_mm = format_civil_time_hm(converted.local.time(), use_24h);
     let day_suffix = match converted.day_delta {
         d if d > 0 => format!(" (+{d}d)"),
         d if d < 0 => format!(" ({d}d)"),
@@ -259,7 +329,7 @@ fn try_eval_timezone_conversion(
     let display = format!("{hh_mm} {}{day_suffix}", converted.abbreviation);
     let detail = format!(
         "{} {} ({}) from {source_tz}",
-        converted.local,
+        format_floating_local(converted.local, use_24h),
         converted.tz_id,
         format_utc_offset(converted.utc_offset_seconds)
     );
@@ -276,6 +346,7 @@ fn try_eval_time_arithmetic(
     trimmed: &str,
     now: AbsoluteInstant,
     local_tz: &str,
+    use_24h: bool,
 ) -> Option<TimeMathResult> {
     let (lhs, op_sign, rhs) = split_binary_time_op(trimmed)?;
 
@@ -306,8 +377,8 @@ fn try_eval_time_arithmetic(
             display,
             detail: format!(
                 "Duration from {} to {}",
-                other_time.format_hh_mm(),
-                base_time.format_hh_mm()
+                format_civil_time_hm(other_time, use_24h),
+                format_civil_time_hm(base_time, use_24h)
             ),
             value: TimeMathValue::DurationMinutes(diff_mins),
         });
@@ -326,9 +397,9 @@ fn try_eval_time_arithmetic(
     };
 
     let base_fmt = if result_time.second == 0 && base_time.second == 0 {
-        result_time.format_hh_mm()
+        format_civil_time_hm(result_time, use_24h)
     } else {
-        result_time.to_string()
+        format_civil_time_hms(result_time, use_24h)
     };
     let display = match day_delta {
         0 => base_fmt,
@@ -336,7 +407,10 @@ fn try_eval_time_arithmetic(
         d => format!("{base_fmt} ({d}d)"),
     };
     let op_char = if op_sign > 0 { '+' } else { '-' };
-    let detail = format!("{} {op_char} {rhs}", base_time.format_hh_mm());
+    let detail = format!(
+        "{} {op_char} {rhs}",
+        format_civil_time_hm(base_time, use_24h)
+    );
 
     Some(TimeMathResult {
         kind: TimeMathKind::TimeArithmetic,

@@ -129,57 +129,107 @@ fn settings_wiring_12h_clock_strict_offline_ui_scale_font_size_icon_and_auto_loc
     let mut app = start_desktop();
     app.wait_for("Today")?;
 
-    // Open dedicated Settings: Theme, Overall UI Scale, App Font Size, and 7-Icon Switcher.
+    // Open dedicated Settings: EcclesiaPDF-style compact dropdowns & numeric stepper boxes.
     app.press("label:Settings")?;
     app.wait_for("Appearance & Icon")?;
-    app.press("label:Theme Forge")?;
-    app.wait_for("Forge")?;
-    app.press("label:Theme Dracula")?;
-    app.wait_for("Active: Dracula")?;
-    app.press("label:Theme Material")?;
-    app.wait_for("Active: Material")?;
-    app.press("100%")?;
-    app.press("+5%")?;
-    app.wait_for("105%")?;
-    app.press("100%")?;
-    app.press("14 pt")?;
-    app.press("A+")?;
-    app.wait_for("15 pt")?;
-    app.press("14 pt")?;
-    app.press("label:Theme Paper")?;
-    app.press("label:App Icon Meridian Hourglass")?;
-    app.wait_for("Active: Meridian Hourglass")?;
-    app.press("label:App Icon Swiss Chronometer")?;
-    app.wait_for("Active: Swiss Chronometer")?;
 
-    // Schedule & Clocks: switch to 12-Hour clock format and Sunday week start.
+    // Color Theme dropdown: test Quiet Light, Quiet Dark, Dracula, Material, and back to Paper.
+    app.press("label:Color Theme")?;
+    app.press("label:Theme Quiet Light")?;
+    app.wait_for("Quiet Light")?;
+    app.press("label:Color Theme")?;
+    app.press("label:Theme Quiet Dark")?;
+    app.wait_for("Quiet Dark")?;
+    app.press("label:Color Theme")?;
+    app.press("label:Theme Dracula")?;
+    app.wait_for("Dracula")?;
+    app.press("label:Color Theme")?;
+    app.press("label:Theme Material")?;
+    app.wait_for("Material")?;
+    app.press("label:Color Theme")?;
+    app.press("label:Theme Paper")?;
+    app.wait_for("Paper")?;
+
+    // Compact numeric entry + stepper controls: UI Scale, App Font Size, and Sidebar Icon Size (24px default).
+    app.press("label:Increase Overall App UI Scale")?;
+    app.wait_for("105")?;
+    app.press("label:Decrease Overall App UI Scale")?;
+    app.wait_for("100")?;
+    app.press("label:Increase App Font Size")?;
+    app.wait_for("15")?;
+    app.press("label:Decrease App Font Size")?;
+    app.wait_for("14")?;
+    app.wait_for("24")?;
+    app.press("label:Increase Sidebar Icon Size")?;
+    app.wait_for("26")?;
+    app.press("label:Decrease Sidebar Icon Size")?;
+    app.wait_for("24")?;
+
+    // Tickmark Style dropdown: switch Rounded Box -> Circular -> Rounded Box.
+    app.press("label:Tickmark Style")?;
+    app.press("label:Tickmark Circular")?;
+    app.wait_for("Circular")?;
+    app.press("label:Tickmark Style")?;
+    app.press("label:Tickmark Rounded Box")?;
+    app.wait_for("Rounded Box")?;
+
+    // Compact App Icon dropdown (12 icons, 26x26 previews).
+    app.press("label:App Icon")?;
+    app.press("label:App Icon Meridian Hourglass")?;
+    app.wait_for("Meridian Hourglass")?;
+    app.press("label:App Icon")?;
+    app.press("label:App Icon Swiss Chronometer")?;
+    app.wait_for("Swiss Chronometer")?;
+
+    // Schedule & Clocks: switch to 12-Hour clock format and Sunday week start via dropdowns.
     app.press("label:Settings section Schedule & Clocks")?;
+    app.press("label:Clock Display Format")?;
     app.press("12-Hour (2:30 PM)")?;
+    app.press("label:First Day of Week")?;
     app.press("Sunday")?;
 
-    // Privacy & Security: enable Strict Offline Mode and 5 min auto-lock.
+    // Privacy & Security: enable Strict Offline Mode and set 5 min auto-lock via compact clear + number box.
     app.press("label:Settings section Privacy & Security")?;
     app.press("Strict Offline")?;
-    app.press("5 min")?;
+    app.press("label:Clear Auto-Lock Vault Timeout")?;
+    app.type_text("label:Auto-Lock Vault Timeout", "5")?;
     app.press("Close")?;
 
-    // Verify 12-Hour AM/PM format is live in World Clock.
+    // Verify 12-Hour AM/PM format is live EVERYWHERE:
+    // 1. Today (time blocks + Now badge + NLP Quick-Add time preview)
+    app.wait_for("text:/AM|PM/")?;
+    app.type_text(
+        "text:Add task with natural language (e.g. Review sermon every fri 9am !p1 #work ~30m)",
+        "Client sync 14:00-15:30",
+    )?;
+    app.wait_for("Time: 2:00 PM–3:30 PM")?;
+
+    // 2. World Clock, Overlap Scrubber & Desk Clock Split-Flap
     app.press("label:World Clock")?;
+    app.wait_for("2:00 PM UTC")?;
+    app.wait_for("text:/AM|PM/")?;
+    app.press("Desk Clock")?;
+    app.press("Split-Flap Flip")?;
     app.wait_for("text:/AM|PM/")?;
 
-    // Verify Strict Offline Mode blocks outbound sync cycles in Vault & Sync.
+    // 3. Analytics Peak Productivity Histogram
+    app.press("label:Analytics")?;
+    app.wait_for("Focused minutes attributed per local hour (12 AM..11 PM)")?;
+    app.wait_for("12p")?;
+
+    // 4. Verify Strict Offline Mode blocks outbound sync cycles in Vault & Sync.
     app.press("label:Vault & Sync")?;
     app.wait_for("Strict Offline Mode")?;
     app.press("Run Encrypted Sync Cycle")?;
     app.wait_for("text:/SYNC BLOCKED/")?;
 
-    // Verify Command Palette + Live Time Math still work cleanly.
+    // 5. Verify Command Palette + Live Time Math obeys 12-Hour format (`09:15 + 3h 45m` -> `1:00 PM`).
     app.press("label:Open Command Palette")?;
     app.type_text(
         "text:Jump to view, switch theme, or compute time math (e.g. 09:15 + 3h 45m)...",
         "09:15 + 3h 45m",
     )?;
-    app.wait_for("text:13:00")?;
+    app.wait_for("text:1:00 PM")?;
     app.press("Close")?;
 
     // Verify Auto-Lock engages automatically after 6 minutes (> 5 min timeout) of inactivity.
@@ -223,22 +273,22 @@ fn every_keyboard_shortcut_works_end_to_end() -> Result<(), String> {
     app.wait_for_gone("Jump to Workspace", gone_timeout)?;
 
     app.press_key("mod+=")?;
-    app.wait_for("105%")?;
+    app.wait_for("105")?;
     app.press_key("mod+shift+=")?;
-    app.wait_for("110%")?;
+    app.wait_for("110")?;
     app.press_key("mod+-")?;
-    app.wait_for("105%")?;
+    app.wait_for("105")?;
     app.press_key("mod+0")?;
-    app.wait_for("100%")?;
+    app.wait_for("100")?;
 
     app.press_key("mod+alt+=")?;
-    app.wait_for("15 pt")?;
+    app.wait_for("15")?;
     app.press_key("mod+alt+shift+=")?;
-    app.wait_for("16 pt")?;
+    app.wait_for("16")?;
     app.press_key("mod+alt+-")?;
-    app.wait_for("15 pt")?;
+    app.wait_for("15")?;
     app.press_key("mod+alt+0")?;
-    app.wait_for("14 pt")?;
+    app.wait_for("14")?;
 
     // Escape closes Settings cleanly.
     app.press_key("escape")?;
@@ -292,5 +342,134 @@ fn every_keyboard_shortcut_works_end_to_end() -> Result<(), String> {
     app.press_key("mod+shift+l")?;
     app.wait_for_gone("Ecclesia Vault Locked", gone_timeout)?;
     app.wait_for("Today's Slate")?;
+    Ok(())
+}
+
+#[test]
+fn work_time_suite_w1_w4_analytics_local_tz_stopwatch_and_tango_icons() -> Result<(), String> {
+    let mut app = start_desktop();
+    app.wait_for("Today")?;
+
+    // 1. Open Work Time via global Ctrl/Cmd+Shift+W shortcut.
+    app.press_key("mod+shift+w")?;
+    app.wait_for("Live Work Shift Clock")?;
+    app.wait_for("1-Click Work Favorites")?;
+
+    // 2. Live Work Clock: Punch In -> sidebar indicator -> Pause Break -> Resume Work -> Clock Out.
+    app.press("Punch In")?;
+    app.wait_for("Shift Active")?;
+    app.wait_for("label:Jump to Active Work Clock")?;
+    app.fast_forward(Duration::from_secs(10 * 60))?;
+    app.press("Pause Break")?;
+    app.wait_for("On Break")?;
+    app.fast_forward(Duration::from_secs(2 * 60))?;
+    app.press("Resume Work")?;
+    app.wait_for("Shift Active")?;
+    app.fast_forward(Duration::from_secs(5 * 60))?;
+    app.press("Clock Out")?;
+    app.wait_for("text:/Clocked out and logged/")?;
+
+    // 3. Manual Time Entry CRUD (add + split).
+    app.type_text(
+        "text:Work notes (e.g. Client architecture review)...",
+        "Client W1-W4 design review",
+    )?;
+    app.type_text("text:Tags (e.g. dev, overtime)", "overtime")?;
+    app.press("Add Time Entry")?;
+    app.wait_for("text:/Client W1-W4 design review/")?;
+    app.press("Split >> nth=0")?;
+    app.wait_for("text:/Split time entry 50\\/50/")?;
+
+    // 4. Weekly Timesheet Grid: quick +30m cell add + overtime delta.
+    app.press("label:Timesheet Grid")?;
+    app.wait_for("Weekly Timesheet Grid")?;
+    app.wait_for("text:/Weekly Overtime Delta:/")?;
+    app.press("+30m >> nth=0")?;
+    app.press("Prev Week")?;
+    app.press("This Week")?;
+
+    // 5. Overtime & Leave: balance bank, auto-break rule, PTO leave, milestone pace.
+    app.press("label:Overtime & Leave")?;
+    app.wait_for("Cumulative Bank")?;
+    app.wait_for("Milestone Work-Pace Calculator")?;
+    app.press("label:Auto-Break Deduction")?;
+    app.type_text(
+        "text:Leave note (e.g. Family Vacation, Bank Holiday)...",
+        "Winter Retreat PTO",
+    )?;
+    app.press("Add Leave")?;
+    app.wait_for("Winter Retreat PTO")?;
+
+    // 6. Clients, Budgets, Tag Modifiers, Expenses & Invoice Lock (via compact dropdowns).
+    app.press("label:Clients & Billing")?;
+    app.wait_for("Workspace Currency & Billing Rounding")?;
+    app.press("label:Billing Currency")?;
+    app.press("label:EUR")?;
+    app.press("label:Billing Currency")?;
+    app.press("label:USD")?;
+    app.press("label:Rounding Increment")?;
+    app.press("label:15m")?;
+    app.press("label:Rounding Direction")?;
+    app.press("label:Up")?;
+    app.type_text("text:Client name (e.g. Acme Corp)...", "Veritas Labs")?;
+    app.press("Add Client")?;
+    app.wait_for("Veritas Labs")?;
+    app.type_text("text:Tag (e.g. weekend)", "weekend")?;
+    app.press("Add Modifier")?;
+    app.wait_for("#weekend")?;
+    app.type_text(
+        "text:Expense description (e.g. Cloud Hosting, Travel)...",
+        "Offline HSM Backup",
+    )?;
+    app.press("Add Expense")?;
+    app.wait_for("Offline HSM Backup")?;
+    app.press("Lock Unbilled as Invoice")?;
+    app.wait_for("text:/Locked .* unbilled billable entries under INV-2026-001/")?;
+    app.press("Copy HTML Timesheet")?;
+    app.wait_for("text:/Copied printable HTML timesheet/")?;
+
+    // 7. Activity Timeline & Focus Quality (strictly OFF by default -> opt-in -> sample -> convert).
+    app.press("label:Activity & Focus")?;
+    app.wait_for("Watcher OFF · Privacy First")?;
+    app.wait_for("On-Device Focus Quality & Anti-Burnout Score")?;
+    app.press("Enable Activity Watcher")?;
+    app.wait_for("Watcher ON · 100% Local Encrypted")?;
+    app.press("Record Activity Sample")?;
+    app.wait_for("Convert to Time Entry")?;
+    app.press("Convert to Time Entry >> nth=0")?;
+    app.wait_for("text:/Converted local activity cluster to Time Log entry/")?;
+
+    // 8. Upgraded Analytics: local TZ, 365 heatmap, filters, Focus Quality KPI, HTML export & Copy.
+    app.press("label:Analytics")?;
+    app.wait_for("365-Day Activity Heatmap")?;
+    app.wait_for("Focus Quality")?;
+    app.wait_for("text:/Local/")?;
+    app.press("label:Today >> nth=1")?;
+    app.press("label:This Week")?;
+    app.press("label:Billable Only")?;
+    app.press("label:All Time")?;
+    app.press("label:Billable Only")?;
+    app.press("label:HTML Timesheet")?;
+    app.press("Copy to Clipboard")?;
+    app.wait_for("text:/Copied HTML Timesheet export/")?;
+
+    // 9. Stopwatch Save to Time Log.
+    app.press("label:Stopwatch")?;
+    app.wait_for("Precision Stopwatch")?;
+    app.press("Start")?;
+    app.fast_forward(Duration::from_secs(120))?;
+    app.press("Save to Time Log")?;
+    app.wait_for("text:/Saved .* stopwatch session to Time Log/")?;
+
+    // 10. Settings: verify compact 12-icon dropdown including Tango Desktop Editions (5).
+    app.press("label:Settings")?;
+    app.press("label:App Icon")?;
+    app.wait_for("Tango Desktop Editions (5)")?;
+    app.press("label:App Icon Tango Clock & Calendar")?;
+    app.wait_for("Tango Clock & Calendar")?;
+    app.press("label:App Icon")?;
+    app.press("label:App Icon Swiss Chronometer")?;
+    app.wait_for("Swiss Chronometer")?;
+    app.press("Close")?;
     Ok(())
 }

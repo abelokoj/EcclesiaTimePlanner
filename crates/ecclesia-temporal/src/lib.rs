@@ -20,7 +20,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use civil::{CivilDate, CivilTime, Weekday};
-pub use math::{TimeMathKind, TimeMathResult, TimeMathValue, evaluate_time_math};
+pub use math::{
+    TimeMathKind, TimeMathResult, TimeMathValue, evaluate_time_math, evaluate_time_math_with_clock,
+};
 pub use nlp::{
     ByteSpan, HighlightToken, ParsedTaskInput, ReminderSpec, TaskPriority, TimeRange, TokenKind,
     parse_task_input, parse_task_input_with_escaped,
@@ -37,9 +39,10 @@ pub use solar::{
 pub use timezone::{
     CityHourSlice, DstAdjustment, DstDirection, DstResolution, DstTransitionInfo, OverlapHourSlice,
     OverlapQuality, PinnedCity, WorkingBand, WorkingHours, WorldClockReading, WorldOverlapStrip,
-    convert_instant, convert_instant_with_reference, format_multi_tz_meeting, format_utc_offset,
-    instant_to_local, is_valid_timezone, resolve_floating, resolve_timezone_alias,
-    system_timezone_id, upcoming_dst_transition, world_overlap_strip,
+    convert_instant, convert_instant_with_reference, format_multi_tz_meeting,
+    format_multi_tz_meeting_with_clock, format_utc_offset, instant_to_local, is_valid_timezone,
+    resolve_floating, resolve_timezone_alias, system_timezone_id, upcoming_dst_transition,
+    world_overlap_strip,
 };
 
 /// An immutable point in physical time measured in UTC milliseconds since the

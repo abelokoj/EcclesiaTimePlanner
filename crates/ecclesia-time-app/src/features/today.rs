@@ -21,7 +21,7 @@ use crate::ui::{
         BadgeTone, ButtonTone, TaskRowSpec, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab,
         ec_progress_bar, ec_task_row,
     },
-    format_minute_clock,
+    format_clock_hm, format_minute_clock,
     icons::{IconKind, icon},
     theme::radius,
 };
@@ -383,15 +383,19 @@ fn nlp_quick_add_card(store: AppStore) -> impl IntoElement {
                 ));
             }
             if let Some(range) = parsed.time_range {
+                let use_24h = store.use_24h_clock.get();
                 let label = match range.end {
                     Some(end) => {
                         format!(
                             "Time: {}–{}",
-                            range.start.format_hh_mm(),
-                            end.format_hh_mm()
+                            format_clock_hm(range.start.hour, range.start.minute, use_24h),
+                            format_clock_hm(end.hour, end.minute, use_24h)
                         )
                     }
-                    None => format!("Time: {}", range.start.format_hh_mm()),
+                    None => format!(
+                        "Time: {}",
+                        format_clock_hm(range.start.hour, range.start.minute, use_24h)
+                    ),
                 };
                 pills = pills.child(ec_badge(store.theme, BadgeTone::Accent, label));
             }
@@ -726,24 +730,41 @@ fn timeline_and_dial_column(store: AppStore) -> impl IntoElement {
                                         .text_color(move || store.theme.get().palette().ink),
                                 ),
                         )
-                        .child(dynamic(move || {
-                            let blocks = store.time_blocks.get();
-                            let conflicts =
-                                detect_conflicts(&blocks, ConflictScope::IncludeBuffers);
-                            if conflicts.is_empty() {
-                                view().child(ec_badge(
-                                    store.theme,
-                                    BadgeTone::Success,
-                                    "0 conflicts",
-                                ))
-                            } else {
-                                view().child(ec_badge(
-                                    store.theme,
-                                    BadgeTone::Danger,
-                                    format!("{} conflict(s)", conflicts.len()),
-                                ))
-                            }
-                        })),
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(ec_badge(store.theme, BadgeTone::Accent, move || {
+                                    let local = instant_to_local(store.clock_now.get());
+                                    format!(
+                                        "Now {}",
+                                        format_clock_hm(
+                                            local.hour,
+                                            local.minute,
+                                            store.use_24h_clock.get()
+                                        )
+                                    )
+                                }))
+                                .child(dynamic(move || {
+                                    let blocks = store.time_blocks.get();
+                                    let conflicts =
+                                        detect_conflicts(&blocks, ConflictScope::IncludeBuffers);
+                                    if conflicts.is_empty() {
+                                        view().child(ec_badge(
+                                            store.theme,
+                                            BadgeTone::Success,
+                                            "0 conflicts",
+                                        ))
+                                    } else {
+                                        view().child(ec_badge(
+                                            store.theme,
+                                            BadgeTone::Danger,
+                                            format!("{} conflict(s)", conflicts.len()),
+                                        ))
+                                    }
+                                })),
+                        ),
                 )
                 .child(
                     view()

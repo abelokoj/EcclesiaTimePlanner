@@ -329,16 +329,30 @@ fn complete_or_advance_focus(store: AppStore) {
         let end_ms = now.utc_ms();
         let actual_ms = i64::try_from(log.actual_ms.max(60_000)).unwrap_or(60_000);
         let start_ms = end_ms.saturating_sub(actual_ms);
+        let project_id = log
+            .task_id
+            .and_then(|tid| {
+                store
+                    .task_graph
+                    .with_untracked(|g| g.task(tid).and_then(|t| t.project_id))
+            })
+            .or(Some(10));
+        let (billable, client_id, rate) = store.resolve_project_billable_rate(project_id, None);
+        let notes = log.intention.clone();
         store.time_logs.update(|entries| {
             entries.push(TimeLogEntry {
                 id: log_id,
                 task_id: log.task_id,
-                project_id: Some(10),
+                project_id,
                 tags: vec!["focus".to_owned()],
                 start_utc_ms: start_ms,
                 end_utc_ms: end_ms,
-                billable_cents_per_hour: None,
+                billable_cents_per_hour: rate,
                 source: TimeLogSource::Pomodoro,
+                notes,
+                billable,
+                client_id,
+                ..TimeLogEntry::default()
             });
         });
         store.focus_logs.update(|logs| logs.push(log));

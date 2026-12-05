@@ -3,12 +3,97 @@
 //! Never uses raw emoji or Unicode characters as GUI icons.
 
 use std::f32::consts::TAU;
+use std::sync::OnceLock;
 
 use nsh_core::{
     canvas::{LineCap, LineJoin},
-    element::Hsla,
+    element::{AdaptiveColor, Hsla},
     prelude::*,
 };
+
+use super::{TickmarkShape, current_tickmark_shape};
+
+/// Bold calligraphic checkmark SVG applied everywhere a tickmark appears in the app.
+const TICKMARK_SVG: &[u8] = include_bytes!("../../assets/icons/tickmark.svg");
+
+/// Minimal pure-Rust Base64 encoder for embedding static SVG data URIs with zero extra crates.
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Returns the cached `data:image/svg+xml;base64,...` URI for the app-wide tickmark SVG.
+pub(crate) fn tickmark_svg_uri() -> String {
+    static URI: OnceLock<String> = OnceLock::new();
+    URI.get_or_init(|| format!("data:image/svg+xml;base64,{}", encode_base64(TICKMARK_SVG)))
+        .clone()
+}
+
+/// Renders the bold app-wide SVG tickmark glyph at `size_px`, tinted reactively with `tint`.
+pub(crate) fn tickmark_glyph(
+    size_px: f32,
+    tint: impl Fn() -> Hsla + Copy + 'static,
+) -> impl IntoElement {
+    image(tickmark_svg_uri())
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .object_fit(ResizeMode::Contain)
+        .tint_color(move || AdaptiveColor::from(tint()))
+}
+
+/// Renders a crisp, generously sized tickmark container (`RoundedBox` or `Circular`)
+/// displaying the app-wide bold SVG tickmark when `checked()` is `true`.
+pub(crate) fn tickmark_indicator(
+    box_size: f32,
+    shape: impl Fn() -> TickmarkShape + Copy + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    border_color: impl Fn() -> Hsla + Copy + 'static,
+    fill_color: impl Fn() -> Hsla + Copy + 'static,
+    glyph_color: impl Fn() -> Hsla + Copy + 'static,
+) -> impl IntoElement {
+    let glyph_px = (box_size * 0.66).max(14.0);
+    view()
+        .w(px(box_size))
+        .h(px(box_size))
+        .flex_shrink(0.0)
+        .rounded(move || px(shape().corner_radius(box_size)))
+        .items_center()
+        .justify_center()
+        .border_2()
+        .border_color(border_color)
+        .bg(fill_color)
+        .child(when(checked, move || tickmark_glyph(glyph_px, glyph_color)))
+}
+
+/// Renders a filled active tickmark badge (`20×20 px`) honoring the user's current
+/// [`TickmarkShape`] (`RoundedBox` or `Circular`) for dropdowns and completed rows.
+pub(crate) fn tickmark_badge(
+    box_size: f32,
+    fill: impl Fn() -> Hsla + Copy + 'static,
+    glyph: impl Fn() -> Hsla + Copy + 'static,
+) -> impl IntoElement {
+    tickmark_indicator(box_size, current_tickmark_shape, || true, fill, fill, glyph)
+}
 
 /// Icon glyphs used across Ecclesia Time Planner's chrome and controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,8 +110,6 @@ pub(crate) enum IconKind {
     Flame,
     /// Bar-chart emblem (Analytics).
     BarChart,
-    /// Crisp checkmark tick.
-    Check,
     /// Shield emblem (Zero-Knowledge Security / Vault & Sync).
     Shield,
     /// Search / Command Palette magnifier.
@@ -41,6 +124,10 @@ pub(crate) enum IconKind {
     Globe,
     /// Settings sliders / gear (Settings).
     Settings,
+    /// Work briefcase (Work Time & Timesheets).
+    Briefcase,
+    /// Compact downward chevron for EcclesiaPDF-style dropdown triggers.
+    ChevronDown,
 }
 
 /// Draws a crisp `size × size` vector line icon tinted with `stroke`.
@@ -125,12 +212,6 @@ pub(crate) fn icon(
                 .line_to(10.0 * s, 5.0 * s)
                 .move_to(15.0 * s, 16.0 * s)
                 .line_to(15.0 * s, 8.0 * s)
-                .stroke(),
-            IconKind::Check => p
-                .begin_path()
-                .move_to(4.8 * s, 10.4 * s)
-                .line_to(8.4 * s, 14.0 * s)
-                .line_to(15.4 * s, 6.4 * s)
                 .stroke(),
             IconKind::Shield => p
                 .begin_path()
@@ -226,6 +307,30 @@ pub(crate) fn icon(
                 .line_to(3.4 * s, 10.0 * s)
                 .move_to(16.6 * s, 10.0 * s)
                 .line_to(18.2 * s, 10.0 * s)
+                .stroke(),
+            IconKind::Briefcase => p
+                .begin_path()
+                .move_to(3.0 * s, 7.2 * s)
+                .line_to(17.0 * s, 7.2 * s)
+                .line_to(17.0 * s, 16.4 * s)
+                .line_to(3.0 * s, 16.4 * s)
+                .close_path()
+                .stroke()
+                .begin_path()
+                .move_to(7.4 * s, 7.2 * s)
+                .line_to(7.4 * s, 4.6 * s)
+                .line_to(12.6 * s, 4.6 * s)
+                .line_to(12.6 * s, 7.2 * s)
+                .stroke()
+                .begin_path()
+                .move_to(3.0 * s, 11.4 * s)
+                .line_to(17.0 * s, 11.4 * s)
+                .stroke(),
+            IconKind::ChevronDown => p
+                .begin_path()
+                .move_to(5.4 * s, 7.6 * s)
+                .line_to(10.0 * s, 12.6 * s)
+                .line_to(14.6 * s, 7.6 * s)
                 .stroke(),
         }
     })

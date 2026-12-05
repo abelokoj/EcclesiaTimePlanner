@@ -6,7 +6,7 @@
 
 use ecclesia_clocks::FocusPreset;
 use ecclesia_temporal::{
-    math::{TimeMathKind, evaluate_time_math},
+    math::{TimeMathKind, evaluate_time_math_with_clock},
     system_timezone_id,
 };
 use nsh_base::button;
@@ -24,6 +24,7 @@ const fn nav_icon(section: NavSection) -> IconKind {
     match section {
         NavSection::Today => IconKind::Clock,
         NavSection::Tasks => IconKind::CheckSquare,
+        NavSection::WorkTime => IconKind::Briefcase,
         NavSection::Focus => IconKind::Target,
         NavSection::Timers => IconKind::Timer,
         NavSection::Alarms => IconKind::Bell,
@@ -57,7 +58,14 @@ fn execute_query_submit(store: AppStore, raw: &str) {
 
     // Keep the overlay open when the user submits a valid time-math expression.
     let local_tz = system_timezone_id();
-    if evaluate_time_math(&query, store.clock_now.get(), &local_tz).is_some() {
+    if evaluate_time_math_with_clock(
+        &query,
+        store.clock_now.get(),
+        &local_tz,
+        store.use_24h_clock.get_untracked(),
+    )
+    .is_some()
+    {
         return;
     }
 
@@ -100,6 +108,10 @@ fn execute_query_submit(store: AppStore, raw: &str) {
 
     if query.contains("pomodoro") || query.contains("25m") {
         start_pomodoro_and_close(store);
+    } else if query.contains("punch") || query.contains("shift") || query.contains("timesheet") {
+        store.section.set(NavSection::WorkTime);
+        store.command_query.set(String::new());
+        store.command_open.set(false);
     } else if query.contains("lock") {
         store.vault_locked.set(true);
         store.command_query.set(String::new());
@@ -185,8 +197,9 @@ fn time_math_banner(store: AppStore) -> impl IntoElement {
     dynamic(move || {
         let query = store.command_query.get();
         let now = store.clock_now.get();
+        let use_24h = store.use_24h_clock.get();
         let local_tz = system_timezone_id();
-        let result = evaluate_time_math(&query, now, &local_tz)?;
+        let result = evaluate_time_math_with_clock(&query, now, &local_tz, use_24h)?;
 
         Some(
             view()
@@ -266,6 +279,16 @@ fn quick_actions_row(store: AppStore) -> impl IntoElement {
                 .child(ec_button(
                     theme,
                     ButtonTone::Secondary,
+                    "Open Work Time",
+                    move || {
+                        store.section.set(NavSection::WorkTime);
+                        store.command_query.set(String::new());
+                        store.command_open.set(false);
+                    },
+                ))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
                     "Open Settings",
                     move || {
                         store.command_query.set(String::new());
@@ -301,7 +324,13 @@ fn navigation_grid(store: AppStore) -> impl IntoElement {
             let query = store.command_query.get().trim().to_ascii_lowercase();
             let local_tz = system_timezone_id();
             let is_math = !query.is_empty()
-                && evaluate_time_math(&query, store.clock_now.get(), &local_tz).is_some();
+                && evaluate_time_math_with_clock(
+                    &query,
+                    store.clock_now.get(),
+                    &local_tz,
+                    store.use_24h_clock.get_untracked(),
+                )
+                .is_some();
 
             let mut sections: Vec<NavSection> = NavSection::all().into_iter().collect();
             if !query.is_empty() && !is_math {

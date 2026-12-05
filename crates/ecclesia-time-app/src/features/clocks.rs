@@ -12,7 +12,7 @@ use ecclesia_clocks::{
 };
 use ecclesia_temporal::{
     AbsoluteInstant, CivilDate, DstDirection, OverlapQuality, PinnedCity, WorkingBand,
-    convert_instant, format_multi_tz_meeting, format_utc_offset, is_valid_timezone,
+    convert_instant, format_multi_tz_meeting_with_clock, format_utc_offset, is_valid_timezone,
     resolve_timezone_alias, upcoming_dst_transition, world_overlap_strip,
 };
 use ecclesia_time_core::NaiveDay;
@@ -25,7 +25,7 @@ use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
     },
-    format_clock_hm, format_clock_hms,
+    format_clock_hm, format_clock_hms, format_hour_short,
     icons::{IconKind, icon},
     theme::{ThemeId, radius},
 };
@@ -497,8 +497,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
 
 fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
-    let preset_hours: [(u8, &'static str); 4] =
-        [(8, "08:00"), (12, "12:00"), (14, "14:00"), (18, "18:00")];
+    let preset_hours: [u8; 4] = [8, 12, 14, 18];
 
     ec_card(theme)
         .w_full()
@@ -532,7 +531,14 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                         .items_center()
                         .gap(px(8.0))
                         .child(ec_badge(theme, BadgeTone::Accent, move || {
-                            format!("{:02}:00 UTC", store.scrubber_hour_utc.get() % 24)
+                            format!(
+                                "{} UTC",
+                                format_clock_hm(
+                                    store.scrubber_hour_utc.get() % 24,
+                                    0,
+                                    store.use_24h_clock.get()
+                                )
+                            )
                         }))
                         .child(reactive_badge(
                             theme,
@@ -541,7 +547,8 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                         )),
                 ),
         )
-        .child(
+        .child(dynamic(move || {
+            let use_24h = store.use_24h_clock.get();
             view()
                 .flex_row()
                 .flex_wrap()
@@ -557,15 +564,16 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                         .scrubber_hour_utc
                         .update(|h| *h = (*h + 1) % 24);
                 }))
-                .children(preset_hours.into_iter().map(move |(hr, label)| {
+                .children(preset_hours.into_iter().map(move |hr| {
+                    let label = format_clock_hm(hr, 0, use_24h);
                     ec_pill_tab(
                         theme,
                         label,
                         move || (store.scrubber_hour_utc.get() % 24) == hr,
                         move || store.scrubber_hour_utc.set(hr),
                     )
-                })),
-        )
+                }))
+        }))
         .child(overlap_24h_strip(store))
         .child(
             view()
@@ -586,8 +594,13 @@ fn overlap_scrubber_card(store: AppStore) -> impl IntoElement {
                     text(move || {
                         let pinned = to_pinned_cities(store);
                         let instant = scrubbed_utc_instant(store);
-                        format_multi_tz_meeting(instant, 60, &pinned)
-                            .unwrap_or_else(|_| "Add pinned cities to compute meeting overlap".to_owned())
+                        format_multi_tz_meeting_with_clock(
+                            instant,
+                            60,
+                            &pinned,
+                            store.use_24h_clock.get(),
+                        )
+                        .unwrap_or_else(|_| "Add pinned cities to compute meeting overlap".to_owned())
                     })
                     .text_size(crate::ui::fpx(13.0))
                     .font_weight(FontWeight::MEDIUM)
@@ -609,7 +622,7 @@ fn overlap_24h_strip(store: AppStore) -> impl IntoElement {
                 .accessibility_label(format!("Select {hr:02}:00 UTC overlap slot"))
                 .selected(move || (store.scrubber_hour_utc.get() % 24) == hr)
                 .on_press(move || store.scrubber_hour_utc.set(hr))
-                .w(px(34.0))
+                .w(px(36.0))
                 .h(px(34.0))
                 .items_center()
                 .justify_center()
@@ -641,7 +654,7 @@ fn overlap_24h_strip(store: AppStore) -> impl IntoElement {
                         .outline_color(move || theme.get().palette().accent)
                 })
                 .child(
-                    text(format!("{hr:02}"))
+                    text(move || format_hour_short(hr, store.use_24h_clock.get()))
                         .text_size(crate::ui::fpx(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .tabular_nums()
@@ -772,7 +785,9 @@ fn desk_clock_section(
                             .text_color(move || theme.get().palette().ink),
                         )
                         .into_element(),
-                    DeskClockStyle::SplitFlap => flip_clock_display(theme, time_hms).into_element(),
+                    DeskClockStyle::SplitFlap => {
+                        flip_clock_display(theme, time_hms, store.use_24h_clock).into_element()
+                    }
                     DeskClockStyle::MinimalTypographic => text(move || {
                         let (h, m, s) = time_hms();
                         format_clock_hms(h, m, s, store.use_24h_clock.get())

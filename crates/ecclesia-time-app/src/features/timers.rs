@@ -14,6 +14,7 @@ use ecclesia_clocks::{
     stopwatch::{Stopwatch, format_mm_ss_cc},
 };
 use ecclesia_temporal::{AbsoluteInstant, instant_to_local};
+use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
 use crate::audio_playback::play_chime_preset;
@@ -23,7 +24,7 @@ use crate::ui::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
     },
     format_clock_hms,
-    icons::{IconKind, icon},
+    icons::{IconKind, icon, tickmark_badge},
     theme::radius,
 };
 
@@ -780,9 +781,11 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                         .items_center()
                                         .gap(px(10.0))
                                         .child(if is_done {
-                                            icon(IconKind::Check, 14.0, move || {
-                                                theme.get().palette().success
-                                            })
+                                            tickmark_badge(
+                                                24.0,
+                                                move || theme.get().palette().success,
+                                                move || theme.get().palette().on_accent,
+                                            )
                                             .into_element()
                                         } else {
                                             text(format!("{:02}", idx + 1))
@@ -873,6 +876,7 @@ fn reset_routine_runner(
 
 fn stopwatch_panel(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
+    let saved_status: Signal<Option<String>> = signal(None);
 
     view()
         .w_full()
@@ -966,11 +970,63 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                 let _ = sw.record_lap(now, None);
                             });
                         }))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "Save to Time Log",
+                            move || {
+                                let now = now_instant();
+                                store.clock_now.set(now);
+                                let elapsed = store.stopwatch.with_untracked(|sw| sw.elapsed(now));
+                                let elapsed_ms =
+                                    i64::try_from(elapsed.as_millis()).unwrap_or(0);
+                                if elapsed_ms == 0 {
+                                    saved_status.set(Some(
+                                        "Start the stopwatch before saving to Time Log.".to_owned(),
+                                    ));
+                                    return;
+                                }
+                                let duration_ms = elapsed_ms.max(60_000);
+                                let end_ms = now.utc_ms();
+                                let start_ms = end_ms.saturating_sub(duration_ms);
+                                let (billable, client_id, rate) =
+                                    store.resolve_project_billable_rate(Some(10), None);
+                                let lap_count = store.stopwatch.with_untracked(|sw| sw.laps().len());
+                                let entry = TimeLogEntry {
+                                    id: store.alloc_id(),
+                                    task_id: None,
+                                    project_id: Some(10),
+                                    tags: vec!["stopwatch".to_owned()],
+                                    start_utc_ms: start_ms,
+                                    end_utc_ms: end_ms,
+                                    billable_cents_per_hour: rate,
+                                    source: TimeLogSource::Stopwatch,
+                                    notes: format!(
+                                        "Stopwatch session ({}, {lap_count} laps)",
+                                        format_mm_ss_cc(elapsed)
+                                    ),
+                                    billable,
+                                    client_id,
+                                    ..TimeLogEntry::default()
+                                };
+                                let logged_mins = entry.rounded_minutes();
+                                store.time_logs.update(|logs| logs.push(entry));
+                                saved_status.set(Some(format!(
+                                    "Saved {logged_mins}m stopwatch session to Time Log."
+                                )));
+                            },
+                        ))
                         .child(ec_button(theme, ButtonTone::Secondary, "Reset", move || {
                             store.clock_now.set(now_instant());
                             store.stopwatch.update(Stopwatch::reset);
+                            saved_status.set(None);
                         })),
                 )
+                .child(dynamic(move || {
+                    saved_status
+                        .get()
+                        .map(|msg| ec_badge(theme, BadgeTone::Success, msg))
+                }))
                 .child(
                     view()
                         .w_full()

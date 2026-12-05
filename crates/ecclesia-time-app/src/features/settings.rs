@@ -2,19 +2,20 @@
 //!
 //! - Left navigation sidebar (`248 px`) with a `3 px` vertical accent bar on the active
 //!   section, live search input filtering every setting row, and General vs. Advanced groups.
-//! - Right scrollable content pane with section title, summary, and grouped cards of
-//!   hairline-divided rows (label + description on the left, control on the right).
+//! - Right scrollable content pane with section title, summary, and grouped cards (`10 px`
+//!   radius) of hairline-divided rows (label + description on the left, compact dropdown or
+//!   numeric stepper/entry control on the right, `6 px` control radius).
 //! - Opens as a movable native OS window (`WindowKind::Normal`) on desktop so your planner
 //!   stays visible beside Settings; automatically falls back to a centered in-window modal
 //!   dialog when multi-window hosting is unavailable (such as headless tests).
 //! - Every change applies and persists immediately to device-local storage (no Save/Cancel).
 
 use ecclesia_audio::SoundscapePreset;
-use ecclesia_clocks::FocusPreset;
+use ecclesia_clocks::{FocusMode, FocusPreset};
 use ecclesia_time_platform::{
     AppIconGroup, AppIconId, NotificationPrivacy, apply_app_icon, local_app_data_dir,
 };
-use nsh_base::button;
+use nsh_base::{PopoverEvent, button, popover};
 use nsh_core::desktop::WindowKind;
 use nsh_core::element::desktop::{OpenChange, WindowRef, open_window};
 use nsh_core::geometry::percentage;
@@ -23,13 +24,17 @@ use nsh_core::prelude::*;
 
 use crate::state::{AppStore, NavSection};
 use crate::ui::{
-    DEFAULT_FONT_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX,
-    MIN_UI_SCALE_PCT,
-    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_input, ec_pill_tab, ec_theme_chip},
+    DEFAULT_FONT_PX, DEFAULT_SIDEBAR_ICON_SIZE_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX,
+    MAX_SIDEBAR_ICON_SIZE_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX, MIN_SIDEBAR_ICON_SIZE_PX,
+    MIN_UI_SCALE_PCT, TickmarkShape,
+    controls::{
+        BadgeTone, ButtonTone, COMPACT_CONTROL_RADIUS, ec_badge, ec_button, ec_dropdown, ec_input,
+        ec_number_field, ec_optional_number_field, ec_pill_tab,
+    },
     fpx,
-    icons::{IconKind, icon},
-    set_current_font_px,
-    theme::{ThemeId, radius},
+    icons::{IconKind, icon, tickmark_badge, tickmark_indicator},
+    set_current_font_px, set_current_tickmark_shape,
+    theme::ThemeId,
 };
 
 /// Standalone native Settings window dimensions (matching EcclesiaPDF).
@@ -37,22 +42,44 @@ const STANDALONE_WIDTH: f32 = 980.0;
 const STANDALONE_HEIGHT: f32 = 680.0;
 
 /// Modal fallback dimensions when multi-window hosting is unavailable.
-const MODAL_WIDTH: f32 = 940.0;
+const MODAL_WIDTH: f32 = 960.0;
 const MODAL_HEIGHT: f32 = 640.0;
 
 /// Left settings sidebar width (`EcclesiaPDF` `SIDEBAR_WIDTH`).
 const SIDEBAR_WIDTH: f32 = 248.0;
 
+/// Minimum height of each section navigation button in the sidebar (`EcclesiaPDF`).
+const SIDEBAR_ROW_HEIGHT: f32 = 34.0;
+
+/// Corner radius of grouped settings cards (`EcclesiaPDF` `CARD_RADIUS`).
+const CARD_RADIUS: f32 = 10.0;
+
 /// Active left accent bar width (`EcclesiaPDF` `ACCENT_BAR_WIDTH`).
 const ACCENT_BAR_WIDTH: f32 = 3.0;
+
+/// Selectable default focus cadence options for the compact Focus Cadence dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusCadenceOption {
+    Classic,
+    DeepWork,
+    MicroStart,
+    Flowtime,
+}
+
+/// Selectable default ambient soundscape options for the compact Soundscape dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SoundscapeOption {
+    DeepFocus,
+    RainyStudy,
+}
 
 /// Top-level sections in the Settings sidebar, split into General and Advanced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum SettingsSection {
-    /// Runtime themes, overall UI scale, app font size, and all 7 bundled app icons.
+    /// Runtime themes, overall UI scale, app font size, icon sizes, and all 12 bundled app icons.
     #[default]
     Appearance,
-    /// Daily work capacity, 24h/12h clock format, week start, and default focus preset.
+    /// Daily work capacity, 24h/12h clock format, week start, focus cadence, and idle threshold.
     ScheduleAndClocks,
     /// Ambient soundscape presets, completion chimes, and reduced motion.
     FocusAndAudio,
@@ -89,10 +116,10 @@ impl SettingsSection {
     const fn summary(self) -> &'static str {
         match self {
             Self::Appearance => {
-                "Choose a horological theme, adjust overall UI scale and app font size independently, or switch between all 7 bundled app icons."
+                "Choose a horological or Quiet.md theme, tune UI scale, font size, and sidebar icon size, or switch between all 12 bundled app icons."
             }
             Self::ScheduleAndClocks => {
-                "Configure daily capacity limits, clock display format, week start day, and default focus timer cadence."
+                "Configure daily capacity limits, clock display format, week start day, default focus cadence, and idle recovery threshold."
             }
             Self::FocusAndAudio => {
                 "Tune procedural ambient soundscapes, completion chimes, and reduced-motion animations."
@@ -121,16 +148,16 @@ impl SettingsSection {
     const fn search_terms(self) -> &'static str {
         match self {
             Self::Appearance => {
-                "appearance theme paper snow dawn ink nord forge dracula material dark purple teal ui scale zoom font size text app icon chronometer obsidian titanium sandstone brass meridian hourglass"
+                "appearance theme paper snow dawn quiet light quiet dark ink nord forge dracula material dark purple teal ui scale zoom font size text sidebar icon size tickmark checkmark checkbox rounded box circular app icon chronometer obsidian titanium sandstone brass meridian hourglass tango desktop"
             }
             Self::ScheduleAndClocks => {
-                "schedule clock 24 hour 12 hour capacity daily budget week monday sunday focus preset pomodoro flowtime deep work"
+                "schedule clock 24 hour 12 hour am pm capacity daily budget week monday sunday focus preset pomodoro flowtime deep work idle threshold work time"
             }
             Self::FocusAndAudio => {
                 "focus audio soundscape ambient noise rain alpha chimes bell reduced motion animation"
             }
             Self::PrivacyAndSecurity => {
-                "privacy security notification lock screen redact offline mode strict auto lock vault"
+                "privacy security notification lock screen redact offline mode strict auto lock vault activity watcher"
             }
             Self::Shortcuts => "shortcuts keyboard keybindings ctrl cmd command palette zoom",
             Self::Advanced => "advanced data settings json reset defaults vault sync",
@@ -254,7 +281,7 @@ impl SettingsWindow {
                         .h(px(MODAL_HEIGHT))
                         .max_w(percentage(0.96))
                         .max_h(percentage(0.94))
-                        .rounded(px(radius::CARD))
+                        .rounded(px(CARD_RADIUS))
                         .overflow_hidden()
                         .border_1()
                         .border_color(move || theme.get().palette().line)
@@ -291,7 +318,8 @@ fn settings_body(store: AppStore, close: impl Fn() + Copy + 'static) -> View {
         .min_h(px(0.0))
         .child(dynamic(move || {
             let _fs = store.font_size_px.get();
-            settings_sidebar(store, active_section, search_query, close).into_element()
+            let icon_px = f32::from(store.sidebar_icon_size_px.get()).clamp(16.0, 26.0);
+            settings_sidebar(store, active_section, search_query, icon_px, close).into_element()
         }))
         .child(
             view()
@@ -307,6 +335,7 @@ fn settings_body(store: AppStore, close: impl Fn() + Copy + 'static) -> View {
                             .child(dynamic(move || {
                                 let sec = active_section.get();
                                 let _fs = store.font_size_px.get();
+                                let _tm = store.tickmark_shape.get();
                                 section_content(store, sec, close).into_element()
                             })),
                     ),
@@ -318,6 +347,7 @@ fn settings_sidebar(
     store: AppStore,
     active_section: Signal<SettingsSection>,
     search_query: Signal<String>,
+    icon_px: f32,
     close: impl Fn() + Copy + 'static,
 ) -> View {
     let theme = store.theme;
@@ -333,6 +363,7 @@ fn settings_sidebar(
             sec,
             active_section,
             search_query,
+            icon_px,
         ));
     }
     nav_list = nav_list
@@ -350,6 +381,7 @@ fn settings_sidebar(
             sec,
             active_section,
             search_query,
+            icon_px,
         ));
     }
 
@@ -409,8 +441,10 @@ fn sidebar_section_row(
     section: SettingsSection,
     active_section: Signal<SettingsSection>,
     search_query: Signal<String>,
+    icon_px: f32,
 ) -> impl IntoElement {
     let theme = store.theme;
+    let row_h = (icon_px + 14.0).max(SIDEBAR_ROW_HEIGHT);
 
     when(
         move || section.matches_query(&search_query.get()),
@@ -419,14 +453,14 @@ fn sidebar_section_row(
                 .accessibility_label(format!("Settings section {}", section.title()))
                 .selected(move || active_section.get() == section)
                 .on_press(move || active_section.set(section))
-                .min_h(px(36.0))
+                .min_h(px(row_h))
                 .px(px(10.0))
                 .py(px(6.0))
                 .relative()
                 .flex_row()
                 .items_center()
-                .gap(px(9.0))
-                .rounded(px(radius::CONTROL))
+                .gap(px(10.0))
+                .rounded(px(COMPACT_CONTROL_RADIUS))
                 .bg(move || {
                     let p = theme.get().palette();
                     if active_section.get() == section {
@@ -465,7 +499,7 @@ fn sidebar_section_row(
                             }
                         }),
                 )
-                .child(icon(section.icon_kind(), 15.0, move || {
+                .child(icon(section.icon_kind(), icon_px, move || {
                     let p = theme.get().palette();
                     if active_section.get() == section {
                         p.accent
@@ -526,11 +560,11 @@ fn section_content(
     view().w_full().gap(px(20.0)).child(header).child(body)
 }
 
-/// EcclesiaPDF grouped card of hairline-divided setting rows.
+/// EcclesiaPDF grouped card of hairline-divided setting rows (`CARD_RADIUS = 10px`).
 fn settings_group_card(store: AppStore, title: &'static str, rows: Vec<AnyElement>) -> View {
     let theme = store.theme;
     let mut inner = view()
-        .rounded(px(radius::WELL))
+        .rounded(px(CARD_RADIUS))
         .bg(move || theme.get().palette().card)
         .border_1()
         .border_color(move || theme.get().palette().line)
@@ -560,7 +594,7 @@ fn settings_group_card(store: AppStore, title: &'static str, rows: Vec<AnyElemen
         .child(inner)
 }
 
-/// Standard EcclesiaPDF setting row: label + hint on the left, interactive control on the right.
+/// Standard EcclesiaPDF setting row: label + hint on the left, compact interactive control on the right.
 fn setting_row(
     store: AppStore,
     label: &'static str,
@@ -571,7 +605,7 @@ fn setting_row(
     view()
         .w_full()
         .px(px(16.0))
-        .py(px(13.0))
+        .py(px(12.0))
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -599,250 +633,620 @@ fn setting_row(
 }
 
 // ============================================================================
-// 1. Appearance & Icon (Themes, Overall UI Scale, App Font Size, 7 App Icons)
+// 1. Appearance & Icon (EcclesiaPDF compact dropdowns + numeric stepper fields)
 // ============================================================================
+
+/// EcclesiaPDF-style compact Theme dropdown (`h(34.0)` trigger + scrollable `w(240.0)` popover)
+/// with live dual-tone paper/accent swatch dots and active checkmarks for all 10 themes.
+pub(crate) fn theme_dropdown_picker(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let open = signal(false);
+
+    let trigger = button()
+        .accessibility_label("Color Theme")
+        .cursor(Cursor::Pointer)
+        .h(px(34.0))
+        .min_w(px(210.0))
+        .max_w(px(250.0))
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .rounded(px(COMPACT_CONTROL_RADIUS))
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .bg(move || theme.get().palette().paper)
+        .hover(move |s| s.bg(move || theme.get().palette().well))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(dynamic(move || {
+            let current = theme.get();
+            let preview = current.palette();
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    view()
+                        .size(px(14.0))
+                        .flex_shrink(0.0)
+                        .rounded(px(7.0))
+                        .bg(preview.paper)
+                        .border_2()
+                        .border_color(preview.accent),
+                )
+                .child(
+                    text(current.label())
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(fpx(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink),
+                )
+        }))
+        .child(icon(IconKind::ChevronDown, 13.0, move || {
+            theme.get().palette().ink_55
+        }));
+
+    popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(next, _) = *ev {
+                open.set(next);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(4.0))
+        .margin(px(8.0))
+        .trigger(trigger)
+        .child({
+            let list = ThemeId::all()
+                .into_iter()
+                .fold(view().gap(px(2.0)), |col, candidate| {
+                    let preview = candidate.palette();
+                    let selected = move || theme.get() == candidate;
+                    col.child(
+                        button()
+                            .accessibility_label(format!("Theme {}", candidate.label()))
+                            .selected(selected)
+                            .on_press(move || {
+                                let _ = open.try_set(false);
+                                theme.set(candidate);
+                                store.persist_settings();
+                            })
+                            .cursor(Cursor::Pointer)
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .rounded(px(COMPACT_CONTROL_RADIUS))
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if selected() {
+                                    p.accent_soft
+                                } else {
+                                    p.card.opacity(0.0)
+                                }
+                            })
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .focus_visible(move |s| {
+                                s.outline(px(2.0))
+                                    .outline_color(move || theme.get().palette().accent)
+                            })
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        view()
+                                            .size(px(14.0))
+                                            .flex_shrink(0.0)
+                                            .rounded(px(7.0))
+                                            .bg(preview.paper)
+                                            .border_2()
+                                            .border_color(preview.accent),
+                                    )
+                                    .child(
+                                        text(candidate.label())
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(fpx(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || {
+                                                let p = theme.get().palette();
+                                                if selected() { p.accent } else { p.ink }
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex_shrink(0.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .child(when(selected, move || {
+                                        tickmark_badge(
+                                            20.0,
+                                            move || theme.get().palette().accent,
+                                            move || theme.get().palette().on_accent,
+                                        )
+                                    })),
+                            ),
+                    )
+                });
+
+            view()
+                .w(px(240.0))
+                .p(px(6.0))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .bg(move || theme.get().palette().card)
+                .shadow_lg()
+                .child(scroll().max_h(px(280.0)).scrollbar(true).child(list))
+        })
+}
+
+/// EcclesiaPDF-style compact App Icon dropdown picker (`w(330.0)`, `h(38.0)` trigger, `26×26 px`
+/// `ResizeMode::Contain` icon previews, scrollable `max_h(280.0)` popup over all 12 icons).
+pub(crate) fn app_icon_dropdown_picker(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let open = signal(false);
+
+    let trigger = button()
+        .accessibility_label("App Icon")
+        .cursor(Cursor::Pointer)
+        .w(px(330.0))
+        .h(px(38.0))
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .rounded(px(COMPACT_CONTROL_RADIUS))
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .bg(move || theme.get().palette().paper)
+        .hover(move |s| s.bg(move || theme.get().palette().well))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    image(move || store.app_icon.get().tile_data_uri())
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex_shrink(0.0)
+                        .rounded(px(5.0))
+                        .object_fit(ResizeMode::Contain),
+                )
+                .child(
+                    text(move || store.app_icon.get().label())
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(fpx(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink),
+                ),
+        )
+        .child(icon(IconKind::ChevronDown, 13.0, move || {
+            theme.get().palette().ink_55
+        }));
+
+    popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(next, _) = *ev {
+                open.set(next);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(4.0))
+        .margin(px(8.0))
+        .trigger(trigger)
+        .child({
+            let groups = [
+                ("Swiss Chronometers (5)", AppIconGroup::Chronometer),
+                ("Hourglass Editions (2)", AppIconGroup::Hourglass),
+                ("Tango Desktop Editions (5)", AppIconGroup::Tango),
+            ];
+            let mut list = view().gap(px(2.0));
+            for (heading, group) in groups {
+                list = list.child(
+                    view().px(px(10.0)).pt(px(6.0)).pb(px(2.0)).child(
+                        text(heading)
+                            .text_size(fpx(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().ink_55),
+                    ),
+                );
+                for preset in AppIconId::all()
+                    .into_iter()
+                    .filter(|id| id.group() == group)
+                {
+                    let selected = move || store.app_icon.get() == preset;
+                    list = list.child(
+                        button()
+                            .accessibility_label(format!("App Icon {}", preset.label()))
+                            .selected(selected)
+                            .on_press(move || {
+                                let _ = open.try_set(false);
+                                store.app_icon.set(preset);
+                                match apply_app_icon(preset) {
+                                    Ok(report) => {
+                                        store.app_icon_status.set(Some(format!(
+                                            "{}: {}",
+                                            preset.label(),
+                                            report.note.message()
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        store.app_icon_status.set(Some(format!(
+                                            "Saved {} locally; OS update note: {err}",
+                                            preset.label()
+                                        )));
+                                    }
+                                }
+                            })
+                            .cursor(Cursor::Pointer)
+                            .w_full()
+                            .h(px(36.0))
+                            .px(px(10.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .rounded(px(COMPACT_CONTROL_RADIUS))
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if selected() {
+                                    p.accent_soft
+                                } else {
+                                    p.card.opacity(0.0)
+                                }
+                            })
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .focus_visible(move |s| {
+                                s.outline(px(2.0))
+                                    .outline_color(move || theme.get().palette().accent)
+                            })
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        image(preset.tile_data_uri())
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .flex_shrink(0.0)
+                                            .rounded(px(5.0))
+                                            .object_fit(ResizeMode::Contain),
+                                    )
+                                    .child(
+                                        text(preset.label())
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(fpx(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || {
+                                                let p = theme.get().palette();
+                                                if selected() { p.accent } else { p.ink }
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex_shrink(0.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .child(when(selected, move || {
+                                        tickmark_badge(
+                                            20.0,
+                                            move || theme.get().palette().accent,
+                                            move || theme.get().palette().on_accent,
+                                        )
+                                    })),
+                            ),
+                    );
+                }
+            }
+
+            view()
+                .w(px(330.0))
+                .p(px(4.0))
+                .rounded(px(COMPACT_CONTROL_RADIUS))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .bg(move || theme.get().palette().card)
+                .shadow_lg()
+                .child(scroll().max_h(px(280.0)).scrollbar(true).child(list))
+        })
+}
+
+/// EcclesiaPDF-style compact Tickmark Style dropdown (`Rounded Box` vs. `Circular`) with a live
+/// preview of the bold calligraphic SVG tickmark inside each shape option.
+fn tickmark_shape_dropdown_picker(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let open = signal(false);
+
+    let trigger = button()
+        .accessibility_label("Tickmark Style")
+        .cursor(Cursor::Pointer)
+        .h(px(34.0))
+        .min_w(px(195.0))
+        .max_w(px(240.0))
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .rounded(px(COMPACT_CONTROL_RADIUS))
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .bg(move || theme.get().palette().paper)
+        .hover(move |s| s.bg(move || theme.get().palette().well))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(dynamic(move || {
+            let active = store.tickmark_shape.get();
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .flex_1()
+                .min_w(px(0.0))
+                .child(tickmark_indicator(
+                    20.0,
+                    move || active,
+                    || true,
+                    move || theme.get().palette().success,
+                    move || theme.get().palette().success,
+                    move || theme.get().palette().on_accent,
+                ))
+                .child(
+                    text(active.label())
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(fpx(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink),
+                )
+        }))
+        .child(icon(IconKind::ChevronDown, 13.0, move || {
+            theme.get().palette().ink_55
+        }));
+
+    popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(next, _) = *ev {
+                open.set(next);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(4.0))
+        .margin(px(8.0))
+        .trigger(trigger)
+        .child({
+            let list =
+                TickmarkShape::all()
+                    .into_iter()
+                    .fold(view().gap(px(2.0)), |col, candidate| {
+                        let selected = move || store.tickmark_shape.get() == candidate;
+                        col.child(
+                            button()
+                                .accessibility_label(format!("Tickmark {}", candidate.label()))
+                                .selected(selected)
+                                .on_press(move || {
+                                    let _ = open.try_set(false);
+                                    set_current_tickmark_shape(candidate);
+                                    store.tickmark_shape.set(candidate);
+                                    store.persist_settings();
+                                })
+                                .cursor(Cursor::Pointer)
+                                .w_full()
+                                .h(px(36.0))
+                                .px(px(10.0))
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .rounded(px(COMPACT_CONTROL_RADIUS))
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    if selected() {
+                                        p.accent_soft
+                                    } else {
+                                        p.card.opacity(0.0)
+                                    }
+                                })
+                                .hover(move |s| s.bg(move || theme.get().palette().well))
+                                .focus_visible(move |s| {
+                                    s.outline(px(2.0))
+                                        .outline_color(move || theme.get().palette().accent)
+                                })
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(tickmark_indicator(
+                                            20.0,
+                                            move || candidate,
+                                            || true,
+                                            move || theme.get().palette().success,
+                                            move || theme.get().palette().success,
+                                            move || theme.get().palette().on_accent,
+                                        ))
+                                        .child(
+                                            text(candidate.label())
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_size(fpx(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || {
+                                                    let p = theme.get().palette();
+                                                    if selected() { p.accent } else { p.ink }
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .flex_shrink(0.0)
+                                        .items_center()
+                                        .justify_center()
+                                        .child(when(selected, move || {
+                                            tickmark_badge(
+                                                20.0,
+                                                move || theme.get().palette().accent,
+                                                move || theme.get().palette().on_accent,
+                                            )
+                                        })),
+                                ),
+                        )
+                    });
+
+            view()
+                .w(px(220.0))
+                .p(px(4.0))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .bg(move || theme.get().palette().card)
+                .shadow_lg()
+                .child(list)
+        })
+}
 
 fn appearance_section(store: AppStore) -> View {
     let theme = store.theme;
 
-    // Theme row
-    let theme_picker_row = view()
-        .w_full()
-        .p(px(16.0))
-        .gap(px(12.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    view()
-                        .gap(px(2.0))
-                        .child(
-                            text("Color Theme")
-                                .text_size(move || fpx(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme.get().palette().ink),
-                        )
-                        .child(
-                            text("Warm tactile paper & dark horological palettes")
-                                .text_size(move || fpx(12.0))
-                                .text_color(move || theme.get().palette().ink_55),
-                        ),
-                )
-                .child(ec_badge(theme, BadgeTone::Accent, move || {
-                    format!("Active: {}", theme.get().label())
-                })),
-        )
-        .child(
-            view().flex_row().flex_wrap().gap(px(8.0)).children(
-                ThemeId::all()
-                    .into_iter()
-                    .map(move |candidate| ec_theme_chip(theme, candidate)),
-            ),
-        )
-        .into_element();
-
-    // Overall UI Scale row (80% - 140%)
-    let ui_scale_control = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .child(ec_button(
-            theme,
-            ButtonTone::Secondary,
-            "−5%",
-            move || {
-                store.ui_scale_pct.update(|pct| {
-                    *pct = pct
-                        .saturating_sub(5)
-                        .clamp(MIN_UI_SCALE_PCT, MAX_UI_SCALE_PCT);
-                });
-                store.persist_settings();
-            },
-        ))
-        .child(ec_badge(theme, BadgeTone::Accent, move || {
-            format!("{}%", store.ui_scale_pct.get())
-        }))
-        .child(ec_button(theme, ButtonTone::Secondary, "+5%", move || {
-            store.ui_scale_pct.update(|pct| {
-                *pct = pct
-                    .saturating_add(5)
-                    .clamp(MIN_UI_SCALE_PCT, MAX_UI_SCALE_PCT);
-            });
-            store.persist_settings();
-        }))
-        .child(ec_pill_tab(
-            theme,
-            "85%",
-            move || store.ui_scale_pct.get() == 85,
-            move || {
-                store.ui_scale_pct.set(85);
-                store.persist_settings();
-            },
-        ))
-        .child(ec_pill_tab(
-            theme,
-            "100%",
-            move || store.ui_scale_pct.get() == DEFAULT_UI_SCALE_PCT,
-            move || {
-                store.ui_scale_pct.set(DEFAULT_UI_SCALE_PCT);
-                store.persist_settings();
-            },
-        ))
-        .child(ec_pill_tab(
-            theme,
-            "115%",
-            move || store.ui_scale_pct.get() == 115,
-            move || {
-                store.ui_scale_pct.set(115);
-                store.persist_settings();
-            },
-        ))
-        .child(ec_pill_tab(
-            theme,
-            "125%",
-            move || store.ui_scale_pct.get() == 125,
-            move || {
-                store.ui_scale_pct.set(125);
-                store.persist_settings();
-            },
-        ));
+    let theme_row = setting_row(
+        store,
+        "Color Theme",
+        "10 built-in editorial, Quiet.md (Light & Dark), and horological palettes.",
+        theme_dropdown_picker(store),
+    );
 
     let ui_scale_row = setting_row(
         store,
         "Overall App UI Scale",
-        "Zooms the entire interface layout, controls, icons, and dials proportionally (Ctrl+= / Ctrl+- / Ctrl+0).",
-        ui_scale_control,
+        "Zooms the entire interface proportionally (Ctrl+= / Ctrl+- / Ctrl+0).",
+        ec_number_field(
+            theme,
+            "Overall App UI Scale",
+            move || i64::from(store.ui_scale_pct.get()),
+            move |next| {
+                store.ui_scale_pct.set(next as u16);
+                store.persist_settings();
+            },
+            i64::from(MIN_UI_SCALE_PCT),
+            i64::from(MAX_UI_SCALE_PCT),
+            5,
+            "%",
+        ),
     );
-
-    // Separate App Font Size row (11 pt - 22 pt)
-    let font_size_control = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .child(ec_button(theme, ButtonTone::Secondary, "A−", move || {
-            let next = store
-                .font_size_px
-                .get_untracked()
-                .saturating_sub(1)
-                .clamp(MIN_FONT_PX, MAX_FONT_PX);
-            set_current_font_px(next);
-            store.font_size_px.set(next);
-            store.persist_settings();
-        }))
-        .child(ec_badge(theme, BadgeTone::Accent, move || {
-            format!("{} pt", store.font_size_px.get())
-        }))
-        .child(ec_button(theme, ButtonTone::Secondary, "A+", move || {
-            let next = store
-                .font_size_px
-                .get_untracked()
-                .saturating_add(1)
-                .clamp(MIN_FONT_PX, MAX_FONT_PX);
-            set_current_font_px(next);
-            store.font_size_px.set(next);
-            store.persist_settings();
-        }))
-        .child(ec_pill_tab(
-            theme,
-            "12 pt",
-            move || store.font_size_px.get() == 12,
-            move || {
-                set_current_font_px(12);
-                store.font_size_px.set(12);
-                store.persist_settings();
-            },
-        ))
-        .child(ec_pill_tab(
-            theme,
-            "14 pt",
-            move || store.font_size_px.get() == DEFAULT_FONT_PX,
-            move || {
-                set_current_font_px(DEFAULT_FONT_PX);
-                store.font_size_px.set(DEFAULT_FONT_PX);
-                store.persist_settings();
-            },
-        ))
-        .child(ec_pill_tab(
-            theme,
-            "16 pt",
-            move || store.font_size_px.get() == 16,
-            move || {
-                set_current_font_px(16);
-                store.font_size_px.set(16);
-                store.persist_settings();
-            },
-        ))
-        .child(ec_pill_tab(
-            theme,
-            "18 pt",
-            move || store.font_size_px.get() == 18,
-            move || {
-                set_current_font_px(18);
-                store.font_size_px.set(18);
-                store.persist_settings();
-            },
-        ));
 
     let font_size_row = setting_row(
         store,
         "App Font Size",
-        "Adjusts text readability across every screen independently of overall UI scale.",
-        font_size_control,
+        "Adjusts text readability independently of overall UI scale (Ctrl+Alt+= / - / 0).",
+        ec_number_field(
+            theme,
+            "App Font Size",
+            move || i64::from(store.font_size_px.get()),
+            move |next| {
+                let pt = next as u16;
+                set_current_font_px(pt);
+                store.font_size_px.set(pt);
+                store.persist_settings();
+            },
+            i64::from(MIN_FONT_PX),
+            i64::from(MAX_FONT_PX),
+            1,
+            "pt",
+        ),
     );
 
-    // 7-Icon App Icon Picker card (directly visible right under Appearance!)
-    let app_icon_panel = view()
-        .w_full()
-        .p(px(16.0))
-        .gap(px(14.0))
-        .child(
+    let sidebar_icon_size_row = setting_row(
+        store,
+        "Sidebar Icon Size",
+        "Icon glyph size in the workspace rail and Settings sidebar (default 24 px, matching EcclesiaPDF).",
+        ec_number_field(
+            theme,
+            "Sidebar Icon Size",
+            move || i64::from(store.sidebar_icon_size_px.get()),
+            move |next| {
+                store.sidebar_icon_size_px.set(next as u16);
+                store.persist_settings();
+            },
+            i64::from(MIN_SIDEBAR_ICON_SIZE_PX),
+            i64::from(MAX_SIDEBAR_ICON_SIZE_PX),
+            2,
+            "px",
+        ),
+    );
+
+    let tickmark_shape_row = setting_row(
+        store,
+        "Tickmark Style",
+        "Choose a rounded-edge box or circular container for checkmarks and checkboxes across the entire app.",
+        tickmark_shape_dropdown_picker(store),
+    );
+
+    let app_icon_row = setting_row(
+        store,
+        "App Icon",
+        "All 12 bundled Chronometer, Hourglass, and Tango editions; updates window, taskbar, and shortcuts immediately.",
+        app_icon_dropdown_picker(store),
+    );
+
+    let status_banner = dynamic(move || {
+        store.app_icon_status.get().map(|msg| {
             view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    view()
-                        .gap(px(2.0))
-                        .child(
-                            text("Choose App Icon")
-                                .text_size(move || fpx(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme.get().palette().ink),
-                        )
-                        .child(
-                            text("Saved locally on this device; updates live window, taskbar/dock, and launcher shortcuts.")
-                                .text_size(move || fpx(12.0))
-                                .text_color(move || theme.get().palette().ink_55),
-                        ),
-                )
-                .child(ec_badge(theme, BadgeTone::Accent, move || {
-                    format!("Active: {}", store.app_icon.get().label())
-                })),
-        )
-        .child(icon_group_grid(
-            store,
-            "Swiss Chronometers (5)",
-            AppIconGroup::Chronometer,
-        ))
-        .child(icon_group_grid(
-            store,
-            "Hourglass Editions (2)",
-            AppIconGroup::Hourglass,
-        ))
-        .child(dynamic(move || {
-            let msg = store.app_icon_status.get().unwrap_or_else(|| {
-                "Default: Swiss Chronometer (Warm Paper, Cobalt & Vermilion). Click any icon above to apply immediately.".to_owned()
-            });
-            view()
-                .px(px(12.0))
+                .w_full()
+                .px(px(14.0))
                 .py(px(10.0))
-                .rounded(px(radius::CONTROL))
+                .rounded(px(COMPACT_CONTROL_RADIUS))
                 .bg(move || theme.get().palette().well)
                 .border_1()
                 .border_color(move || theme.get().palette().line)
@@ -851,127 +1255,25 @@ fn appearance_section(store: AppStore) -> View {
                         .text_size(move || fpx(12.0))
                         .text_color(move || theme.get().palette().ink_70),
                 )
-        }))
-        .into_element();
+        })
+    });
 
     view()
         .w_full()
-        .gap(px(18.0))
+        .gap(px(16.0))
         .child(settings_group_card(
             store,
-            "Theme, UI Scale & Typography",
-            vec![theme_picker_row, ui_scale_row, font_size_row],
+            "Theme, Typography & Icons",
+            vec![
+                theme_row,
+                ui_scale_row,
+                font_size_row,
+                sidebar_icon_size_row,
+                tickmark_shape_row,
+                app_icon_row,
+            ],
         ))
-        .child(settings_group_card(
-            store,
-            "App Icon (7 Bundled Horological Editions)",
-            vec![app_icon_panel],
-        ))
-}
-
-fn icon_group_grid(
-    store: AppStore,
-    heading: &'static str,
-    group: AppIconGroup,
-) -> impl IntoElement {
-    let theme = store.theme;
-    let items: Vec<AppIconId> = AppIconId::all()
-        .into_iter()
-        .filter(|id| id.group() == group)
-        .collect();
-
-    view()
-        .gap(px(8.0))
-        .child(
-            text(heading)
-                .text_size(move || fpx(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme.get().palette().ink_70),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(10.0))
-                .children(items.into_iter().map(move |preset| {
-                    button()
-                        .accessibility_label(format!("App Icon {}", preset.label()))
-                        .selected(move || store.app_icon.get() == preset)
-                        .on_press(move || {
-                            store.app_icon.set(preset);
-                            match apply_app_icon(preset) {
-                                Ok(report) => {
-                                    store.app_icon_status.set(Some(format!(
-                                        "{}: {}",
-                                        preset.label(),
-                                        report.note.message()
-                                    )));
-                                }
-                                Err(err) => {
-                                    store.app_icon_status.set(Some(format!(
-                                        "Saved {} locally; OS update note: {err}",
-                                        preset.label()
-                                    )));
-                                }
-                            }
-                        })
-                        .w(px(154.0))
-                        .p(px(11.0))
-                        .gap(px(8.0))
-                        .items_center()
-                        .rounded(px(radius::WELL))
-                        .border_1()
-                        .border_color(move || {
-                            let p = theme.get().palette();
-                            if store.app_icon.get() == preset {
-                                p.accent
-                            } else {
-                                p.line
-                            }
-                        })
-                        .bg(move || {
-                            let p = theme.get().palette();
-                            if store.app_icon.get() == preset {
-                                p.accent_soft
-                            } else {
-                                p.well
-                            }
-                        })
-                        .active(|s| s.opacity(0.84))
-                        .focus_visible(move |s| {
-                            s.outline(px(2.0))
-                                .outline_color(move || theme.get().palette().accent)
-                        })
-                        .child(
-                            image(preset.tile_data_uri())
-                                .size(px(56.0))
-                                .rounded(px(12.0)),
-                        )
-                        .child(
-                            view()
-                                .items_center()
-                                .gap(px(2.0))
-                                .child(
-                                    text(preset.label())
-                                        .text_size(move || fpx(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || {
-                                            let p = theme.get().palette();
-                                            if store.app_icon.get() == preset {
-                                                p.accent
-                                            } else {
-                                                p.ink
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    text(preset.subtitle())
-                                        .text_size(move || fpx(10.5))
-                                        .text_color(move || theme.get().palette().ink_55),
-                                ),
-                        )
-                })),
-        )
+        .child(status_banner)
 }
 
 // ============================================================================
@@ -984,129 +1286,125 @@ fn schedule_clocks_section(store: AppStore) -> View {
     let capacity_row = setting_row(
         store,
         "Daily Planned Capacity Budget",
-        "Controls the workload warning threshold on Today's agenda and 24-hour day dial.",
-        view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
-            .child(ec_button(
-                theme,
-                ButtonTone::Secondary,
-                "−30m",
-                move || {
-                    store
-                        .daily_capacity_min
-                        .update(|m| *m = m.saturating_sub(30).max(120));
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_badge(theme, BadgeTone::Accent, move || {
-                let mins = store.daily_capacity_min.get();
-                format!("{}h {:02}m ({mins}m)", mins / 60, mins % 60)
-            }))
-            .child(ec_button(theme, ButtonTone::Secondary, "+30m", move || {
-                store
-                    .daily_capacity_min
-                    .update(|m| *m = m.saturating_add(30).min(720));
+        "Workload warning threshold on Today's agenda and 24-hour day dial (60–720 min).",
+        ec_number_field(
+            theme,
+            "Daily Planned Capacity Budget",
+            move || i64::from(store.daily_capacity_min.get()),
+            move |next| {
+                store.daily_capacity_min.set(next as u32);
                 store.persist_settings();
-            })),
+            },
+            60,
+            720,
+            30,
+            "min",
+        ),
     );
 
     let clock_format_row = setting_row(
         store,
         "Clock Display Format",
-        "Switch between 24-hour horological notation and 12-hour AM/PM notation.",
-        view()
-            .flex_row()
-            .gap(px(6.0))
-            .child(ec_pill_tab(
-                theme,
-                "24-Hour (14:30)",
-                move || store.use_24h_clock.get(),
-                move || {
-                    store.use_24h_clock.set(true);
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "12-Hour (2:30 PM)",
-                move || !store.use_24h_clock.get(),
-                move || {
-                    store.use_24h_clock.set(false);
-                    store.persist_settings();
-                },
-            )),
+        "Applies globally across Today, Work Time, Clocks, Alarms, Timers, Analytics, and Time Math.",
+        ec_dropdown(
+            theme,
+            "Clock Display Format",
+            190.0,
+            vec![
+                (true, SharedString::from("24-Hour (14:30)")),
+                (false, SharedString::from("12-Hour (2:30 PM)")),
+            ],
+            move || store.use_24h_clock.get(),
+            move |use_24h| {
+                store.use_24h_clock.set(use_24h);
+                store.persist_settings();
+            },
+        ),
     );
 
     let week_start_row = setting_row(
         store,
         "First Day of Week",
         "Used for calendar weeks, weekly reviews, and habit grace-day resets.",
-        view()
-            .flex_row()
-            .gap(px(6.0))
-            .child(ec_pill_tab(
-                theme,
-                "Monday (ISO)",
-                move || store.week_starts_monday.get(),
-                move || {
-                    store.week_starts_monday.set(true);
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "Sunday",
-                move || !store.week_starts_monday.get(),
-                move || {
-                    store.week_starts_monday.set(false);
-                    store.persist_settings();
-                },
-            )),
+        ec_dropdown(
+            theme,
+            "First Day of Week",
+            190.0,
+            vec![
+                (true, SharedString::from("Monday (ISO)")),
+                (false, SharedString::from("Sunday")),
+            ],
+            move || store.week_starts_monday.get(),
+            move |monday| {
+                store.week_starts_monday.set(monday);
+                store.persist_settings();
+            },
+        ),
     );
 
     let focus_preset_row = setting_row(
         store,
         "Default Focus Cadence",
         "Sets the active timer mode in the Focus studio.",
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.0))
-            .children(FocusPreset::all().into_iter().map(move |preset| {
-                ec_pill_tab(
-                    theme,
-                    preset.short_label(),
-                    move || {
-                        let timer = store.focus_timer.get();
-                        matches!(timer.mode(), ecclesia_clocks::FocusMode::Pomodoro { .. })
-                            && timer.preset() == preset
-                    },
-                    move || {
-                        store
-                            .focus_timer
-                            .update(|timer| timer.select_preset(preset));
-                    },
-                )
-            }))
-            .child(ec_pill_tab(
-                theme,
-                "Flowtime",
-                move || {
-                    matches!(
-                        store.focus_timer.get().mode(),
-                        ecclesia_clocks::FocusMode::Flowtime { .. }
-                    )
-                },
-                move || {
-                    store.focus_timer.update(|timer| {
-                        let _ = timer
-                            .select_mode(ecclesia_clocks::FocusMode::Flowtime { break_divisor: 5 });
-                    });
-                },
-            )),
+        ec_dropdown(
+            theme,
+            "Default Focus Cadence",
+            190.0,
+            vec![
+                (
+                    FocusCadenceOption::Classic,
+                    SharedString::from("Pomodoro 25/5"),
+                ),
+                (
+                    FocusCadenceOption::DeepWork,
+                    SharedString::from("Deep Work 50/10"),
+                ),
+                (
+                    FocusCadenceOption::MicroStart,
+                    SharedString::from("Micro-Start 15/3"),
+                ),
+                (FocusCadenceOption::Flowtime, SharedString::from("Flowtime")),
+            ],
+            move || {
+                let timer = store.focus_timer.get();
+                if matches!(timer.mode(), FocusMode::Flowtime { .. }) {
+                    FocusCadenceOption::Flowtime
+                } else {
+                    match timer.preset() {
+                        FocusPreset::Pomodoro => FocusCadenceOption::Classic,
+                        FocusPreset::DeepWork => FocusCadenceOption::DeepWork,
+                        FocusPreset::MicroStart => FocusCadenceOption::MicroStart,
+                        _ => FocusCadenceOption::Classic,
+                    }
+                }
+            },
+            move |choice| {
+                store.focus_timer.update(|timer| match choice {
+                    FocusCadenceOption::Classic => timer.select_preset(FocusPreset::Pomodoro),
+                    FocusCadenceOption::DeepWork => timer.select_preset(FocusPreset::DeepWork),
+                    FocusCadenceOption::MicroStart => timer.select_preset(FocusPreset::MicroStart),
+                    FocusCadenceOption::Flowtime => {
+                        let _ = timer.select_mode(FocusMode::Flowtime { break_divisor: 5 });
+                    }
+                });
+            },
+        ),
+    );
+
+    let idle_threshold_row = setting_row(
+        store,
+        "OS Idle Recovery Threshold",
+        "Prompts to keep, discard, or log idle time as a break when away while a timer is running.",
+        ec_number_field(
+            theme,
+            "OS Idle Recovery Threshold",
+            move || i64::from(store.idle_threshold_minutes.get()),
+            move |next| store.idle_threshold_minutes.set(next as u16),
+            1,
+            60,
+            1,
+            "min",
+        ),
     );
 
     view().w_full().gap(px(18.0)).child(settings_group_card(
@@ -1117,6 +1415,7 @@ fn schedule_clocks_section(store: AppStore) -> View {
             clock_format_row,
             week_start_row,
             focus_preset_row,
+            idle_threshold_row,
         ],
     ))
 }
@@ -1132,22 +1431,38 @@ fn focus_audio_section(store: AppStore) -> View {
         store,
         "Default Ambient Soundscape",
         "Pure-Rust procedural DSP channels synthesized offline with zero network streaming.",
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.0))
-            .child(ec_pill_tab(
-                theme,
-                "Deep Focus",
-                move || store.soundscape_preset.with(|p| p.name() == "Deep Focus"),
-                move || store.soundscape_preset.set(SoundscapePreset::deep_focus()),
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "Rainy Study",
-                move || store.soundscape_preset.with(|p| p.name() == "Rainy Study"),
-                move || store.soundscape_preset.set(SoundscapePreset::rainy_study()),
-            )),
+        ec_dropdown(
+            theme,
+            "Default Ambient Soundscape",
+            190.0,
+            vec![
+                (
+                    SoundscapeOption::DeepFocus,
+                    SharedString::from("Deep Focus"),
+                ),
+                (
+                    SoundscapeOption::RainyStudy,
+                    SharedString::from("Rainy Study"),
+                ),
+            ],
+            move || {
+                store.soundscape_preset.with(|p| {
+                    if p.name() == "Rainy Study" {
+                        SoundscapeOption::RainyStudy
+                    } else {
+                        SoundscapeOption::DeepFocus
+                    }
+                })
+            },
+            move |choice| match choice {
+                SoundscapeOption::DeepFocus => {
+                    store.soundscape_preset.set(SoundscapePreset::deep_focus());
+                }
+                SoundscapeOption::RainyStudy => {
+                    store.soundscape_preset.set(SoundscapePreset::rainy_study());
+                }
+            },
+        ),
     );
 
     let chimes_row = setting_row(
@@ -1222,41 +1537,27 @@ fn privacy_security_section(store: AppStore, close: impl Fn() + Copy + 'static) 
         store,
         "OS Notification Privacy Mode",
         "Redacts task and alarm titles on OS lock screens while your vault is locked (AGENTS.md D10).",
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.0))
-            .child(ec_pill_tab(
-                theme,
-                "Full",
-                move || store.notification_privacy.get() == NotificationPrivacy::Full,
-                move || {
-                    store.notification_privacy.set(NotificationPrivacy::Full);
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "Redacted When Locked",
-                move || store.notification_privacy.get() == NotificationPrivacy::RedactedWhenLocked,
-                move || {
-                    store
-                        .notification_privacy
-                        .set(NotificationPrivacy::RedactedWhenLocked);
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "Always Private",
-                move || store.notification_privacy.get() == NotificationPrivacy::AlwaysPrivate,
-                move || {
-                    store
-                        .notification_privacy
-                        .set(NotificationPrivacy::AlwaysPrivate);
-                    store.persist_settings();
-                },
-            )),
+        ec_dropdown(
+            theme,
+            "OS Notification Privacy Mode",
+            210.0,
+            vec![
+                (NotificationPrivacy::Full, SharedString::from("Full")),
+                (
+                    NotificationPrivacy::RedactedWhenLocked,
+                    SharedString::from("Redacted When Locked"),
+                ),
+                (
+                    NotificationPrivacy::AlwaysPrivate,
+                    SharedString::from("Always Private"),
+                ),
+            ],
+            move || store.notification_privacy.get(),
+            move |mode| {
+                store.notification_privacy.set(mode);
+                store.persist_settings();
+            },
+        ),
     );
 
     let offline_row = setting_row(
@@ -1289,46 +1590,41 @@ fn privacy_security_section(store: AppStore, close: impl Fn() + Copy + 'static) 
     let autolock_row = setting_row(
         store,
         "Auto-Lock Vault Timeout",
-        "Automatically engages the Zero-Knowledge Lock Curtain after inactivity.",
+        "Minutes of inactivity before engaging the Zero-Knowledge Lock Curtain (leave blank for Never).",
+        ec_optional_number_field(
+            theme,
+            "Auto-Lock Vault Timeout",
+            "Never",
+            move || store.auto_lock_minutes.get().map(i64::from),
+            move |next| {
+                store.auto_lock_minutes.set(next.map(|v| v as u16));
+                store.persist_settings();
+            },
+            1,
+            240,
+            "min",
+        ),
+    );
+
+    let activity_watcher_row = setting_row(
+        store,
+        "Opt-In Local Activity Watcher",
+        "Strictly OFF by default. Records active app/title locally inside encrypted vault.ecbin with automatic privacy blocklist.",
         view()
             .flex_row()
             .flex_wrap()
             .gap(px(6.0))
             .child(ec_pill_tab(
                 theme,
-                "Never",
-                move || store.auto_lock_minutes.get().is_none(),
-                move || {
-                    store.auto_lock_minutes.set(None);
-                    store.persist_settings();
-                },
+                "Disabled (Default)",
+                move || !store.activity_policy.with(|p| p.enabled),
+                move || store.activity_policy.update(|p| p.enabled = false),
             ))
             .child(ec_pill_tab(
                 theme,
-                "5 min",
-                move || store.auto_lock_minutes.get() == Some(5),
-                move || {
-                    store.auto_lock_minutes.set(Some(5));
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "15 min",
-                move || store.auto_lock_minutes.get() == Some(15),
-                move || {
-                    store.auto_lock_minutes.set(Some(15));
-                    store.persist_settings();
-                },
-            ))
-            .child(ec_pill_tab(
-                theme,
-                "30 min",
-                move || store.auto_lock_minutes.get() == Some(30),
-                move || {
-                    store.auto_lock_minutes.set(Some(30));
-                    store.persist_settings();
-                },
+                "Enabled (Local Vault)",
+                move || store.activity_policy.with(|p| p.enabled),
+                move || store.activity_policy.update(|p| p.enabled = true),
             )),
     );
 
@@ -1345,7 +1641,13 @@ fn privacy_security_section(store: AppStore, close: impl Fn() + Copy + 'static) 
     view().w_full().gap(px(18.0)).child(settings_group_card(
         store,
         "Zero-Knowledge Privacy & Lock",
-        vec![privacy_row, offline_row, autolock_row, lock_now_row],
+        vec![
+            privacy_row,
+            offline_row,
+            autolock_row,
+            activity_watcher_row,
+            lock_now_row,
+        ],
     ))
 }
 
@@ -1370,6 +1672,11 @@ fn shortcuts_section(store: AppStore) -> View {
             "Jump to Planner Workspaces",
             "1 Today · 2 Tasks · 3 Focus · 4 Habits · 5 Analytics",
             "Ctrl / Cmd + 1 – 5",
+        ),
+        (
+            "Jump to Work Time & Timesheets",
+            "Open the dedicated Work Time clock, timesheet grid, overtime bank, and billing workspace",
+            "Ctrl / Cmd + Shift + W",
         ),
         (
             "Jump to Clock & Time Workspaces",
@@ -1464,7 +1771,7 @@ fn advanced_section(store: AppStore, close: impl Fn() + Copy + 'static) -> View 
     let reset_row = setting_row(
         store,
         "Reset Display & Preference Defaults",
-        "Restores 100% UI scale, 14 pt font size, Paper theme, default Swiss Chronometer icon, and 6h daily budget.",
+        "Restores 100% UI scale, 14 pt font size, 24 px sidebar icons, Paper theme, default Swiss Chronometer icon, and 6h daily budget.",
         ec_button(
             theme,
             ButtonTone::Secondary,
@@ -1474,6 +1781,9 @@ fn advanced_section(store: AppStore, close: impl Fn() + Copy + 'static) -> View 
                 store.ui_scale_pct.set(DEFAULT_UI_SCALE_PCT);
                 set_current_font_px(DEFAULT_FONT_PX);
                 store.font_size_px.set(DEFAULT_FONT_PX);
+                store.sidebar_icon_size_px.set(DEFAULT_SIDEBAR_ICON_SIZE_PX);
+                set_current_tickmark_shape(TickmarkShape::default());
+                store.tickmark_shape.set(TickmarkShape::default());
                 store.daily_capacity_min.set(360);
                 store.use_24h_clock.set(true);
                 store.week_starts_monday.set(true);

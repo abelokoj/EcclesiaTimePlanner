@@ -415,7 +415,7 @@ fn demo_report_exports_markdown_csv_json_and_writes_output_file() {
     let csv_lines: Vec<&str> = csv.lines().collect();
     assert_eq!(
         csv_lines[0],
-        "id,task_id,project_id,tags,start_utc_ms,end_utc_ms,duration_minutes,billable_cents,source"
+        "id,task_id,project_id,tags,start_utc_ms,end_utc_ms,duration_minutes,billable_cents,source,client_id,billable,invoiced_ref,notes"
     );
     assert_eq!(csv_lines.len(), 5, "header + 4 demo time log entries");
     assert!(csv.contains("pomodoro"), "{csv}");

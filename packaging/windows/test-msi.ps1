@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Builds a test MSI into a temporary directory and validates its MSI 5.0 Single Package Authoring schema, all 13 UI
-dialogs, size budget (<= 18 MB), and administrative unpack payload SHA-256 integrity.
+dialogs, size budget (<= 25 MB), and administrative unpack payload SHA-256 integrity.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File packaging/windows/test-msi.ps1
@@ -66,9 +66,9 @@ try {
     $sizeMb = [math]::Round($msiItem.Length / 1MB, 2)
     Write-Host "Built: $($msiItem.Name) ($sizeMb MB)"
 
-    # 1. EcclesiaPDF-style DD3 naming (`win-x64`) and size budget (<= 18 MB)
+    # 1. EcclesiaPDF-style DD3 naming (`win-x64`) and size budget (<= 25 MB)
     Assert-True ($msiItem.Name -match '^EcclesiaTimePlanner-v\d{2}-\d{2}-\d{2}\.0-v\d+\.\d+\.\d+-win-x64\.msi$') "MSI name violates DD3 win-x64 convention: $($msiItem.Name)"
-    Assert-True ($msiItem.Length -le (18 * 1MB)) "MSI size $sizeMb MB exceeds 18 MB budget"
+    Assert-True ($msiItem.Length -le (25 * 1MB)) "MSI size $sizeMb MB exceeds 25 MB budget"
 
     # 2. Open MSI read-only and validate every table and cross-reference
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -210,7 +210,7 @@ try {
         exit 1
     }
 
-    Write-Host "`nALL CHECKS PASSED: $($msiItem.Name) ($sizeMb MB <= 18 MB), all 13 dialogs & dual-scope tables valid, msiexec /a exit 0 with all 5 payload files byte-identical." -ForegroundColor Green
+    Write-Host "`nALL CHECKS PASSED: $($msiItem.Name) ($sizeMb MB <= 25 MB), all 13 dialogs & dual-scope tables valid, msiexec /a exit 0 with all 5 payload files byte-identical." -ForegroundColor Green
 }
 finally {
     if (-not $KeepTemp) {

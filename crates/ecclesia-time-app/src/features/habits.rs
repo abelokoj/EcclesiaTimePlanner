@@ -17,7 +17,8 @@ use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
     },
-    icons::{IconKind, icon},
+    current_tickmark_shape,
+    icons::{IconKind, icon, tickmark_indicator},
     theme::{ThemeId, radius},
 };
 
@@ -370,7 +371,44 @@ fn habit_card(store: AppStore, habit_id: u64) -> impl IntoElement {
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(px(10.0))
+                                .child(
+                                    button()
+                                        .accessibility_label(format!(
+                                            "Toggle habit completion {habit_id}"
+                                        ))
+                                        .on_press(move || toggle_habit_done(store, habit_id))
+                                        .cursor(Cursor::Pointer)
+                                        .active(|s| s.opacity(0.8))
+                                        .focus_visible(move |s| {
+                                            s.outline(px(2.0))
+                                                .outline_color(move || theme.get().palette().accent)
+                                        })
+                                        .child(tickmark_indicator(
+                                            26.0,
+                                            current_tickmark_shape,
+                                            is_completed_today,
+                                            move || {
+                                                let p = theme.get().palette();
+                                                if is_completed_today() {
+                                                    p.success
+                                                } else if is_grace_today() {
+                                                    p.accent
+                                                } else {
+                                                    p.ink_40
+                                                }
+                                            },
+                                            move || {
+                                                let p = theme.get().palette();
+                                                if is_completed_today() {
+                                                    p.success
+                                                } else {
+                                                    p.card.opacity(0.0)
+                                                }
+                                            },
+                                            move || theme.get().palette().on_accent,
+                                        )),
+                                )
                                 .child(icon(IconKind::Flame, 18.0, move || {
                                     let p = theme.get().palette();
                                     if is_completed_today() {

@@ -9,17 +9,16 @@ use ecclesia_sync::{
     BackendKind, MemoryBackend, PublicHardeningPolicy, SecurityHandling, SyncEngine,
     audit_public_payload,
 };
-use ecclesia_time_platform::{
-    AppIconGroup, AppIconId, NotificationPrivacy, VaultLockState, apply_app_icon, should_redact,
-};
+use ecclesia_time_platform::{NotificationPrivacy, VaultLockState, should_redact};
 use nsh_base::button;
 use nsh_core::prelude::*;
 
+use crate::features::settings::{app_icon_dropdown_picker, theme_dropdown_picker};
 use crate::state::AppStore;
 use crate::ui::{
-    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_pill_tab, ec_theme_chip},
+    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_pill_tab},
     icons::{IconKind, icon},
-    theme::{ThemeId, radius},
+    theme::radius,
 };
 
 /// Maximum number of lines retained in the in-memory Network & Crypto Inspector log.
@@ -751,35 +750,27 @@ fn inspector_and_theme_card(store: AppStore) -> impl IntoElement {
                 .pt(px(12.0))
                 .border_t_1()
                 .border_color(move || theme.get().palette().line)
-                .gap(px(10.0))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(2.0))
                         .child(
-                            text("Horological Themes")
+                            text("Color Theme")
                                 .text_size(crate::ui::fpx(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme.get().palette().ink),
                         )
-                        .child(ec_badge(theme, BadgeTone::Accent, move || {
-                            format!("Active: {}", theme.get().label())
-                        })),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .children(
-                            ThemeId::all()
-                                .into_iter()
-                                .map(move |candidate| ec_theme_chip(theme, candidate)),
+                        .child(
+                            text("10 editorial, Quiet.md (Light & Dark), and horological palettes")
+                                .text_size(crate::ui::fpx(12.0))
+                                .text_color(move || theme.get().palette().ink_55),
                         ),
-                ),
+                )
+                .child(theme_dropdown_picker(store)),
         )
 }
 
@@ -787,7 +778,7 @@ fn app_icon_card(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
 
     ec_card(theme)
-        .gap(px(16.0))
+        .gap(px(12.0))
         .child(
             view()
                 .flex_row()
@@ -797,6 +788,8 @@ fn app_icon_card(store: AppStore) -> impl IntoElement {
                 .gap(px(12.0))
                 .child(
                     view()
+                        .flex_1()
+                        .min_w(px(220.0))
                         .gap(px(3.0))
                         .child(
                             text("App Icon")
@@ -805,154 +798,27 @@ fn app_icon_card(store: AppStore) -> impl IntoElement {
                                 .text_color(move || theme.get().palette().ink),
                         )
                         .child(
-                            text("Choose from 7 bundled horological icons (saved locally on this device; updates live window & shortcuts)")
+                            text("12 bundled Chronometer, Hourglass & Tango icons (device-local; updates window & shortcuts live)")
                                 .text_size(crate::ui::fpx(12.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         ),
                 )
-                .child(ec_badge(theme, BadgeTone::Accent, move || {
-                    format!("Active: {}", store.app_icon.get().label())
-                })),
+                .child(app_icon_dropdown_picker(store)),
         )
-        .child(icon_group_section(
-            store,
-            "Swiss Chronometers (5)",
-            AppIconGroup::Chronometer,
-        ))
-        .child(icon_group_section(
-            store,
-            "Hourglass Editions (2)",
-            AppIconGroup::Hourglass,
-        ))
         .child(dynamic(move || {
-            let status_text = store.app_icon_status.get().unwrap_or_else(|| {
-                "Default: Braun Swiss Chronometer (Warm Paper, Cobalt & Vermilion). Changing icon updates running windows immediately and refreshes Start Menu / Desktop / Dock launcher icons.".to_owned()
-            });
-            view()
-                .px(px(12.0))
-                .py(px(10.0))
-                .rounded(px(radius::WELL))
-                .bg(move || theme.get().palette().well)
-                .border_1()
-                .border_color(move || theme.get().palette().line)
-                .child(
-                    text(status_text)
-                        .text_size(crate::ui::fpx(12.0))
-                        .text_color(move || theme.get().palette().ink_70),
-                )
+            store.app_icon_status.get().map(|status_text| {
+                view()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(radius::WELL))
+                    .bg(move || theme.get().palette().well)
+                    .border_1()
+                    .border_color(move || theme.get().palette().line)
+                    .child(
+                        text(status_text)
+                            .text_size(crate::ui::fpx(12.0))
+                            .text_color(move || theme.get().palette().ink_70),
+                    )
+            })
         }))
-}
-
-fn icon_group_section(
-    store: AppStore,
-    heading: &'static str,
-    group: AppIconGroup,
-) -> impl IntoElement {
-    let theme = store.theme;
-    let items: Vec<AppIconId> = AppIconId::all()
-        .into_iter()
-        .filter(|id| id.group() == group)
-        .collect();
-
-    view()
-        .gap(px(10.0))
-        .child(
-            text(heading)
-                .text_size(crate::ui::fpx(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme.get().palette().ink_70),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(10.0))
-                .children(items.into_iter().map(move |preset| {
-                    button()
-                        .accessibility_label(format!("App Icon {}", preset.label()))
-                        .selected(move || store.app_icon.get() == preset)
-                        .on_press(move || {
-                            store.app_icon.set(preset);
-                            match apply_app_icon(preset) {
-                                Ok(report) => {
-                                    store.app_icon_status.set(Some(format!(
-                                        "{}: {}",
-                                        preset.label(),
-                                        report.note.message()
-                                    )));
-                                    append_audit_lines(
-                                        store,
-                                        [format!(
-                                            "ICON · Switched to {} ({}) · {}",
-                                            preset.label(),
-                                            preset.slug(),
-                                            report.platform
-                                        )],
-                                    );
-                                }
-                                Err(err) => {
-                                    store.app_icon_status.set(Some(format!(
-                                        "Saved {} locally; OS update note: {err}",
-                                        preset.label()
-                                    )));
-                                }
-                            }
-                        })
-                        .w(px(164.0))
-                        .p(px(12.0))
-                        .gap(px(8.0))
-                        .items_center()
-                        .rounded(px(radius::WELL))
-                        .border_1()
-                        .border_color(move || {
-                            let p = theme.get().palette();
-                            if store.app_icon.get() == preset {
-                                p.accent
-                            } else {
-                                p.line
-                            }
-                        })
-                        .bg(move || {
-                            let p = theme.get().palette();
-                            if store.app_icon.get() == preset {
-                                p.accent_soft
-                            } else {
-                                p.well
-                            }
-                        })
-                        .active(|s| s.opacity(0.84))
-                        .focus_visible(move |s| {
-                            s.outline(px(2.0))
-                                .outline_color(move || theme.get().palette().accent)
-                        })
-                        .child(
-                            image(preset.tile_data_uri())
-                                .size(px(56.0))
-                                .rounded(px(12.0)),
-                        )
-                        .child(
-                            view()
-                                .items_center()
-                                .gap(px(2.0))
-                                .child(
-                                    text(preset.label())
-                                        .text_size(crate::ui::fpx(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || {
-                                            let p = theme.get().palette();
-                                            if store.app_icon.get() == preset {
-                                                p.accent
-                                            } else {
-                                                p.ink
-                                            }
-                                        }),
-                                )
-                                .child(
-                                    text(preset.subtitle())
-                                        .text_size(crate::ui::fpx(10.5))
-                                        .text_color(move || theme.get().palette().ink_55),
-                                ),
-                        )
-                })),
-        )
 }

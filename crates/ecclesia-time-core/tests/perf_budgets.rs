@@ -376,6 +376,8 @@ fn perf_budget_habit_strength_365_days_and_analytics_500_logs() {
             end_utc_ms: start_utc_ms + duration_ms,
             billable_cents_per_hour: if idx % 3 == 0 { Some(12_500) } else { None },
             source,
+            billable: idx % 3 == 0,
+            ..TimeLogEntry::default()
         });
     }
 

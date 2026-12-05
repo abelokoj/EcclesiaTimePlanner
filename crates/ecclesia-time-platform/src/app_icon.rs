@@ -20,7 +20,7 @@
 //! - **iOS / Android**: exposes deterministic alternate-icon and activity-alias
 //!   identifiers consumed by `native-extensions/{ios-widgets,android-widgets}/`.
 //!
-//! Only a fixed allowlist of 7 bundled [`AppIconId`] presets is accepted; no
+//! Only a fixed allowlist of 12 bundled [`AppIconId`] presets is accepted; no
 //! caller-supplied path or untrusted image bytes ever cross the icon-switching boundary.
 
 use std::path::PathBuf;
@@ -39,9 +39,11 @@ pub enum AppIconGroup {
     Chronometer,
     /// Horological hourglass + background clock-hand editions (2 variants).
     Hourglass,
+    /// Classic Tango Desktop Project icon editions (5 variants).
+    Tango,
 }
 
-/// The 7 bundled official app icon presets for Ecclesia Time Planner.
+/// The 12 bundled official app icon presets for Ecclesia Time Planner.
 ///
 /// Default is [`AppIconId::PaperChronometer`] — the Braun Swiss Chronometer
 /// (Warm Paper, Cobalt & Vermilion).
@@ -63,10 +65,20 @@ pub enum AppIconId {
     BrassVaultHourglass = 5,
     /// Midnight navy meridian orbit with realistic blown-glass hourglass & silver hands.
     MeridianHourglass = 6,
+    /// Tango Desktop style sky-blue wall calendar paired with a brushed desk clock.
+    TangoClockCalendar = 7,
+    /// Tango Desktop style pocket stopwatch with a blue-green focus wedge & orange sweep.
+    TangoFocusChronometer = 8,
+    /// Tango Desktop style brass hourglass paired with a green completion badge.
+    TangoHourglassCheck = 9,
+    /// Tango Desktop style globe on a brass meridian arc with a precision dial.
+    TangoWorldClock = 10,
+    /// Tango Desktop style brass sundial arch with a sunlit daylight arc tracker.
+    TangoSolarArch = 11,
 }
 
-/// All 7 bundled presets in display order.
-pub const ALL_APP_ICONS: [AppIconId; 7] = [
+/// All 12 bundled presets in display order.
+pub const ALL_APP_ICONS: [AppIconId; 12] = [
     AppIconId::PaperChronometer,
     AppIconId::ObsidianChronometer,
     AppIconId::FocusArcChronometer,
@@ -74,12 +86,17 @@ pub const ALL_APP_ICONS: [AppIconId; 7] = [
     AppIconId::SandstoneEmeraldChronometer,
     AppIconId::BrassVaultHourglass,
     AppIconId::MeridianHourglass,
+    AppIconId::TangoClockCalendar,
+    AppIconId::TangoFocusChronometer,
+    AppIconId::TangoHourglassCheck,
+    AppIconId::TangoWorldClock,
+    AppIconId::TangoSolarArch,
 ];
 
 impl AppIconId {
-    /// Returns all 7 bundled icon presets in display order.
+    /// Returns all 12 bundled icon presets in display order.
     #[must_use]
-    pub const fn all() -> [Self; 7] {
+    pub const fn all() -> [Self; 12] {
         ALL_APP_ICONS
     }
 
@@ -94,6 +111,11 @@ impl AppIconId {
             "sandstone-emerald-chronometer" => Some(Self::SandstoneEmeraldChronometer),
             "brass-vault-hourglass" => Some(Self::BrassVaultHourglass),
             "meridian-hourglass" => Some(Self::MeridianHourglass),
+            "tango-clock-calendar" => Some(Self::TangoClockCalendar),
+            "tango-focus-chronometer" => Some(Self::TangoFocusChronometer),
+            "tango-hourglass-check" => Some(Self::TangoHourglassCheck),
+            "tango-world-clock" => Some(Self::TangoWorldClock),
+            "tango-solar-arch" => Some(Self::TangoSolarArch),
             _ => None,
         }
     }
@@ -109,6 +131,11 @@ impl AppIconId {
             Self::SandstoneEmeraldChronometer => "sandstone-emerald-chronometer",
             Self::BrassVaultHourglass => "brass-vault-hourglass",
             Self::MeridianHourglass => "meridian-hourglass",
+            Self::TangoClockCalendar => "tango-clock-calendar",
+            Self::TangoFocusChronometer => "tango-focus-chronometer",
+            Self::TangoHourglassCheck => "tango-hourglass-check",
+            Self::TangoWorldClock => "tango-world-clock",
+            Self::TangoSolarArch => "tango-solar-arch",
         }
     }
 
@@ -123,6 +150,11 @@ impl AppIconId {
             Self::SandstoneEmeraldChronometer => "Sandstone & Emerald",
             Self::BrassVaultHourglass => "Forged Brass Hourglass",
             Self::MeridianHourglass => "Meridian Hourglass",
+            Self::TangoClockCalendar => "Tango Clock & Calendar",
+            Self::TangoFocusChronometer => "Tango Focus Chronometer",
+            Self::TangoHourglassCheck => "Tango Hourglass & Check",
+            Self::TangoWorldClock => "Tango World Clock",
+            Self::TangoSolarArch => "Tango Solar Arch",
         }
     }
 
@@ -137,6 +169,11 @@ impl AppIconId {
             Self::SandstoneEmeraldChronometer => "Dawn Ceramic · Forest Green",
             Self::BrassVaultHourglass => "Charcoal & Brass · Clock Hands",
             Self::MeridianHourglass => "Midnight Glass · Silver Hands",
+            Self::TangoClockCalendar => "Tango sky-blue calendar & brushed desk clock",
+            Self::TangoFocusChronometer => "Tango pocket stopwatch & green focus wedge",
+            Self::TangoHourglassCheck => "Tango brass hourglass & completion emblem",
+            Self::TangoWorldClock => "Tango desktop globe & precision dial",
+            Self::TangoSolarArch => "Tango brass sundial arch & daylight track",
         }
     }
 
@@ -150,6 +187,11 @@ impl AppIconId {
             | Self::TitaniumNavyChronometer
             | Self::SandstoneEmeraldChronometer => AppIconGroup::Chronometer,
             Self::BrassVaultHourglass | Self::MeridianHourglass => AppIconGroup::Hourglass,
+            Self::TangoClockCalendar
+            | Self::TangoFocusChronometer
+            | Self::TangoHourglassCheck
+            | Self::TangoWorldClock
+            | Self::TangoSolarArch => AppIconGroup::Tango,
         }
     }
 
@@ -170,6 +212,11 @@ impl AppIconId {
             Self::SandstoneEmeraldChronometer => Some("AppIconSandstoneEmeraldChronometer"),
             Self::BrassVaultHourglass => Some("AppIconBrassVaultHourglass"),
             Self::MeridianHourglass => Some("AppIconMeridianHourglass"),
+            Self::TangoClockCalendar => Some("AppIconTangoClockCalendar"),
+            Self::TangoFocusChronometer => Some("AppIconTangoFocusChronometer"),
+            Self::TangoHourglassCheck => Some("AppIconTangoHourglassCheck"),
+            Self::TangoWorldClock => Some("AppIconTangoWorldClock"),
+            Self::TangoSolarArch => Some("AppIconTangoSolarArch"),
         }
     }
 
@@ -184,10 +231,15 @@ impl AppIconId {
             Self::SandstoneEmeraldChronometer => ".LauncherSandstoneEmeraldChronometer",
             Self::BrassVaultHourglass => ".LauncherBrassVaultHourglass",
             Self::MeridianHourglass => ".LauncherMeridianHourglass",
+            Self::TangoClockCalendar => ".LauncherTangoClockCalendar",
+            Self::TangoFocusChronometer => ".LauncherTangoFocusChronometer",
+            Self::TangoHourglassCheck => ".LauncherTangoHourglassCheck",
+            Self::TangoWorldClock => ".LauncherTangoWorldClock",
+            Self::TangoSolarArch => ".LauncherTangoSolarArch",
         }
     }
 
-    /// Bundled 192×192 RGBA transparent squircle PNG bytes (UI preview + Linux launcher).
+    /// Bundled 192×192 RGBA PNG bytes (UI preview + Linux launcher).
     #[must_use]
     pub const fn tile_png(self) -> &'static [u8] {
         match self {
@@ -212,21 +264,29 @@ impl AppIconId {
             Self::MeridianHourglass => {
                 include_bytes!("../assets/icons/tile/meridian-hourglass.png")
             }
+            Self::TangoClockCalendar => {
+                include_bytes!("../assets/icons/tile/tango-clock-calendar.png")
+            }
+            Self::TangoFocusChronometer => {
+                include_bytes!("../assets/icons/tile/tango-focus-chronometer.png")
+            }
+            Self::TangoHourglassCheck => {
+                include_bytes!("../assets/icons/tile/tango-hourglass-check.png")
+            }
+            Self::TangoWorldClock => {
+                include_bytes!("../assets/icons/tile/tango-world-clock.png")
+            }
+            Self::TangoSolarArch => {
+                include_bytes!("../assets/icons/tile/tango-solar-arch.png")
+            }
         }
     }
 
     /// Cached `data:image/png;base64,...` URI for zero-network NSH `image(...)` previews.
     #[must_use]
     pub fn tile_data_uri(self) -> &'static str {
-        static CACHE: [OnceLock<String>; 7] = [
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-        ];
+        static CACHE: [OnceLock<String>; ALL_APP_ICONS.len()] =
+            [const { OnceLock::new() }; ALL_APP_ICONS.len()];
         CACHE[self as usize]
             .get_or_init(|| {
                 let encoded = BASE64_STD.encode(self.tile_png());
@@ -261,10 +321,25 @@ impl AppIconId {
             Self::MeridianHourglass => {
                 include_bytes!("../assets/icons/win/meridian-hourglass.ico")
             }
+            Self::TangoClockCalendar => {
+                include_bytes!("../assets/icons/win/tango-clock-calendar.ico")
+            }
+            Self::TangoFocusChronometer => {
+                include_bytes!("../assets/icons/win/tango-focus-chronometer.ico")
+            }
+            Self::TangoHourglassCheck => {
+                include_bytes!("../assets/icons/win/tango-hourglass-check.ico")
+            }
+            Self::TangoWorldClock => {
+                include_bytes!("../assets/icons/win/tango-world-clock.ico")
+            }
+            Self::TangoSolarArch => {
+                include_bytes!("../assets/icons/win/tango-solar-arch.ico")
+            }
         }
     }
 
-    /// Bundled 512×512 macOS squircle PNG on Apple's 824/1024 grid with soft drop shadow.
+    /// Bundled 512×512 macOS PNG on Apple's 824/1024 grid with soft drop shadow.
     #[cfg(any(target_os = "macos", test))]
     #[must_use]
     pub const fn mac_png(self) -> &'static [u8] {
@@ -288,6 +363,21 @@ impl AppIconId {
             Self::MeridianHourglass => {
                 include_bytes!("../assets/icons/mac/meridian-hourglass.png")
             }
+            Self::TangoClockCalendar => {
+                include_bytes!("../assets/icons/mac/tango-clock-calendar.png")
+            }
+            Self::TangoFocusChronometer => {
+                include_bytes!("../assets/icons/mac/tango-focus-chronometer.png")
+            }
+            Self::TangoHourglassCheck => {
+                include_bytes!("../assets/icons/mac/tango-hourglass-check.png")
+            }
+            Self::TangoWorldClock => {
+                include_bytes!("../assets/icons/mac/tango-world-clock.png")
+            }
+            Self::TangoSolarArch => {
+                include_bytes!("../assets/icons/mac/tango-solar-arch.png")
+            }
         }
     }
 
@@ -299,6 +389,11 @@ impl AppIconId {
             4 => Self::SandstoneEmeraldChronometer,
             5 => Self::BrassVaultHourglass,
             6 => Self::MeridianHourglass,
+            7 => Self::TangoClockCalendar,
+            8 => Self::TangoFocusChronometer,
+            9 => Self::TangoHourglassCheck,
+            10 => Self::TangoWorldClock,
+            11 => Self::TangoSolarArch,
             _ => Self::PaperChronometer,
         }
     }
@@ -1061,19 +1156,37 @@ mod tests {
     };
 
     #[test]
-    fn allowlist_parses_all_seven_presets_and_rejects_untrusted_inputs() {
-        assert_eq!(AppIconId::all().len(), 7);
+    fn allowlist_parses_all_twelve_presets_and_rejects_untrusted_inputs() {
+        assert_eq!(AppIconId::all().len(), 12);
         assert_eq!(AppIconId::default(), AppIconId::PaperChronometer);
         assert_eq!(
             AppIconId::parse("default"),
             Some(AppIconId::PaperChronometer)
         );
 
+        let mut seen_slugs = std::collections::HashSet::new();
         for id in AppIconId::all() {
+            assert!(
+                seen_slugs.insert(id.slug()),
+                "duplicate icon slug {}",
+                id.slug()
+            );
             assert_eq!(AppIconId::parse(id.slug()), Some(id));
+            assert_eq!(AppIconId::from_u8(id as u8), id);
             assert!(!id.label().is_empty());
             assert!(!id.subtitle().is_empty());
             assert!(id.tile_data_uri().starts_with("data:image/png;base64,"));
+            assert!(id.android_activity_alias().starts_with(".Launcher"));
+            if id.is_default() {
+                assert!(id.ios_alternate_icon_name().is_none());
+            } else {
+                assert!(
+                    id.ios_alternate_icon_name()
+                        .is_some_and(|n| n.starts_with("AppIcon")),
+                    "missing iOS alternate icon name for {}",
+                    id.slug()
+                );
+            }
         }
 
         let chrono_count = AppIconId::all()
@@ -1084,8 +1197,13 @@ mod tests {
             .into_iter()
             .filter(|id| id.group() == AppIconGroup::Hourglass)
             .count();
+        let tango_count = AppIconId::all()
+            .into_iter()
+            .filter(|id| id.group() == AppIconGroup::Tango)
+            .count();
         assert_eq!(chrono_count, 5);
         assert_eq!(hourglass_count, 2);
+        assert_eq!(tango_count, 5);
 
         for bad in [
             "",
@@ -1093,6 +1211,8 @@ mod tests {
             "/etc/passwd",
             "paper-chronometer.png",
             "PAPER-CHRONOMETER",
+            "tango-clock-calendar.png",
+            "TANGO-SOLAR-ARCH",
             "custom",
         ] {
             assert!(AppIconId::parse(bad).is_none(), "{bad} must be rejected");

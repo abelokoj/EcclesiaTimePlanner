@@ -10,3 +10,4 @@ pub(crate) mod tasks;
 pub(crate) mod timers;
 pub(crate) mod today;
 pub(crate) mod vault_sync;
+pub(crate) mod work_time;

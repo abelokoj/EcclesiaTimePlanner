@@ -10,7 +10,15 @@ test("Ecclesia Time Planner navigates all core workspaces, switches themes, and 
   await app.waitFor("text:25:00");
 
   await app.press("label:Vault & Sync");
+  await app.press("label:Color Theme");
+  await app.press("label:Theme Quiet Light");
+  await app.waitFor("Quiet Light");
+  await app.press("label:Color Theme");
+  await app.press("label:Theme Quiet Dark");
+  await app.waitFor("Quiet Dark");
+  await app.press("label:Color Theme");
   await app.press("label:Theme Forge");
+  await app.waitFor("Forge");
   await app.press("Lock Vault Now");
   await app.waitFor("Ecclesia Vault Locked");
   await app.press("Unlock Vault");

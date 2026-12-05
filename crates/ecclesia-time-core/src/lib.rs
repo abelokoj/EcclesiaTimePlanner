@@ -11,10 +11,13 @@ pub mod habits;
 pub mod query;
 pub mod tasks;
 pub mod timeline;
+pub mod work_time;
 
 pub use analytics::{
-    ActivityHeatmapDay, AnalyticsReport, EstimateAccuracy, IdleDisposition, IdleRecoveryResult,
-    TimeLogEntry, TimeLogSource, export_entries_csv, recover_idle_time,
+    ActivityHeatmapDay, AnalyticsFilter, AnalyticsReport, BreakInterval, DateRangePreset,
+    EstimateAccuracy, FocusQualityMetrics, IdleDisposition, IdleRecoveryResult, RoundingDirection,
+    RoundingIncrement, RoundingRule, TimeLogEntry, TimeLogSource, export_entries_csv,
+    recover_idle_time,
 };
 pub use date::{NaiveDay, Weekday};
 pub use habits::{
@@ -37,6 +40,16 @@ pub use timeline::{
     FreeGap, MINUTES_PER_DAY, MorningPlanningSummary, TimeBlock, TimeConflict,
     build_evening_shutdown, build_morning_planning, compute_daily_capacity, detect_conflicts,
     find_free_gaps, format_free_slots, format_minute_hhmm,
+};
+pub use work_time::{
+    ActiveWorkShift, ActivityCategoryKind, ActivityCrumb, ActivityPrivacyPolicy, ActivityRule,
+    BillingContext, BreakDeductionRule, BudgetBurnStatus, BudgetKind, CategorizedActivityBlock,
+    Client, CurrencyCode, EntryBillingBreakdown, ExpenseEntry, LeaveAllowance, LeaveEntry,
+    LeaveKind, MilestoneWorkPace, OvertimeSummary, ProjectBillingConfig, TagModifier,
+    TagModifierRule, WorkFavorite, WorkSchedule, classify_activity_crumbs, cluster_activity_blocks,
+    compute_budget_burn, compute_entry_billing, compute_focus_quality, compute_overtime_summary,
+    export_timesheet_html, lock_entries_for_invoice, milestone_work_pace, month_end_day,
+    prune_expired_crumbs, resolve_effective_rate_cents,
 };
 
 /// Priority tier modeled after Todoist/GTD (`P1` highest to `P4` normal).
