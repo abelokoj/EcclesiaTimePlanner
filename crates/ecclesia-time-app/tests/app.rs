@@ -20,7 +20,8 @@ fn start_desktop() -> Headless {
 #[test]
 fn today_nlp_quick_add_and_task_crud() -> Result<(), String> {
     let mut app = start_desktop();
-    app.wait_for("Today")?;
+    app.wait_for("Overview")?;
+    app.press("label:Today")?;
     app.wait_for("75m / 210m planned")?;
 
     app.press("label:Toggle Verify zero-knowledge BIP-39 & HKDF key vectors")?;
@@ -197,6 +198,7 @@ fn settings_wiring_12h_clock_strict_offline_ui_scale_font_size_icon_and_auto_loc
 
     // Verify 12-Hour AM/PM format is live EVERYWHERE:
     // 1. Today (time blocks + Now badge + NLP Quick-Add time preview)
+    app.press("label:Today")?;
     app.wait_for("text:/AM|PM/")?;
     app.type_text(
         "text:Add task with natural language (e.g. Review sermon every fri 9am !p1 #work ~30m)",
@@ -315,6 +317,8 @@ fn every_keyboard_shortcut_works_end_to_end() -> Result<(), String> {
     app.wait_for("Precision Stopwatch")?;
     app.press_key("mod+9")?;
     app.wait_for("Add World Clock City")?;
+    app.press_key("mod+shift+o")?;
+    app.wait_for("Week at a glance")?;
     app.press_key("mod+1")?;
     app.wait_for("Today's Slate")?;
 
@@ -329,6 +333,8 @@ fn every_keyboard_shortcut_works_end_to_end() -> Result<(), String> {
 
     // 5. Ctrl/Cmd+Shift+L locks the vault curtain, blocks mod+k / mod+, / mod+2 while locked,
     //    and unlocks cleanly on toggle.
+    app.press_key("mod+shift+o")?;
+    app.wait_for("Week at a glance")?;
     app.press_key("mod+1")?;
     app.wait_for("Today's Slate")?;
     app.press_key("mod+shift+l")?;
@@ -471,5 +477,53 @@ fn work_time_suite_w1_w4_analytics_local_tz_stopwatch_and_tango_icons() -> Resul
     app.press("label:App Icon Swiss Chronometer")?;
     app.wait_for("Swiss Chronometer")?;
     app.press("Close")?;
+    Ok(())
+}
+
+#[test]
+fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
+    let mut app = start_desktop();
+    app.wait_for("Overview")?;
+    app.wait_for("Weekly goal")?;
+    app.wait_for("Week at a glance")?;
+    app.wait_for("Rung Focus Studio")?;
+
+    // 1. Overview Hero Dark Live Shift Tracker: Punch In -> Switch task -> Stop
+    app.press("Punch In")?;
+    app.wait_for("Tracking now")?;
+    app.fast_forward(Duration::from_secs(3 * 60))?;
+    app.press("Switch task")?;
+    app.wait_for("Tracking now")?;
+    app.press("Stop")?;
+    app.wait_for("Ready to track")?;
+
+    // 2. Top Global Bar controls: quick 12h/24h toggle + Rung Light/Dark theme rocker
+    app.press("label:Quick Toggle Clock Format")?;
+    app.wait_for("text:12h")?;
+    app.wait_for("text:/8a|9a/")?;
+    app.press("label:Quick Toggle Clock Format")?;
+    app.wait_for("text:24h")?;
+
+    app.press("label:Quick Toggle Light Dark Theme")?;
+    app.press("label:Quick Toggle Light Dark Theme")?;
+
+    // 3. Tier 1 Narrow Icon Rail -> Focus -> Rung 60-Tick Dial Step Cues CRUD
+    app.press("label:Rail Focus")?;
+    app.wait_for("Horological Focus Dial")?;
+    app.wait_for("Rung Step Cues")?;
+    app.wait_for("2 cues")?;
+    app.wait_for("STEP #1")?;
+    app.wait_for("STEP #2")?;
+
+    app.press("Before End")?;
+    app.press("+ Add Step")?;
+    app.wait_for("3 cues")?;
+    app.wait_for("STEP #3")?;
+    app.press("label:Remove Step 3")?;
+    app.wait_for("2 cues")?;
+
+    // 4. Keyboard shortcut mod+shift+o returns straight to Overview Command Center
+    app.press_key("mod+shift+o")?;
+    app.wait_for("Week at a glance")?;
     Ok(())
 }

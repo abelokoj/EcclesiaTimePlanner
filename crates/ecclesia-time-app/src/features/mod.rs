@@ -5,6 +5,7 @@ pub(crate) mod clocks;
 pub(crate) mod command_palette;
 pub(crate) mod focus;
 pub(crate) mod habits;
+pub(crate) mod overview;
 pub(crate) mod settings;
 pub(crate) mod tasks;
 pub(crate) mod timers;

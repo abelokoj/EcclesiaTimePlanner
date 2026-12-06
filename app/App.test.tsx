@@ -2,7 +2,9 @@ import { expect, open, test } from "nsh/test";
 
 test("Ecclesia Time Planner navigates all core workspaces, switches themes, and locks vault", async () => {
   const app = await open(".", { width: 1280, height: 840, platform: "windows" });
-  await app.waitFor("Today");
+  await app.waitFor("Overview");
+  await app.press("label:Today");
+  await app.waitFor("Today's Slate");
   await app.press("label:Toggle Verify zero-knowledge BIP-39 & HKDF key vectors");
   await app.waitFor("135m / 210m planned");
 

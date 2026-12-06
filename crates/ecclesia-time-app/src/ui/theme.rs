@@ -247,6 +247,26 @@ pub(crate) struct ThemePalette {
     pub(crate) success: Hsla,
     /// Soft wash of `success`.
     pub(crate) success_soft: Hsla,
+    /// Narrow far-left icon rail surface (`v2` 3-tier shell).
+    pub(crate) rail: Hsla,
+    /// Deep contrast anchor surface for the Hero Live Tracker & Dark KPI strips.
+    pub(crate) hero_bg: Hsla,
+    /// Subtle elevated control surface inside dark Hero cards.
+    pub(crate) hero_surface: Hsla,
+    /// High-contrast primary foreground ink on `hero_bg`.
+    pub(crate) hero_ink: Hsla,
+    /// Muted metadata ink on `hero_bg`.
+    pub(crate) hero_ink_70: Hsla,
+    /// Crisp hairline divider on `hero_bg`.
+    pub(crate) hero_line: Hsla,
+    /// Secondary vibrant highlight (Weekly Goal arc, active matrix column, workflow pills).
+    pub(crate) highlight: Hsla,
+    /// Soft translucent wash of `highlight`.
+    pub(crate) highlight_soft: Hsla,
+    /// Braun/Rung international vermilion for 60-tick active sweep, step cues, and live "Now" indicator.
+    pub(crate) rung_vermilion: Hsla,
+    /// Soft translucent wash of `rung_vermilion`.
+    pub(crate) rung_vermilion_soft: Hsla,
 }
 
 impl ThemePalette {
@@ -254,6 +274,10 @@ impl ThemePalette {
         let is_dark = spec.tone == ThemeTone::Dark;
         let soft_alpha = if is_dark { 0.18 } else { 0.12 };
         let line_alpha = if is_dark { 0.13 } else { 0.10 };
+        let hero_bg_hex = if is_dark { 0x0F0D14 } else { 0x161120 };
+        let hero_surface_hex = if is_dark { 0x1E1929 } else { 0x261B38 };
+        let highlight_hex = if is_dark { 0xE056C4 } else { 0xC837AB };
+        let vermilion_hex = if is_dark { 0xFF4D30 } else { 0xFF3B1D };
         Self {
             paper: rgb(spec.paper).to_hsla(),
             card: rgb(spec.card).to_hsla(),
@@ -270,6 +294,21 @@ impl ThemePalette {
             danger_soft: rgb_alpha(spec.danger, soft_alpha).to_hsla(),
             success: rgb(spec.success).to_hsla(),
             success_soft: rgb_alpha(spec.success, soft_alpha).to_hsla(),
+            rail: if is_dark {
+                rgb(0x101113).to_hsla()
+            } else {
+                rgb(spec.well).to_hsla()
+            },
+            hero_bg: rgb(hero_bg_hex).to_hsla(),
+            hero_surface: rgb(hero_surface_hex).to_hsla(),
+            hero_ink: rgb(0xF8F8FB).to_hsla(),
+            hero_ink_70: rgb_alpha(0xF8F8FB, 0.72).to_hsla(),
+            hero_line: rgb_alpha(0xFFFFFF, 0.14).to_hsla(),
+            highlight: rgb(highlight_hex).to_hsla(),
+            highlight_soft: rgb_alpha(highlight_hex, if is_dark { 0.20 } else { 0.13 }).to_hsla(),
+            rung_vermilion: rgb(vermilion_hex).to_hsla(),
+            rung_vermilion_soft: rgb_alpha(vermilion_hex, if is_dark { 0.18 } else { 0.12 })
+                .to_hsla(),
         }
     }
 }

@@ -13,9 +13,11 @@ use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
 use crate::audio_playback::{play_chime_preset, play_wav_bytes};
-use crate::state::{AppStore, now_instant};
+use crate::state::{AppStore, RungStepAnchor, RungStepCue, now_instant};
 use crate::ui::{
-    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab},
+    controls::{
+        BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_number_field, ec_pill_tab,
+    },
     dial::focus_dial,
     icons::{IconKind, icon},
     theme::radius,
@@ -101,9 +103,11 @@ fn focus_header(store: AppStore) -> impl IntoElement {
 
 fn focus_dial_card(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
+    let draft_step_mins = signal(5_u16);
+    let draft_step_anchor = signal(RungStepAnchor::AfterStart);
 
     ec_card(theme)
-        .w(px(384.0))
+        .w(px(412.0))
         .gap(px(18.0))
         .items_center()
         .child(
@@ -194,6 +198,20 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                     timer.progress(now)
                 }
             },
+            move || {
+                let timer = store.focus_timer.get();
+                let now = store.clock_now.get();
+                let secs = timer
+                    .remaining(now)
+                    .map_or_else(|| timer.elapsed(now).as_secs(), |d| d.as_secs());
+                u16::try_from(secs.div_ceil(60)).unwrap_or(60).min(60)
+            },
+            move || {
+                let timer = store.focus_timer.get();
+                let secs = timer.preset().focus_duration().as_secs();
+                u16::try_from(secs / 60).unwrap_or(25).clamp(1, 60)
+            },
+            store.rung_steps,
             move || store.focus_timer.get().is_overtime(store.clock_now.get()),
             move || {
                 store
@@ -229,6 +247,138 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                 }
             },
         ))
+        .child(
+            // Rung Sequential Step Cues strip + compact Add Step bar
+            view()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Rung Step Cues")
+                                .text_size(crate::ui::fpx(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink_70),
+                        )
+                        .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                            format!("{} cues", store.rung_steps.with(Vec::len))
+                        })),
+                )
+                .child(dynamic(move || {
+                    let steps = store.rung_steps.get();
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .children(steps.into_iter().enumerate().map(move |(idx, cue)| {
+                            let cue_id = cue.id;
+                            view()
+                                .min_w(px(116.0))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(radius::WELL))
+                                .bg(move || theme.get().palette().well)
+                                .border_1()
+                                .border_color(move || theme.get().palette().line)
+                                .flex_row()
+                                .items_start()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .gap(px(2.0))
+                                        .child(
+                                            text(format!("STEP #{}", idx + 1))
+                                                .text_size(crate::ui::fpx(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(move || {
+                                                    theme.get().palette().rung_vermilion
+                                                }),
+                                        )
+                                        .child(
+                                            text(format!("{}M", cue.minutes))
+                                                .text_size(crate::ui::fpx(15.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .tabular_nums()
+                                                .text_color(move || theme.get().palette().ink),
+                                        )
+                                        .child(
+                                            text(cue.anchor.label())
+                                                .text_size(crate::ui::fpx(9.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme.get().palette().ink_55),
+                                        ),
+                                )
+                                .child(
+                                    nsh_base::button()
+                                        .accessibility_label(format!("Remove Step {}", idx + 1))
+                                        .on_press(move || {
+                                            store
+                                                .rung_steps
+                                                .update(|list| list.retain(|s| s.id != cue_id));
+                                        })
+                                        .px(px(4.0))
+                                        .child(
+                                            text("×")
+                                                .text_size(crate::ui::fpx(12.0))
+                                                .text_color(move || theme.get().palette().ink_55),
+                                        ),
+                                )
+                        }))
+                }))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(ec_number_field(
+                            theme,
+                            "Step Cue Minutes",
+                            move || i64::from(draft_step_mins.get()),
+                            move |next| draft_step_mins.set(next as u16),
+                            1,
+                            55,
+                            1,
+                            "m",
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "After Start",
+                            move || draft_step_anchor.get() == RungStepAnchor::AfterStart,
+                            move || draft_step_anchor.set(RungStepAnchor::AfterStart),
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Before End",
+                            move || draft_step_anchor.get() == RungStepAnchor::BeforeEnd,
+                            move || draft_step_anchor.set(RungStepAnchor::BeforeEnd),
+                        ))
+                        .child(ec_button(
+                            theme,
+                            ButtonTone::Secondary,
+                            "+ Add Step",
+                            move || {
+                                let id = store.alloc_id();
+                                let mins = draft_step_mins.get_untracked().clamp(1, 55);
+                                let anchor = draft_step_anchor.get_untracked();
+                                store.rung_steps.update(|list| {
+                                    list.push(RungStepCue {
+                                        id,
+                                        minutes: mins,
+                                        anchor,
+                                    });
+                                });
+                            },
+                        )),
+                ),
+        )
         .child(
             view()
                 .w_full()

@@ -253,9 +253,15 @@ fn kpi_strip(
     let theme = store.theme;
 
     view()
+        .w_full()
+        .p(px(16.0))
+        .rounded(px(16.0))
+        .bg(move || theme.get().palette().hero_bg)
+        .border_1()
+        .border_color(move || theme.get().palette().hero_line)
         .flex_row()
         .flex_wrap()
-        .gap(px(16.0))
+        .gap(px(12.0))
         .child(kpi_tile(
             theme,
             IconKind::Clock,
@@ -383,10 +389,15 @@ fn kpi_tile(
     metric: impl Fn() -> SharedString + 'static,
     detail: impl Fn() -> SharedString + 'static,
 ) -> impl IntoElement {
-    ec_card(theme)
+    view()
         .flex_1()
-        .min_w(px(190.0))
-        .gap(px(10.0))
+        .min_w(px(180.0))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(move || theme.get().palette().hero_surface)
+        .border_1()
+        .border_color(move || theme.get().palette().hero_line)
+        .gap(px(8.0))
         .child(
             view()
                 .flex_row()
@@ -395,24 +406,26 @@ fn kpi_tile(
                 .gap(px(8.0))
                 .child(
                     text(title)
-                        .text_size(fpx(13.0))
+                        .text_size(fpx(12.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme.get().palette().ink_70),
+                        .text_color(move || theme.get().palette().hero_ink_70),
                 )
-                .child(icon(icon_kind, 16.0, move || theme.get().palette().accent)),
+                .child(icon(icon_kind, 15.0, move || {
+                    theme.get().palette().highlight
+                })),
         )
         .child(
             text(metric)
                 .text_size(fpx(24.0))
                 .font_weight(FontWeight::BOLD)
                 .tabular_nums()
-                .text_color(move || theme.get().palette().ink),
+                .text_color(move || theme.get().palette().hero_ink),
         )
         .child(
             text(detail)
-                .text_size(fpx(12.0))
+                .text_size(fpx(11.5))
                 .tabular_nums()
-                .text_color(move || theme.get().palette().ink_55),
+                .text_color(move || theme.get().palette().hero_ink_70),
         )
 }
 

@@ -35,6 +35,7 @@ use crate::features::{
     command_palette::command_palette_overlay,
     focus::focus_view,
     habits::habits_view,
+    overview::overview_view,
     settings::SettingsWindow,
     tasks::tasks_view,
     timers::{TimersSubView, timers_view_with_tab},
@@ -58,6 +59,7 @@ use crate::ui::{
 
 fn section_icon(section: NavSection) -> IconKind {
     match section {
+        NavSection::Overview => IconKind::LayoutGrid,
         NavSection::Today => IconKind::Clock,
         NavSection::Tasks => IconKind::CheckSquare,
         NavSection::WorkTime => IconKind::Briefcase,
@@ -338,6 +340,7 @@ pub(crate) fn Shell() -> impl IntoElement {
     });
 
     for (key, target) in [
+        ("mod+shift+o", NavSection::Overview),
         ("mod+1", NavSection::Today),
         ("mod+2", NavSection::Tasks),
         ("mod+3", NavSection::Focus),
@@ -687,63 +690,96 @@ pub(crate) fn Shell() -> impl IntoElement {
                 .child(
                     view()
                         .flex_1()
-                        .flex_row()
+                        .min_h(px(0.0))
                         .child(dynamic(move || {
                             let _font_px = store.font_size_px.get();
-                            sidebar_rail(store).into_element()
+                            top_global_bar(store).into_element()
                         }))
                         .child(
                             view()
                                 .flex_1()
-                                .min_w(px(0.0))
+                                .min_h(px(0.0))
+                                .flex_row()
                                 .child(dynamic(move || {
                                     let _font_px = store.font_size_px.get();
-                                    active_alert_banner(store).into_element()
+                                    icon_rail(store).into_element()
                                 }))
                                 .child(dynamic(move || {
                                     let _font_px = store.font_size_px.get();
-                                    idle_recovery_banner(store).into_element()
+                                    sidebar_rail(store).into_element()
                                 }))
-                                .child(scroll().flex_1().child(
-                                    view().p(px(28.0)).gap(px(20.0)).child(dynamic(move || {
-                                        // Re-render active view whenever section, app font size, or tickmark shape changes.
-                                        let _font_px = store.font_size_px.get();
-                                        let _tickmark = store.tickmark_shape.get();
-                                        match store.section.get() {
-                                            NavSection::Today => today_view(store).into_element(),
-                                            NavSection::Tasks => tasks_view(store).into_element(),
-                                            NavSection::WorkTime => {
-                                                work_time_view(store).into_element()
-                                            }
-                                            NavSection::Focus => focus_view(store).into_element(),
-                                            NavSection::Timers => timers_view_with_tab(
-                                                store,
-                                                TimersSubView::MultiTimer,
-                                            )
-                                            .into_element(),
-                                            NavSection::Alarms => {
-                                                clocks_view_with_tab(store, ClocksTab::Alarms)
-                                                    .into_element()
-                                            }
-                                            NavSection::Stopwatch => timers_view_with_tab(
-                                                store,
-                                                TimersSubView::Stopwatch,
-                                            )
-                                            .into_element(),
-                                            NavSection::WorldClock => {
-                                                clocks_view_with_tab(store, ClocksTab::WorldClock)
-                                                    .into_element()
-                                            }
-                                            NavSection::Habits => habits_view(store).into_element(),
-                                            NavSection::Analytics => {
-                                                analytics_view(store).into_element()
-                                            }
-                                            NavSection::VaultSync => {
-                                                vault_sync_view(store).into_element()
-                                            }
-                                        }
-                                    })),
-                                )),
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(dynamic(move || {
+                                            let _font_px = store.font_size_px.get();
+                                            active_alert_banner(store).into_element()
+                                        }))
+                                        .child(dynamic(move || {
+                                            let _font_px = store.font_size_px.get();
+                                            idle_recovery_banner(store).into_element()
+                                        }))
+                                        .child(scroll().flex_1().child(
+                                            view().p(px(26.0)).gap(px(20.0)).child(dynamic(
+                                                move || {
+                                                    // Re-render active view whenever section, app font size, or tickmark shape changes.
+                                                    let _font_px = store.font_size_px.get();
+                                                    let _tickmark = store.tickmark_shape.get();
+                                                    match store.section.get() {
+                                                        NavSection::Overview => {
+                                                            overview_view(store).into_element()
+                                                        }
+                                                        NavSection::Today => {
+                                                            today_view(store).into_element()
+                                                        }
+                                                        NavSection::Tasks => {
+                                                            tasks_view(store).into_element()
+                                                        }
+                                                        NavSection::WorkTime => {
+                                                            work_time_view(store).into_element()
+                                                        }
+                                                        NavSection::Focus => {
+                                                            focus_view(store).into_element()
+                                                        }
+                                                        NavSection::Timers => timers_view_with_tab(
+                                                            store,
+                                                            TimersSubView::MultiTimer,
+                                                        )
+                                                        .into_element(),
+                                                        NavSection::Alarms => clocks_view_with_tab(
+                                                            store,
+                                                            ClocksTab::Alarms,
+                                                        )
+                                                        .into_element(),
+                                                        NavSection::Stopwatch => {
+                                                            timers_view_with_tab(
+                                                                store,
+                                                                TimersSubView::Stopwatch,
+                                                            )
+                                                            .into_element()
+                                                        }
+                                                        NavSection::WorldClock => {
+                                                            clocks_view_with_tab(
+                                                                store,
+                                                                ClocksTab::WorldClock,
+                                                            )
+                                                            .into_element()
+                                                        }
+                                                        NavSection::Habits => {
+                                                            habits_view(store).into_element()
+                                                        }
+                                                        NavSection::Analytics => {
+                                                            analytics_view(store).into_element()
+                                                        }
+                                                        NavSection::VaultSync => {
+                                                            vault_sync_view(store).into_element()
+                                                        }
+                                                    }
+                                                },
+                                            )),
+                                        )),
+                                ),
                         ),
                 )
                 .child(dynamic(move || {
@@ -1037,6 +1073,367 @@ fn idle_recovery_banner(store: AppStore) -> impl IntoElement {
                     )),
             )
             .into_element()
+    })
+}
+
+/// v2 Prototype Persistent Top Global Header Bar (`48 px`):
+/// brand mark, global `Ctrl+K` search trigger, live floating mini-timer pill,
+/// quick `12h/24h` toggle, Rung Light/Dark rocker, and `+ New Entry` CTA.
+fn top_global_bar(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    let toggle_light_dark = move || {
+        store.touch_activity();
+        let next = match store.theme.get_untracked() {
+            ThemeId::QuietLight => ThemeId::QuietDark,
+            ThemeId::QuietDark => ThemeId::QuietLight,
+            ThemeId::Paper => ThemeId::Ink,
+            ThemeId::Snow => ThemeId::Nord,
+            ThemeId::Dawn => ThemeId::Forge,
+            ThemeId::Ink
+            | ThemeId::Nord
+            | ThemeId::Forge
+            | ThemeId::Dracula
+            | ThemeId::Material => ThemeId::QuietLight,
+        };
+        store.theme.set(next);
+        store.persist_settings();
+    };
+
+    view()
+        .w_full()
+        .h(px(48.0))
+        .px(px(14.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .bg(move || theme.get().palette().card)
+        .border_b_1()
+        .border_color(move || theme.get().palette().line)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    image(move || store.app_icon.get().tile_data_uri())
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .rounded(px(6.0))
+                        .object_fit(ResizeMode::Contain),
+                )
+                .child(
+                    text("Ecclesia Time Planner")
+                        .text_size(fpx(14.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    button()
+                        .accessibility_label("Top Command Palette Search")
+                        .on_press(move || {
+                            store.touch_activity();
+                            store.command_open.set(true);
+                        })
+                        .h(px(32.0))
+                        .w(px(250.0))
+                        .px(px(10.0))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .rounded(px(8.0))
+                        .bg(move || theme.get().palette().well)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .active(|s| s.opacity(0.84))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(icon(IconKind::Search, 14.0, move || {
+                                    theme.get().palette().ink_55
+                                }))
+                                .child(
+                                    text("Search entries, time math...")
+                                        .text_size(fpx(12.0))
+                                        .text_color(move || theme.get().palette().ink_55),
+                                ),
+                        )
+                        .child(
+                            text("Ctrl+K")
+                                .text_size(fpx(10.5))
+                                .tabular_nums()
+                                .text_color(move || theme.get().palette().ink_55),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    // Persistent floating live mini-timer pill
+                    button()
+                        .accessibility_label("Top Live Shift Pill")
+                        .on_press(move || {
+                            store.touch_activity();
+                            store.section.set(NavSection::WorkTime);
+                        })
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().paper)
+                        .border_1()
+                        .border_color(move || {
+                            let p = theme.get().palette();
+                            if store.active_shift.with(Option::is_some) {
+                                p.rung_vermilion
+                            } else {
+                                p.line
+                            }
+                        })
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .active(|s| s.opacity(0.84))
+                        .child(view().size(px(7.0)).rounded(px(4.0)).bg(move || {
+                            let p = theme.get().palette();
+                            match store.active_shift.get() {
+                                Some(s) if s.is_paused() => p.danger,
+                                Some(_) => p.rung_vermilion,
+                                None => p.success,
+                            }
+                        }))
+                        .child(
+                            text(move || match store.active_shift.get() {
+                                Some(s) if !s.notes.trim().is_empty() => s.notes,
+                                Some(_) => "Active Shift".to_owned(),
+                                None => "Work Clock".to_owned(),
+                            })
+                            .text_size(fpx(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text(move || {
+                                let now = store.clock_now.get();
+                                match store.active_shift.get() {
+                                    Some(shift) => {
+                                        format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms()))
+                                    }
+                                    None => "Ready".to_owned(),
+                                }
+                            })
+                            .text_size(fpx(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().accent),
+                        ),
+                )
+                .child(
+                    // Quick 12h / 24h Clock Format Pill
+                    button()
+                        .accessibility_label("Quick Toggle Clock Format")
+                        .on_press(move || {
+                            store.touch_activity();
+                            store.use_24h_clock.update(|v| *v = !*v);
+                            store.persist_settings();
+                        })
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(move || theme.get().palette().well)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .items_center()
+                        .justify_center()
+                        .active(|s| s.opacity(0.82))
+                        .child(
+                            text(move || {
+                                if store.use_24h_clock.get() {
+                                    "24h"
+                                } else {
+                                    "12h"
+                                }
+                            })
+                            .text_size(fpx(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink),
+                        ),
+                )
+                .child(
+                    // Rung-style Light / Dark Theme Rocker
+                    button()
+                        .accessibility_label("Quick Toggle Light Dark Theme")
+                        .on_press(toggle_light_dark)
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().well)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .active(|s| s.opacity(0.82))
+                        .child(dynamic(move || {
+                            let is_dark = theme.get().is_dark();
+                            icon(
+                                if is_dark {
+                                    IconKind::Moon
+                                } else {
+                                    IconKind::Sun
+                                },
+                                14.0,
+                                move || theme.get().palette().ink,
+                            )
+                        }))
+                        .child(
+                            text(move || theme.get().label())
+                                .text_size(fpx(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme.get().palette().ink),
+                        ),
+                )
+                .child(
+                    // Primary + New Entry CTA
+                    button()
+                        .accessibility_label("Quick New Time Entry")
+                        .on_press(move || {
+                            store.touch_activity();
+                            store.section.set(NavSection::WorkTime);
+                        })
+                        .h(px(32.0))
+                        .px(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(move || theme.get().palette().hero_bg)
+                        .items_center()
+                        .justify_center()
+                        .active(|s| s.opacity(0.84))
+                        .child(
+                            text("+ New Entry")
+                                .text_size(fpx(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().hero_ink),
+                        ),
+                ),
+        )
+}
+
+/// Tier 1 Far-Left Narrow Icon Rail (`52 px`, Toggl pattern) with distinct `Rail ...` a11y labels.
+fn icon_rail(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let rail_items: [NavSection; 7] = [
+        NavSection::Overview,
+        NavSection::Today,
+        NavSection::Focus,
+        NavSection::WorkTime,
+        NavSection::Tasks,
+        NavSection::Analytics,
+        NavSection::WorldClock,
+    ];
+
+    dynamic(move || {
+        let icon_px = f32::from(store.sidebar_icon_size_px.get()).clamp(16.0, 24.0);
+        view()
+            .w(px(52.0))
+            .py(px(12.0))
+            .items_center()
+            .justify_between()
+            .bg(move || theme.get().palette().rail)
+            .border_r_1()
+            .border_color(move || theme.get().palette().line)
+            .child(
+                view()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(rail_items.into_iter().map(move |sec| {
+                        button()
+                            .accessibility_label(format!("Rail {}", sec.label()))
+                            .selected(move || store.section.get() == sec)
+                            .on_press(move || {
+                                store.touch_activity();
+                                store.section.set(sec);
+                            })
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(10.0))
+                            .items_center()
+                            .justify_center()
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if store.section.get() == sec {
+                                    p.card
+                                } else {
+                                    p.card.opacity(0.0)
+                                }
+                            })
+                            .border_1()
+                            .border_color(move || {
+                                let p = theme.get().palette();
+                                if store.section.get() == sec {
+                                    p.line
+                                } else {
+                                    p.card.opacity(0.0)
+                                }
+                            })
+                            .hover(move |s| s.bg(move || theme.get().palette().card))
+                            .active(|s| s.opacity(0.82))
+                            .child(icon(section_icon(sec), icon_px, move || {
+                                let p = theme.get().palette();
+                                if store.section.get() == sec {
+                                    p.rung_vermilion
+                                } else {
+                                    p.ink_55
+                                }
+                            }))
+                    })),
+            )
+            .child(
+                view()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        button()
+                            .accessibility_label("Rail Vault")
+                            .on_press(move || {
+                                store.touch_activity();
+                                store.section.set(NavSection::VaultSync);
+                            })
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(10.0))
+                            .items_center()
+                            .justify_center()
+                            .bg(move || theme.get().palette().success_soft)
+                            .active(|s| s.opacity(0.82))
+                            .child(icon(IconKind::Shield, 18.0, move || {
+                                theme.get().palette().success
+                            })),
+                    )
+                    .child(
+                        button()
+                            .accessibility_label("Rail Settings")
+                            .on_press(move || {
+                                store.touch_activity();
+                                store.open_settings();
+                            })
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(10.0))
+                            .items_center()
+                            .justify_center()
+                            .hover(move |s| s.bg(move || theme.get().palette().card))
+                            .active(|s| s.opacity(0.82))
+                            .child(icon(IconKind::Settings, 18.0, move || {
+                                theme.get().palette().ink_55
+                            })),
+                    ),
+            )
     })
 }
 
@@ -1663,6 +2060,7 @@ fn build_application_menu(
     let workspaces_menu = MenuItem::submenu(
         "Workspaces",
         [
+            workspace_item(NavSection::Overview, Some("mod+shift+o")),
             workspace_item(NavSection::Today, Some("mod+1")),
             workspace_item(NavSection::Tasks, Some("mod+2")),
             workspace_item(NavSection::WorkTime, Some("mod+shift+w")),

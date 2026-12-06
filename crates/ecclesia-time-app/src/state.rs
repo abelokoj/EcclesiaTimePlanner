@@ -45,8 +45,10 @@ use crate::ui::{
 /// Top-level workspace navigation sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum NavSection {
-    /// Today's Morning/Afternoon/Evening slate + 24h Visual Day Timeline + NLP Quick-Add.
+    /// v2 Command Center: Dark Hero Live Shift Tracker, Weekly Goal Arc, Week-at-a-Glance Gantt & KPIs.
     #[default]
+    Overview,
+    /// Today's Morning/Afternoon/Evening slate + 24h Visual Day Timeline + NLP Quick-Add.
     Today,
     /// Full GTD Tasks workspace (Available, Eisenhower 2x2, Kanban, Perspectives, Weekly Review).
     Tasks,
@@ -73,8 +75,9 @@ pub(crate) enum NavSection {
 impl NavSection {
     /// Planner workspaces displayed in the primary sidebar group.
     #[must_use]
-    pub(crate) const fn planner_sections() -> [Self; 6] {
+    pub(crate) const fn planner_sections() -> [Self; 7] {
         [
+            Self::Overview,
             Self::Today,
             Self::Tasks,
             Self::WorkTime,
@@ -98,8 +101,9 @@ impl NavSection {
 
     /// All navigation sections in Command Palette traversal order.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 11] {
+    pub(crate) const fn all() -> [Self; 12] {
         [
+            Self::Overview,
             Self::Today,
             Self::Tasks,
             Self::WorkTime,
@@ -118,6 +122,7 @@ impl NavSection {
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
+            Self::Overview => "Overview",
             Self::Today => "Today",
             Self::Tasks => "Tasks",
             Self::WorkTime => "Work Time",
@@ -169,6 +174,37 @@ pub(crate) enum ActiveClockAlert {
     },
     /// A countdown timer on the Multi-Timer board finished and is ringing.
     Timer { timer_id: u64, label: String },
+}
+
+/// Trigger anchor mode for a Rung tactile intermediate countdown step cue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) enum RungStepAnchor {
+    /// Fires `minutes` after the countdown begins.
+    AfterStart,
+    /// Fires `minutes` remaining before the countdown ends.
+    BeforeEnd,
+}
+
+impl RungStepAnchor {
+    /// Uppercase badge label matching the Rung rotary dial step cards.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::AfterStart => "AFTER START",
+            Self::BeforeEnd => "BEFORE END",
+        }
+    }
+}
+
+/// Intermediate step cue placed on the Rung 60-tick Focus rotary dial.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RungStepCue {
+    /// Unique cue identifier.
+    pub(crate) id: u64,
+    /// Offset in minutes (`1..=59`).
+    pub(crate) minutes: u16,
+    /// Whether `minutes` is measured after start or before end.
+    pub(crate) anchor: RungStepAnchor,
 }
 
 /// Active OS idle-time recovery prompt raised when a running work shift or focus timer
@@ -316,6 +352,8 @@ pub(crate) struct AppStore {
     pub(crate) idle_threshold_minutes: Signal<u16>,
     /// Pending OS idle-time recovery banner state.
     pub(crate) pending_idle_recovery: Signal<Option<PendingIdleRecovery>>,
+    /// Sequential intermediate step cues shown on the Rung 60-tick rotary Focus dial.
+    pub(crate) rung_steps: Signal<Vec<RungStepCue>>,
     /// Monotonic counter for allocating fresh task/block/timer IDs.
     pub(crate) next_id: Signal<u64>,
 }
@@ -499,7 +537,7 @@ impl AppStore {
             settings_open_tick: signal(0),
             app_icon: signal(load_saved_app_icon()),
             app_icon_status: signal(None),
-            section: signal(NavSection::Today),
+            section: signal(NavSection::Overview),
             command_open: signal(false),
             command_query: signal(String::new()),
             clock_now: signal(now),
@@ -560,6 +598,18 @@ impl AppStore {
             activity_crumbs: signal(activity_crumbs),
             idle_threshold_minutes: signal(idle_threshold_minutes),
             pending_idle_recovery: signal(None),
+            rung_steps: signal(vec![
+                RungStepCue {
+                    id: 1,
+                    minutes: 5,
+                    anchor: RungStepAnchor::AfterStart,
+                },
+                RungStepCue {
+                    id: 2,
+                    minutes: 2,
+                    anchor: RungStepAnchor::BeforeEnd,
+                },
+            ]),
             next_id: signal(next_id),
         }
     }

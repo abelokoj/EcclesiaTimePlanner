@@ -128,6 +128,12 @@ pub(crate) enum IconKind {
     Briefcase,
     /// Compact downward chevron for EcclesiaPDF-style dropdown triggers.
     ChevronDown,
+    /// Four-quadrant dashboard grid (Overview).
+    LayoutGrid,
+    /// Solar disc icon (Light mode toggle).
+    Sun,
+    /// Crescent moon icon (Dark mode toggle).
+    Moon,
 }
 
 /// Draws a crisp `size × size` vector line icon tinted with `stroke`.
@@ -331,6 +337,56 @@ pub(crate) fn icon(
                 .move_to(5.4 * s, 7.6 * s)
                 .line_to(10.0 * s, 12.6 * s)
                 .line_to(14.6 * s, 7.6 * s)
+                .stroke(),
+            IconKind::LayoutGrid => p
+                .begin_path()
+                .move_to(3.4 * s, 3.4 * s)
+                .line_to(8.8 * s, 3.4 * s)
+                .line_to(8.8 * s, 8.8 * s)
+                .line_to(3.4 * s, 8.8 * s)
+                .close_path()
+                .move_to(11.2 * s, 3.4 * s)
+                .line_to(16.6 * s, 3.4 * s)
+                .line_to(16.6 * s, 8.8 * s)
+                .line_to(11.2 * s, 8.8 * s)
+                .close_path()
+                .move_to(3.4 * s, 11.2 * s)
+                .line_to(8.8 * s, 11.2 * s)
+                .line_to(8.8 * s, 16.6 * s)
+                .line_to(3.4 * s, 16.6 * s)
+                .close_path()
+                .move_to(11.2 * s, 11.2 * s)
+                .line_to(16.6 * s, 11.2 * s)
+                .line_to(16.6 * s, 16.6 * s)
+                .line_to(11.2 * s, 16.6 * s)
+                .close_path()
+                .stroke(),
+            IconKind::Sun => p
+                .begin_path()
+                .arc(10.0 * s, 10.0 * s, 3.8 * s, 0.0, TAU)
+                .stroke()
+                .begin_path()
+                .move_to(10.0 * s, 2.4 * s)
+                .line_to(10.0 * s, 4.4 * s)
+                .move_to(10.0 * s, 15.6 * s)
+                .line_to(10.0 * s, 17.6 * s)
+                .move_to(2.4 * s, 10.0 * s)
+                .line_to(4.4 * s, 10.0 * s)
+                .move_to(15.6 * s, 10.0 * s)
+                .line_to(17.6 * s, 10.0 * s)
+                .move_to(4.6 * s, 4.6 * s)
+                .line_to(6.0 * s, 6.0 * s)
+                .move_to(14.0 * s, 14.0 * s)
+                .line_to(15.4 * s, 15.4 * s)
+                .move_to(15.4 * s, 4.6 * s)
+                .line_to(14.0 * s, 6.0 * s)
+                .move_to(6.0 * s, 14.0 * s)
+                .line_to(4.6 * s, 15.4 * s)
+                .stroke(),
+            IconKind::Moon => p
+                .begin_path()
+                .arc(10.6 * s, 10.0 * s, 6.4 * s, 0.45, TAU - 0.85)
+                .close_path()
                 .stroke(),
         }
     })

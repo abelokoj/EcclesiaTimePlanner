@@ -22,6 +22,7 @@ use crate::ui::{
 /// Returns the matching geometric icon for each top-level [`NavSection`].
 const fn nav_icon(section: NavSection) -> IconKind {
     match section {
+        NavSection::Overview => IconKind::LayoutGrid,
         NavSection::Today => IconKind::Clock,
         NavSection::Tasks => IconKind::CheckSquare,
         NavSection::WorkTime => IconKind::Briefcase,

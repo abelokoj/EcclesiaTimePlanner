@@ -1669,6 +1669,11 @@ fn shortcuts_section(store: AppStore) -> View {
             "Ctrl / Cmd + ,",
         ),
         (
+            "Jump to Overview Command Center",
+            "Return to the v2 Overview hero tracker, Weekly Goal arc, and Week at a Glance Gantt",
+            "Ctrl / Cmd + Shift + O",
+        ),
+        (
             "Jump to Planner Workspaces",
             "1 Today · 2 Tasks · 3 Focus · 4 Habits · 5 Analytics",
             "Ctrl / Cmd + 1 – 5",
