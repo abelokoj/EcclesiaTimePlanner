@@ -18,11 +18,12 @@ use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
 use crate::audio_playback::play_chime_preset;
-use crate::state::{AppStore, now_instant};
+use crate::state::{AppStore, FocusDialVariant, RungStepCue, now_instant};
 use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
     },
+    dial::focus_dial,
     format_clock_hms,
     icons::{IconKind, icon, tickmark_badge},
     theme::radius,
@@ -143,6 +144,8 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
     let custom_label = signal(String::new());
     let custom_minutes = signal(10_u64);
     let custom_seconds = signal(0_u64);
+    let selected_timer_id: Signal<Option<TimerId>> = signal(None);
+    let empty_steps: Signal<Vec<RungStepCue>> = signal(Vec::new());
     let timer_ids = computed(move || {
         store.multi_timers.with(|board| {
             board
@@ -152,6 +155,23 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                 .collect::<Vec<_>>()
         })
     });
+
+    let active_timer_id = move || -> Option<TimerId> {
+        let chosen = selected_timer_id.get();
+        store.multi_timers.with(|board| {
+            if let Some(id) = chosen
+                && board.get(id).is_some()
+            {
+                return Some(id);
+            }
+            board
+                .timers()
+                .iter()
+                .find(|t| t.is_running())
+                .or_else(|| board.timers().first())
+                .map(NamedTimer::id)
+        })
+    };
 
     let add_custom_timer = move || {
         let total_secs = custom_minutes
@@ -168,14 +188,253 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
             raw_label.trim().to_owned()
         };
         store.multi_timers.update(|board| {
-            let _ = board.add_timer(label, Duration::from_secs(total_secs), TimerColor::Cobalt);
+            if let Ok(new_id) =
+                board.add_timer(label, Duration::from_secs(total_secs), TimerColor::Cobalt)
+            {
+                let _ = selected_timer_id.try_set(Some(new_id));
+            }
         });
         custom_label.set(String::new());
     };
 
+    let rung_timer_hero = ec_card(theme)
+        .w_full()
+        .items_center()
+        .gap(px(16.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(IconKind::Timer, 18.0, move || {
+                            theme.get().palette().rung_vermilion
+                        }))
+                        .child(
+                            text("Rung 3D Rotary Timer")
+                                .text_size(crate::ui::fpx(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(ec_pill_tab(
+                            theme,
+                            FocusDialVariant::TickRing.label(),
+                            move || store.focus_dial_variant.get() == FocusDialVariant::TickRing,
+                            move || {
+                                store.focus_dial_variant.set(FocusDialVariant::TickRing);
+                                store.persist_settings();
+                            },
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            FocusDialVariant::SweepHand.label(),
+                            move || store.focus_dial_variant.get() == FocusDialVariant::SweepHand,
+                            move || {
+                                store.focus_dial_variant.set(FocusDialVariant::SweepHand);
+                                store.persist_settings();
+                            },
+                        )),
+                ),
+        )
+        .child(dynamic(move || {
+            let ids = timer_ids.get();
+            let active = active_timer_id();
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .children(ids.into_iter().map(move |id| {
+                    let label = store.multi_timers.with(|b| {
+                        b.get(id)
+                            .map(|t| t.label().to_owned())
+                            .unwrap_or_else(|| "Timer".to_owned())
+                    });
+                    ec_pill_tab(
+                        theme,
+                        label,
+                        move || active == Some(id),
+                        move || selected_timer_id.set(Some(id)),
+                    )
+                }))
+        }))
+        .child(focus_dial(
+            theme,
+            store.focus_dial_variant,
+            move || {
+                active_timer_id().is_some_and(|id| {
+                    store
+                        .multi_timers
+                        .with(|b| b.get(id).is_some_and(NamedTimer::is_running))
+                })
+            },
+            move || {
+                let now = now_instant();
+                store.clock_now.set(now);
+                if let Some(id) = active_timer_id() {
+                    store.multi_timers.update(|board| {
+                        let _ = board.toggle(id, now);
+                    });
+                }
+            },
+            "Toggle Rung Timer Dial",
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id().map_or(0.0, |id| {
+                    store.multi_timers.with(|b| {
+                        b.get(id).map_or(0.0, |t| {
+                            let total = t.target_duration().as_secs_f32().max(1.0);
+                            (t.elapsed(now).as_secs_f32() / total).clamp(0.0, 1.0)
+                        })
+                    })
+                })
+            },
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id().map_or(0, |id| {
+                    store.multi_timers.with(|b| {
+                        b.get(id).map_or(0, |t| {
+                            u16::try_from(t.remaining(now).as_secs().div_ceil(60))
+                                .unwrap_or(60)
+                                .min(60)
+                        })
+                    })
+                })
+            },
+            move || {
+                active_timer_id().map_or(5, |id| {
+                    store.multi_timers.with(|b| {
+                        b.get(id).map_or(5, |t| {
+                            u16::try_from(t.target_duration().as_secs() / 60)
+                                .unwrap_or(5)
+                                .clamp(1, 60)
+                        })
+                    })
+                })
+            },
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id().map_or(0.0, |id| {
+                    store.multi_timers.with(|b| {
+                        b.get(id).map_or(0.0, |t| {
+                            let elapsed = t.elapsed(now);
+                            let fine_us = if t.is_running() {
+                                store.focus_subsec_micros.get() % 1_000
+                            } else {
+                                0
+                            };
+                            let sec_in_min = (elapsed.as_secs() % 60) as f32
+                                + (elapsed.subsec_millis() as f32 / 1_000.0)
+                                + (fine_us as f32 / 1_000_000.0);
+                            sec_in_min / 60.0
+                        })
+                    })
+                })
+            },
+            empty_steps,
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id().is_some_and(|id| {
+                    store
+                        .multi_timers
+                        .with(|b| b.get(id).is_some_and(|t| t.is_ringing(now)))
+                })
+            },
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id()
+                    .and_then(|id| {
+                        store
+                            .multi_timers
+                            .with(|b| b.get(id).map(|t| format_mm_ss(t.remaining(now))))
+                    })
+                    .unwrap_or_else(|| "00:00".to_owned())
+                    .into()
+            },
+            move || {
+                let now = store.clock_now.get();
+                let micros = active_timer_id().map_or(0, |id| {
+                    store.multi_timers.with(|b| {
+                        b.get(id).map_or(0, |t| {
+                            let rem = t.remaining(now);
+                            let fine_us = if t.is_running() {
+                                store.focus_subsec_micros.get() % 1_000
+                            } else {
+                                0
+                            };
+                            rem.subsec_millis()
+                                .saturating_mul(1_000)
+                                .saturating_add(fine_us)
+                        })
+                    })
+                });
+                format!(".{micros:06}").into()
+            },
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id()
+                    .and_then(|id| {
+                        store.multi_timers.with(|b| {
+                            b.get(id).map(|t| {
+                                let elapsed = t.elapsed(now);
+                                let fine_us = if t.is_running() {
+                                    store.focus_subsec_micros.get() % 1_000
+                                } else {
+                                    0
+                                };
+                                let micros = elapsed
+                                    .subsec_millis()
+                                    .saturating_mul(1_000)
+                                    .saturating_add(fine_us);
+                                format!("{}.{:06}", format_mm_ss(elapsed), micros)
+                            })
+                        })
+                    })
+                    .unwrap_or_else(|| "00:00.000000".to_owned())
+                    .into()
+            },
+            move || {
+                let now = store.clock_now.get();
+                active_timer_id()
+                    .and_then(|id| {
+                        store.multi_timers.with(|b| {
+                            b.get(id).map(|t| {
+                                let state = if t.is_ringing(now) {
+                                    "Ringing"
+                                } else if t.is_running() {
+                                    "Running"
+                                } else {
+                                    "Ready"
+                                };
+                                format!("{} · {state}", t.label())
+                            })
+                        })
+                    })
+                    .unwrap_or_else(|| "Add a timer below".to_owned())
+                    .into()
+            },
+        ));
+
     view()
         .w_full()
         .gap(px(20.0))
+        .child(rung_timer_hero)
         .child(
             ec_card(theme)
                 .w_full()

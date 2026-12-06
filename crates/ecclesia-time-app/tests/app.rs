@@ -176,10 +176,14 @@ fn settings_wiring_12h_clock_strict_offline_ui_scale_font_size_icon_and_auto_loc
 
     // Compact App Icon dropdown (12 icons, 26x26 previews).
     app.press("label:App Icon")?;
+    app.wait_for("Swiss Chronometers (5)")?;
     app.press("label:App Icon Meridian Hourglass")?;
+    app.wait_for_gone("Swiss Chronometers (5)", Duration::from_secs(2))?;
     app.wait_for("Meridian Hourglass")?;
     app.press("label:App Icon")?;
+    app.wait_for("Swiss Chronometers (5)")?;
     app.press("label:App Icon Swiss Chronometer")?;
+    app.wait_for_gone("Swiss Chronometers (5)", Duration::from_secs(2))?;
     app.wait_for("Swiss Chronometer")?;
 
     // Schedule & Clocks: switch to 12-Hour clock format and Sunday week start via dropdowns.
@@ -189,10 +193,9 @@ fn settings_wiring_12h_clock_strict_offline_ui_scale_font_size_icon_and_auto_loc
     app.press("label:First Day of Week")?;
     app.press("Sunday")?;
 
-    // Privacy & Security: enable Strict Offline Mode and set 5 min auto-lock via compact clear + number box.
+    // Privacy & Security: enable Strict Offline Mode and set 5 min auto-lock (auto-lock starts OFF / Never by default).
     app.press("label:Settings section Privacy & Security")?;
     app.press("Strict Offline")?;
-    app.press("label:Clear Auto-Lock Vault Timeout")?;
     app.type_text("label:Auto-Lock Vault Timeout", "5")?;
     app.press("Close")?;
 
@@ -507,9 +510,12 @@ fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
     app.press("label:Quick Toggle Light Dark Theme")?;
     app.press("label:Quick Toggle Light Dark Theme")?;
 
-    // 3. Tier 1 Narrow Icon Rail -> Focus -> Rung 60-Tick Dial Step Cues CRUD
+    // 3. Tier 1 Narrow Icon Rail -> Focus -> Rung 3D 60-Tick Dial, Microseconds, Sweep Second Hand & Step Cues CRUD
     app.press("label:Rail Focus")?;
     app.wait_for("Horological Focus Dial")?;
+    app.wait_for(".000000")?;
+    app.press("Sweep Second Hand")?;
+    app.press("60-Tick Ring")?;
     app.wait_for("Rung Step Cues")?;
     app.wait_for("2 cues")?;
     app.wait_for("STEP #1")?;
@@ -522,8 +528,70 @@ fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
     app.press("label:Remove Step 3")?;
     app.wait_for("2 cues")?;
 
+    // 3b. Timers section also features the 3D Rung Rotary Timer + Sweep Second Hand + Microseconds
+    app.press("label:Timers")?;
+    app.wait_for("Rung 3D Rotary Timer")?;
+    app.wait_for(".000000")?;
+    app.press("Sweep Second Hand")?;
+    app.press("60-Tick Ring")?;
+
     // 4. Keyboard shortcut mod+shift+o returns straight to Overview Command Center
     app.press_key("mod+shift+o")?;
     app.wait_for("Week at a glance")?;
+    Ok(())
+}
+
+#[test]
+fn tasks_microsoft_todo_folders_lists_and_subtasks_crud() -> Result<(), String> {
+    let mut app = start_desktop();
+    app.wait_for("Overview")?;
+    app.press("label:Tasks")?;
+    app.wait_for("SMART FOLDERS")?;
+    app.wait_for("FOLDERS & LISTS")?;
+    app.wait_for("Subtasks")?;
+
+    // 1. Default Microsoft To Do smart folders work cleanly
+    app.press("label:Folder Today")?;
+    app.wait_for("My Day slate · tasks planned for today")?;
+    app.press("label:Folder Important")?;
+    app.wait_for("Priority P1 commitments requiring focus")?;
+    app.press("label:Folder Planned")?;
+    app.wait_for("All tasks with scheduled dates or deadlines")?;
+    app.press("label:Folder Completed")?;
+    app.wait_for("Design horological clock dial & 6-theme tokens")?;
+    app.press("label:Folder Tasks")?;
+
+    // 2. Create a custom user Folder and a custom List inside it
+    app.type_text("text:New folder name...", "Ministry")?;
+    app.press("+ New Folder")?;
+    app.wait_for("label:Custom Folder Ministry")?;
+
+    app.type_text("text:New list name...", "Sunday Prep")?;
+    app.press("+ New List")?;
+    app.wait_for("label:List Sunday Prep")?;
+
+    // 3. Add a task inside the new List and manage its Subtasks/Steps
+    app.type_text(
+        "text:Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
+        "Prepare worship slides !p1 ~30m",
+    )?;
+    app.press("Add Task")?;
+    app.wait_for("Prepare worship slides")?;
+
+    app.type_text("text:Add a subtask / step...", "Finalize scripture slides")?;
+    app.press("Add Step")?;
+    app.wait_for("Finalize scripture slides")?;
+    app.wait_for("0 / 1 done")?;
+
+    app.type_text("text:Add a subtask / step...", "Test sanctuary projector")?;
+    app.press("Add Step")?;
+    app.wait_for("Test sanctuary projector")?;
+    app.wait_for("0 / 2 done")?;
+
+    // Toggle first subtask completed -> 1 / 2 done, then remove second subtask -> 1 / 1 done
+    app.press("label:Toggle subtask Finalize scripture slides")?;
+    app.wait_for("1 / 2 done")?;
+    app.press("label:Remove subtask Test sanctuary projector")?;
+    app.wait_for("1 / 1 done")?;
     Ok(())
 }

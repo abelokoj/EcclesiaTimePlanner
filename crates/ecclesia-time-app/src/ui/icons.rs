@@ -3,66 +3,51 @@
 //! Never uses raw emoji or Unicode characters as GUI icons.
 
 use std::f32::consts::TAU;
-use std::sync::OnceLock;
 
 use nsh_core::{
     canvas::{LineCap, LineJoin},
-    element::{AdaptiveColor, Hsla},
+    element::Hsla,
+    geometry::point,
     prelude::*,
 };
 
 use super::{TickmarkShape, current_tickmark_shape};
 
-/// Bold calligraphic checkmark SVG applied everywhere a tickmark appears in the app.
-const TICKMARK_SVG: &[u8] = include_bytes!("../../assets/icons/tickmark.svg");
-
-/// Minimal pure-Rust Base64 encoder for embedding static SVG data URIs with zero extra crates.
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-/// Returns the cached `data:image/svg+xml;base64,...` URI for the app-wide tickmark SVG.
-pub(crate) fn tickmark_svg_uri() -> String {
-    static URI: OnceLock<String> = OnceLock::new();
-    URI.get_or_init(|| format!("data:image/svg+xml;base64,{}", encode_base64(TICKMARK_SVG)))
-        .clone()
-}
-
-/// Renders the bold app-wide SVG tickmark glyph at `size_px`, tinted reactively with `tint`.
-pub(crate) fn tickmark_glyph(
-    size_px: f32,
-    tint: impl Fn() -> Hsla + Copy + 'static,
-) -> impl IntoElement {
-    image(tickmark_svg_uri())
-        .w(px(size_px))
-        .h(px(size_px))
-        .flex_shrink(0.0)
-        .object_fit(ResizeMode::Contain)
-        .tint_color(move || AdaptiveColor::from(tint()))
+/// Renders the bold calligraphic app-wide tickmark SVG path vectorially at `size_px`
+/// using NSH `Canvas` cubic Bézier curves so it renders crisply on every platform, DPI,
+/// and UI scale (NSH's `image()` decodes raster formats, whereas `Canvas` renders true vectors).
+///
+/// Exact path coordinates from `assets/icons/tickmark.svg` (`viewBox="0 0 24 24"`).
+pub(crate) fn tickmark_glyph(size_px: f32, tint: impl Fn() -> Hsla + Copy + 'static) -> CanvasView {
+    canvas(move || {
+        let color = tint();
+        let s = size_px / 24.0;
+        let pt = |x: f32, y: f32| point(px(x * s), px(y * s));
+        Painter::new()
+            .fill_color(color)
+            .begin_path()
+            .move_to(18.65 * s, 2.05 * s)
+            .bezier_curve_to(pt(16.35, 4.65), pt(13.65, 8.85), pt(11.30, 13.60))
+            .bezier_curve_to(pt(10.65, 14.92), pt(10.08, 16.20), pt(9.68, 17.10))
+            .bezier_curve_to(pt(8.48, 15.62), pt(6.95, 14.08), pt(5.20, 13.02))
+            .bezier_curve_to(pt(4.35, 12.50), pt(3.22, 12.78), pt(2.78, 13.65))
+            .bezier_curve_to(pt(2.45, 14.30), pt(2.60, 15.08), pt(3.12, 15.58))
+            .bezier_curve_to(pt(5.08, 17.46), pt(6.75, 19.55), pt(8.05, 21.72))
+            .bezier_curve_to(pt(8.48, 22.42), pt(9.40, 22.58), pt(10.12, 22.42))
+            .bezier_curve_to(pt(10.80, 22.28), pt(11.25, 21.82), pt(11.55, 21.08))
+            .bezier_curve_to(pt(13.78, 15.65), pt(16.95, 9.15), pt(21.15, 3.35))
+            .bezier_curve_to(pt(21.62, 2.70), pt(21.35, 1.78), pt(20.60, 1.55))
+            .bezier_curve_to(pt(19.90, 1.34), pt(19.15, 1.50), pt(18.65, 2.05))
+            .close_path()
+            .fill()
+    })
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink(0.0)
 }
 
 /// Renders a crisp, generously sized tickmark container (`RoundedBox` or `Circular`)
-/// displaying the app-wide bold SVG tickmark when `checked()` is `true`.
+/// displaying the app-wide bold calligraphic tickmark when `checked()` is `true`.
 pub(crate) fn tickmark_indicator(
     box_size: f32,
     shape: impl Fn() -> TickmarkShape + Copy + 'static,
@@ -71,7 +56,7 @@ pub(crate) fn tickmark_indicator(
     fill_color: impl Fn() -> Hsla + Copy + 'static,
     glyph_color: impl Fn() -> Hsla + Copy + 'static,
 ) -> impl IntoElement {
-    let glyph_px = (box_size * 0.66).max(14.0);
+    let glyph_px = (box_size * 0.70).max(13.0);
     view()
         .w(px(box_size))
         .h(px(box_size))
@@ -134,6 +119,10 @@ pub(crate) enum IconKind {
     Sun,
     /// Crescent moon icon (Dark mode toggle).
     Moon,
+    /// Collapsible folder icon (Tasks folders/areas).
+    Folder,
+    /// Bulleted list icon (Tasks lists/projects).
+    List,
 }
 
 /// Draws a crisp `size × size` vector line icon tinted with `stroke`.
@@ -388,6 +377,30 @@ pub(crate) fn icon(
                 .arc(10.6 * s, 10.0 * s, 6.4 * s, 0.45, TAU - 0.85)
                 .close_path()
                 .stroke(),
+            IconKind::Folder => p
+                .begin_path()
+                .move_to(2.8 * s, 5.2 * s)
+                .line_to(8.2 * s, 5.2 * s)
+                .line_to(9.8 * s, 7.0 * s)
+                .line_to(17.2 * s, 7.0 * s)
+                .line_to(17.2 * s, 15.6 * s)
+                .line_to(2.8 * s, 15.6 * s)
+                .close_path()
+                .stroke(),
+            IconKind::List => p
+                .begin_path()
+                .move_to(6.8 * s, 6.0 * s)
+                .line_to(16.8 * s, 6.0 * s)
+                .move_to(6.8 * s, 10.0 * s)
+                .line_to(16.8 * s, 10.0 * s)
+                .move_to(6.8 * s, 14.0 * s)
+                .line_to(16.8 * s, 14.0 * s)
+                .stroke()
+                .begin_path()
+                .arc(3.8 * s, 6.0 * s, 1.1 * s, 0.0, TAU)
+                .arc(3.8 * s, 10.0 * s, 1.1 * s, 0.0, TAU)
+                .arc(3.8 * s, 14.0 * s, 1.1 * s, 0.0, TAU)
+                .fill(),
         }
     })
     .w(px(size_px))

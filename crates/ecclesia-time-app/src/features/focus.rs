@@ -13,7 +13,7 @@ use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
 use crate::audio_playback::{play_chime_preset, play_wav_bytes};
-use crate::state::{AppStore, RungStepAnchor, RungStepCue, now_instant};
+use crate::state::{AppStore, FocusDialVariant, RungStepAnchor, RungStepCue, now_instant};
 use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_number_field, ec_pill_tab,
@@ -184,8 +184,50 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                     },
                 )),
         )
+        .child(
+            // Dial Variant Switcher: Rung 60-Tick Ring vs. Swiss Sweep Second Hand
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .child(ec_pill_tab(
+                    theme,
+                    FocusDialVariant::TickRing.label(),
+                    move || store.focus_dial_variant.get() == FocusDialVariant::TickRing,
+                    move || {
+                        store.focus_dial_variant.set(FocusDialVariant::TickRing);
+                        store.persist_settings();
+                    },
+                ))
+                .child(ec_pill_tab(
+                    theme,
+                    FocusDialVariant::SweepHand.label(),
+                    move || store.focus_dial_variant.get() == FocusDialVariant::SweepHand,
+                    move || {
+                        store.focus_dial_variant.set(FocusDialVariant::SweepHand);
+                        store.persist_settings();
+                    },
+                )),
+        )
         .child(focus_dial(
             theme,
+            store.focus_dial_variant,
+            move || store.focus_timer.get().is_running(),
+            move || {
+                let now = now_instant();
+                store.clock_now.set(now);
+                store.focus_timer.update(|timer| {
+                    if timer.is_running() {
+                        timer.pause(now);
+                    } else {
+                        timer.start(now);
+                    }
+                });
+            },
+            "Toggle Focus Dial",
             move || {
                 let timer = store.focus_timer.get();
                 let now = store.clock_now.get();
@@ -211,6 +253,20 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                 let secs = timer.preset().focus_duration().as_secs();
                 u16::try_from(secs / 60).unwrap_or(25).clamp(1, 60)
             },
+            move || {
+                let timer = store.focus_timer.get();
+                let now = store.clock_now.get();
+                let elapsed = timer.elapsed(now);
+                let fine_us = if timer.is_running() {
+                    store.focus_subsec_micros.get() % 1_000
+                } else {
+                    0
+                };
+                let sec_in_min = (elapsed.as_secs() % 60) as f32
+                    + (elapsed.subsec_millis() as f32 / 1_000.0)
+                    + (fine_us as f32 / 1_000_000.0);
+                sec_in_min / 60.0
+            },
             store.rung_steps,
             move || store.focus_timer.get().is_overtime(store.clock_now.get()),
             move || {
@@ -219,6 +275,36 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                     .get()
                     .format_readout(store.clock_now.get())
                     .into()
+            },
+            move || {
+                let timer = store.focus_timer.get();
+                let now = store.clock_now.get();
+                let dur = timer.remaining(now).unwrap_or_else(|| timer.elapsed(now));
+                let fine_us = if timer.is_running() {
+                    store.focus_subsec_micros.get() % 1_000
+                } else {
+                    0
+                };
+                let micros = dur
+                    .subsec_millis()
+                    .saturating_mul(1_000)
+                    .saturating_add(fine_us);
+                format!(".{micros:06}").into()
+            },
+            move || {
+                let timer = store.focus_timer.get();
+                let now = store.clock_now.get();
+                let elapsed = timer.elapsed(now);
+                let fine_us = if timer.is_running() {
+                    store.focus_subsec_micros.get() % 1_000
+                } else {
+                    0
+                };
+                let micros = elapsed
+                    .subsec_millis()
+                    .saturating_mul(1_000)
+                    .saturating_add(fine_us);
+                format!("{}.{:06}", format_mm_ss(elapsed), micros).into()
             },
             move || {
                 let timer = store.focus_timer.get();

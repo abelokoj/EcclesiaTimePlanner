@@ -19,9 +19,9 @@ use ecclesia_temporal::{
 };
 use ecclesia_time_core::{
     ActiveWorkShift, ActivityCategoryKind, ActivityCrumb, ActivityPrivacyPolicy, ActivityRule,
-    Area, BudgetKind, Client, CurrencyCode, DayBucket, EnergyLevel, ExpenseEntry, Habit, HabitKind,
-    HabitSchedule, HabitTracker, LeaveAllowance, LeaveEntry, LeaveKind, NaiveDay, Priority,
-    Project, ProjectBillingConfig, ProjectMode, RichTask, RoundingRule, TagModifier,
+    Area, BudgetKind, ChecklistItem, Client, CurrencyCode, DayBucket, EnergyLevel, ExpenseEntry,
+    Habit, HabitKind, HabitSchedule, HabitTracker, LeaveAllowance, LeaveEntry, LeaveKind, NaiveDay,
+    Priority, Project, ProjectBillingConfig, ProjectMode, RichTask, RoundingRule, TagModifier,
     TagModifierRule, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry, TimeLogSource, WorkFavorite,
     WorkSchedule, resolve_effective_rate_cents,
 };
@@ -196,6 +196,27 @@ impl RungStepAnchor {
     }
 }
 
+/// Visual dial style for the Rung Focus Chronometer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum FocusDialVariant {
+    /// Signature Rung 60-tick illuminated ring with raised tactile center cap.
+    #[default]
+    TickRing,
+    /// Swiss horological variant with a live vermilion sweep second hand & counterweight.
+    SweepHand,
+}
+
+impl FocusDialVariant {
+    /// Human-readable toggle label.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::TickRing => "60-Tick Ring",
+            Self::SweepHand => "Sweep Second Hand",
+        }
+    }
+}
+
 /// Intermediate step cue placed on the Rung 60-tick Focus rotary dial.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RungStepCue {
@@ -354,6 +375,10 @@ pub(crate) struct AppStore {
     pub(crate) pending_idle_recovery: Signal<Option<PendingIdleRecovery>>,
     /// Sequential intermediate step cues shown on the Rung 60-tick rotary Focus dial.
     pub(crate) rung_steps: Signal<Vec<RungStepCue>>,
+    /// Active Rung Focus dial style (`TickRing` vs. `SweepHand` with live sweep second hand).
+    pub(crate) focus_dial_variant: Signal<FocusDialVariant>,
+    /// Live sub-millisecond microsecond sample (`0..=999_999`) for the Focus timer readout & sweep hand.
+    pub(crate) focus_subsec_micros: Signal<u32>,
     /// Monotonic counter for allocating fresh task/block/timer IDs.
     pub(crate) next_id: Signal<u64>,
 }
@@ -610,6 +635,8 @@ impl AppStore {
                     anchor: RungStepAnchor::BeforeEnd,
                 },
             ]),
+            focus_dial_variant: signal(saved_prefs.focus_dial_variant),
+            focus_subsec_micros: signal(0),
             next_id: signal(next_id),
         }
     }
@@ -755,6 +782,7 @@ impl AppStore {
             auto_lock_minutes: self.auto_lock_minutes.get_untracked(),
             chimes_enabled: self.chimes_enabled.get_untracked(),
             reduced_motion: self.reduced_motion.get_untracked(),
+            focus_dial_variant: self.focus_dial_variant.get_untracked(),
         };
         prefs.save();
     }
@@ -787,6 +815,7 @@ struct PersistedPrefs {
     auto_lock_minutes: Option<u16>,
     chimes_enabled: bool,
     reduced_motion: bool,
+    focus_dial_variant: FocusDialVariant,
 }
 
 impl Default for PersistedPrefs {
@@ -802,9 +831,10 @@ impl Default for PersistedPrefs {
             week_starts_monday: true,
             notification_privacy: NotificationPrivacy::RedactedWhenLocked,
             strict_offline_mode: false,
-            auto_lock_minutes: Some(15),
+            auto_lock_minutes: None,
             chimes_enabled: true,
             reduced_motion: false,
+            focus_dial_variant: FocusDialVariant::default(),
         }
     }
 }
@@ -966,6 +996,23 @@ fn build_initial_task_graph(today: NaiveDay) -> TaskGraph {
     t2.bucket = DayBucket::Morning;
     t2.tags = vec!["security".to_owned(), "crypto".to_owned()];
     t2.status = TaskStatus::Active;
+    t2.checklist = vec![
+        ChecklistItem {
+            id: 201,
+            title: "Validate 24-word BIP-39 mnemonic checksum".to_owned(),
+            completed: true,
+        },
+        ChecklistItem {
+            id: 202,
+            title: "Verify HKDF-SHA256 vault & sync subkey separation".to_owned(),
+            completed: false,
+        },
+        ChecklistItem {
+            id: 203,
+            title: "Confirm zero plaintext bytes in vault.ecbin".to_owned(),
+            completed: false,
+        },
+    ];
     let _ = graph.add_task(t2);
 
     let mut t3 = RichTask::new(3, "Review RFC 5545 DST spring-forward edge cases");
@@ -977,6 +1024,18 @@ fn build_initial_task_graph(today: NaiveDay) -> TaskGraph {
     t3.bucket = DayBucket::Afternoon;
     t3.tags = vec!["temporal".to_owned()];
     t3.status = TaskStatus::Active;
+    t3.checklist = vec![
+        ChecklistItem {
+            id: 301,
+            title: "Verify America/New_York spring gap transition".to_owned(),
+            completed: true,
+        },
+        ChecklistItem {
+            id: 302,
+            title: "Check Europe/London fall fold & Lord Howe 30m shift".to_owned(),
+            completed: false,
+        },
+    ];
     let _ = graph.add_task(t3);
 
     let mut t4 = RichTask::new(4, "Evening shutdown ritual & 40-day reading streak");

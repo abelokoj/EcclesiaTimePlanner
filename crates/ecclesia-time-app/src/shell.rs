@@ -8,7 +8,7 @@
 //! Settings window (`Ctrl/Cmd+,`), encrypted local vault persistence, graceful quit
 //! flush, and Zero-Knowledge Vault Lock curtain.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ecclesia_audio::ChimePreset;
 use ecclesia_clocks::alarm::Weekday as AlarmWeekday;
@@ -407,6 +407,25 @@ pub(crate) fn Shell() -> impl IntoElement {
     let last_fired_alarm: Signal<Option<AlarmFireKey>> = signal(None);
     let last_idle_prompt_start_ms: Signal<Option<i64>> = signal(None);
     let last_activity_sample_ms: Signal<i64> = signal(now_instant().utc_ms());
+    let hi_res_epoch = Instant::now();
+
+    // High-resolution 33 ms Focus & Timer ticker (desktop live mode only; never runs in deterministic tests)
+    // driving live microsecond precision (`.xxxxxx`) and the smooth Sweep Second Hand variant.
+    let _focus_hi_res_ticker = set_interval(Duration::from_millis(33), move || {
+        if is_ephemeral_test_process() {
+            return;
+        }
+        let focus_active = store.focus_timer.with_untracked(|t| t.is_running());
+        let timer_active = store
+            .multi_timers
+            .with_untracked(|b| b.timers().iter().any(|t| t.is_running()));
+        if focus_active || timer_active {
+            store.clock_now.set(now_instant());
+            store
+                .focus_subsec_micros
+                .set(hi_res_epoch.elapsed().subsec_micros());
+        }
+    });
 
     let _ticker = set_interval(Duration::from_millis(250), move || {
         let now = now_instant();
@@ -1131,7 +1150,7 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                 )
                 .child(
                     button()
-                        .accessibility_label("Top Command Palette Search")
+                        .accessibility_label("Open Command Palette")
                         .on_press(move || {
                             store.touch_activity();
                             store.command_open.set(true);
@@ -1417,6 +1436,24 @@ fn icon_rail(store: AppStore) -> impl IntoElement {
                     )
                     .child(
                         button()
+                            .accessibility_label("Lock Vault")
+                            .on_press(move || {
+                                store.touch_activity();
+                                store.vault_locked.set(true);
+                            })
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(10.0))
+                            .items_center()
+                            .justify_center()
+                            .hover(move |s| s.bg(move || theme.get().palette().card))
+                            .active(|s| s.opacity(0.82))
+                            .child(icon(IconKind::Lock, 16.0, move || {
+                                theme.get().palette().ink_55
+                            })),
+                    )
+                    .child(
+                        button()
                             .accessibility_label("Rail Settings")
                             .on_press(move || {
                                 store.touch_activity();
@@ -1523,90 +1560,25 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
     dynamic(move || {
         let icon_px = f32::from(store.sidebar_icon_size_px.get()).clamp(14.0, 36.0);
         let settings_row_h = (icon_px + 12.0).max(34.0);
+        let projects: Vec<(u64, String, usize)> = store.task_graph.with(|g| {
+            g.projects()
+                .map(|p| {
+                    let open_cnt = g
+                        .tasks()
+                        .filter(|t| t.status.is_open() && t.project_id == Some(p.id))
+                        .count();
+                    (p.id, p.title.clone(), open_cnt)
+                })
+                .collect()
+        });
+
         view()
-            .w(px(236.0))
-            .p(px(14.0))
+            .w(px(214.0))
+            .p(px(10.0))
             .gap(px(4.0))
             .bg(move || theme.get().palette().card)
             .border_r_1()
             .border_color(move || theme.get().palette().line)
-            .child(
-                view()
-                    .px(px(8.0))
-                    .pt(px(4.0))
-                    .pb(px(8.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(9.0))
-                            .child(
-                                image(move || store.app_icon.get().tile_data_uri())
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(6.0))
-                                    .object_fit(ResizeMode::Contain),
-                            )
-                            .child(
-                                text("Ecclesia")
-                                    .text_size(fpx(16.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(move || theme.get().palette().ink),
-                            ),
-                    )
-                    .child(ec_badge(theme, BadgeTone::Neutral, move || {
-                        theme.get().label().to_owned()
-                    })),
-            )
-            .child(
-                button()
-                    .accessibility_label("Open Command Palette")
-                    .on_press(move || {
-                        store.touch_activity();
-                        store.command_open.set(true);
-                    })
-                    .min_h(px(34.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .mb(px(4.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .rounded(px(radius::CONTROL))
-                    .bg(move || theme.get().palette().well)
-                    .border_1()
-                    .border_color(move || theme.get().palette().line)
-                    .active(|s| s.opacity(0.82))
-                    .focus_visible(move |s| {
-                        s.outline(px(2.0))
-                            .outline_color(move || theme.get().palette().accent)
-                    })
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(icon(
-                                IconKind::Search,
-                                icon_px.clamp(14.0, 20.0),
-                                move || theme.get().palette().ink_55,
-                            ))
-                            .child(
-                                text("Command & Math")
-                                    .text_size(fpx(12.0))
-                                    .text_color(move || theme.get().palette().ink_70),
-                            ),
-                    )
-                    .child(
-                        text("Ctrl+K")
-                            .text_size(fpx(10.5))
-                            .tabular_nums()
-                            .text_color(move || theme.get().palette().ink_55),
-                    ),
-            )
             .child(
                 scroll().flex_1().child(
                     view()
@@ -1629,15 +1601,123 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                             NavSection::clock_sections()
                                 .into_iter()
                                 .map(move |sec| nav_button(store, sec, icon_px)),
-                        ),
+                        )
+                        .child(
+                            view()
+                                .my(px(6.0))
+                                .mx(px(8.0))
+                                .h(px(1.0))
+                                .bg(move || theme.get().palette().line),
+                        )
+                        .child(rail_group_caption(store, "PROJECTS"))
+                        .children(projects.into_iter().map(move |(_pid, title, open_cnt)| {
+                            button()
+                                .accessibility_label(format!("Sidebar Project {title}"))
+                                .on_press(move || {
+                                    store.touch_activity();
+                                    store.section.set(NavSection::Tasks);
+                                })
+                                .h(px(30.0))
+                                .px(px(10.0))
+                                .rounded(px(radius::CONTROL))
+                                .hover(move |s| s.bg(move || theme.get().palette().well))
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            view()
+                                                .size(px(8.0))
+                                                .flex_shrink(0.0)
+                                                .rounded(px(3.0))
+                                                .bg(move || theme.get().palette().accent),
+                                        )
+                                        .child(
+                                            text(title)
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_size(fpx(12.0))
+                                                .text_color(move || theme.get().palette().ink_70),
+                                        ),
+                                )
+                                .child(
+                                    text(format!("{open_cnt}"))
+                                        .text_size(fpx(11.0))
+                                        .tabular_nums()
+                                        .text_color(move || theme.get().palette().ink_55),
+                                )
+                        })),
                 ),
             )
             .child(
                 view()
                     .pt(px(8.0))
-                    .gap(px(5.0))
+                    .gap(px(4.0))
                     .border_t_1()
                     .border_color(move || theme.get().palette().line)
+                    .child(dynamic(move || {
+                        // Live Work Clock indicator appears ONLY while a work shift is active.
+                        let shift = store.active_shift.get()?;
+                        let paused = shift.is_paused();
+                        Some(
+                            button()
+                                .accessibility_label("Jump to Active Work Clock")
+                                .on_press(move || {
+                                    store.touch_activity();
+                                    store.section.set(NavSection::WorkTime);
+                                })
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(radius::WELL))
+                                .bg(move || theme.get().palette().accent_soft)
+                                .border_1()
+                                .border_color(move || theme.get().palette().accent)
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .active(|s| s.opacity(0.82))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(icon(IconKind::Briefcase, 14.0, move || {
+                                            let p = theme.get().palette();
+                                            if paused { p.danger } else { p.accent }
+                                        }))
+                                        .child(
+                                            text(if paused { "On Break" } else { "Working" })
+                                                .text_size(fpx(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme.get().palette().ink),
+                                        ),
+                                )
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        store
+                                            .active_shift
+                                            .get()
+                                            .map(|s| {
+                                                format_hh_mm_ss(s.elapsed_net_secs(now.utc_ms()))
+                                            })
+                                            .unwrap_or_else(|| "00:00:00".to_owned())
+                                    })
+                                    .text_size(fpx(11.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().accent),
+                                ),
+                        )
+                    }))
                     .child(nav_button(store, NavSection::VaultSync, icon_px))
                     .child(
                         button()
@@ -1682,149 +1762,6 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                                     .tabular_nums()
                                     .text_color(move || theme.get().palette().ink_55),
                             ),
-                    )
-                    .child(dynamic(move || {
-                        // Live Work Clock indicator in sidebar footer whenever a shift is running.
-                        let shift = store.active_shift.get()?;
-                        let paused = shift.is_paused();
-                        Some(
-                            button()
-                                .accessibility_label("Jump to Active Work Clock")
-                                .on_press(move || {
-                                    store.touch_activity();
-                                    store.section.set(NavSection::WorkTime);
-                                })
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(radius::WELL))
-                                .bg(move || theme.get().palette().accent_soft)
-                                .border_1()
-                                .border_color(move || theme.get().palette().accent)
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .active(|s| s.opacity(0.82))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(7.0))
-                                        .child(icon(IconKind::Briefcase, 14.0, move || {
-                                            let p = theme.get().palette();
-                                            if paused { p.danger } else { p.accent }
-                                        }))
-                                        .child(
-                                            text(if paused { "On Break" } else { "Working" })
-                                                .text_size(fpx(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme.get().palette().ink),
-                                        ),
-                                )
-                                .child(
-                                    text(move || {
-                                        let now = store.clock_now.get();
-                                        store
-                                            .active_shift
-                                            .get()
-                                            .map(|s| {
-                                                format_hh_mm_ss(s.elapsed_net_secs(now.utc_ms()))
-                                            })
-                                            .unwrap_or_else(|| "00:00:00".to_owned())
-                                    })
-                                    .text_size(fpx(12.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .tabular_nums()
-                                    .text_color(move || theme.get().palette().accent),
-                                ),
-                        )
-                    }))
-                    .child(
-                        // Mini Focus Status HUD pill in sidebar
-                        button()
-                            .accessibility_label("Jump to Active Focus Timer")
-                            .on_press(move || {
-                                store.touch_activity();
-                                store.section.set(NavSection::Focus);
-                            })
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(radius::WELL))
-                            .bg(move || theme.get().palette().well)
-                            .border_1()
-                            .border_color(move || theme.get().palette().line)
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .active(|s| s.opacity(0.82))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .child(icon(IconKind::Target, 14.0, move || {
-                                        let p = theme.get().palette();
-                                        if store.focus_timer.get().is_running() {
-                                            p.accent
-                                        } else {
-                                            p.ink_55
-                                        }
-                                    }))
-                                    .child(
-                                        text(move || {
-                                            if store.focus_timer.get().is_running() {
-                                                "Focusing"
-                                            } else {
-                                                "Focus"
-                                            }
-                                        })
-                                        .text_size(fpx(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || theme.get().palette().ink_70),
-                                    ),
-                            )
-                            .child(
-                                text(move || {
-                                    store
-                                        .focus_timer
-                                        .get()
-                                        .format_readout(store.clock_now.get())
-                                })
-                                .text_size(fpx(12.0))
-                                .font_weight(FontWeight::BOLD)
-                                .tabular_nums()
-                                .text_color(move || theme.get().palette().ink),
-                            ),
-                    )
-                    .child(
-                        button()
-                            .accessibility_label("Lock Vault")
-                            .on_press(move || store.vault_locked.set(true))
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(radius::WELL))
-                            .bg(move || theme.get().palette().well)
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .active(|s| s.opacity(0.82))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(icon(IconKind::Shield, 14.0, move || {
-                                        theme.get().palette().success
-                                    }))
-                                    .child(
-                                        text("Local-First Vault")
-                                            .text_size(fpx(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme.get().palette().ink_70),
-                                    ),
-                            )
-                            .child(icon(IconKind::Lock, 13.0, move || {
-                                theme.get().palette().ink_55
-                            })),
                     ),
             )
     })

@@ -798,7 +798,7 @@ pub(crate) fn theme_dropdown_picker(store: AppStore) -> impl IntoElement {
                 .border_color(move || theme.get().palette().line)
                 .bg(move || theme.get().palette().card)
                 .shadow_lg()
-                .child(scroll().max_h(px(280.0)).scrollbar(true).child(list))
+                .child(scroll().max_h(px(340.0)).scrollbar(true).child(list))
         })
 }
 
@@ -896,19 +896,26 @@ pub(crate) fn app_icon_dropdown_picker(store: AppStore) -> impl IntoElement {
                             .on_press(move || {
                                 let _ = open.try_set(false);
                                 store.app_icon.set(preset);
-                                match apply_app_icon(preset) {
-                                    Ok(report) => {
-                                        store.app_icon_status.set(Some(format!(
-                                            "{}: {}",
-                                            preset.label(),
-                                            report.note.message()
-                                        )));
-                                    }
-                                    Err(err) => {
-                                        store.app_icon_status.set(Some(format!(
-                                            "Saved {} locally; OS update note: {err}",
-                                            preset.label()
-                                        )));
+                                if crate::persistence::is_ephemeral_test_process() {
+                                    store.app_icon_status.set(Some(format!(
+                                        "{}: active in session",
+                                        preset.label()
+                                    )));
+                                } else {
+                                    match apply_app_icon(preset) {
+                                        Ok(report) => {
+                                            store.app_icon_status.set(Some(format!(
+                                                "{}: {}",
+                                                preset.label(),
+                                                report.note.message()
+                                            )));
+                                        }
+                                        Err(err) => {
+                                            store.app_icon_status.set(Some(format!(
+                                                "Saved {} locally; OS update note: {err}",
+                                                preset.label()
+                                            )));
+                                        }
                                     }
                                 }
                             })
@@ -989,7 +996,7 @@ pub(crate) fn app_icon_dropdown_picker(store: AppStore) -> impl IntoElement {
                 .border_color(move || theme.get().palette().line)
                 .bg(move || theme.get().palette().card)
                 .shadow_lg()
-                .child(scroll().max_h(px(280.0)).scrollbar(true).child(list))
+                .child(scroll().max_h(px(340.0)).scrollbar(true).child(list))
         })
 }
 
@@ -1793,7 +1800,7 @@ fn advanced_section(store: AppStore, close: impl Fn() + Copy + 'static) -> View 
                 store.use_24h_clock.set(true);
                 store.week_starts_monday.set(true);
                 store.strict_offline_mode.set(false);
-                store.auto_lock_minutes.set(Some(15));
+                store.auto_lock_minutes.set(None);
                 store.chimes_enabled.set(true);
                 store.reduced_motion.set(false);
                 store

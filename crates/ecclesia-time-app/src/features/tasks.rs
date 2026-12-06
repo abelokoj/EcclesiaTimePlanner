@@ -1,24 +1,28 @@
-//! Full GTD Tasks workspace screen: Available GTD (with sequential project
-//! gating), Eisenhower 2x2 Matrix, Priority Kanban Board, Live Perspective
-//! Query Engine, and GTD Weekly Review Wizard.
+//! Microsoft To Do–style Tasks workspace with Smart Folders (`Today`, `Important`,
+//! `Planned`, `Tasks`, `Completed`), user-created Folders (`Area`) and Lists (`Project`),
+//! per-task Subtasks/Steps (`ChecklistItem`), plus full GTD power views: Available GTD,
+//! Eisenhower 2x2 Matrix, Priority Kanban Board, Live Perspective Query Engine, and
+//! GTD Weekly Review Wizard.
 
 use std::collections::BTreeSet;
 
 use ecclesia_temporal::nlp::{TaskPriority, parse_task_input};
 use ecclesia_time_core::{
-    DayBucket, EisenhowerMatrix, EisenhowerQuadrant, KanbanBoard, KanbanColumn, KanbanGroupBy,
-    NaiveDay, PerspectiveQuery, Priority, ProjectMode, ProjectStatus, RichTask, StaleProject,
-    TaskGraph, TaskStatus, WeeklyReviewState,
+    Area, ChecklistItem, DayBucket, EisenhowerMatrix, EisenhowerQuadrant, KanbanBoard,
+    KanbanColumn, KanbanGroupBy, NaiveDay, PerspectiveQuery, Priority, Project, ProjectMode,
+    ProjectStatus, RichTask, StaleProject, TaskGraph, TaskStatus, WeeklyReviewState,
 };
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{AppStore, to_civil_date};
 use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, TaskRowSpec, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab,
-        ec_task_row,
+        ec_progress_bar, ec_task_row,
     },
-    icons::{IconKind, icon},
+    current_tickmark_shape, fpx,
+    icons::{IconKind, icon, tickmark_indicator},
     theme::radius,
 };
 
@@ -26,6 +30,7 @@ use crate::ui::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum TasksSubView {
     #[default]
+    ListsAndFolders,
     AvailableGtd,
     Eisenhower,
     Kanban,
@@ -34,8 +39,9 @@ enum TasksSubView {
 }
 
 impl TasksSubView {
-    const fn all() -> [Self; 5] {
+    const fn all() -> [Self; 6] {
         [
+            Self::ListsAndFolders,
             Self::AvailableGtd,
             Self::Eisenhower,
             Self::Kanban,
@@ -46,6 +52,7 @@ impl TasksSubView {
 
     const fn label(self) -> &'static str {
         match self {
+            Self::ListsAndFolders => "Lists & Folders",
             Self::AvailableGtd => "Available GTD",
             Self::Eisenhower => "Eisenhower 2x2",
             Self::Kanban => "Kanban",
@@ -53,6 +60,26 @@ impl TasksSubView {
             Self::WeeklyReview => "Weekly Review",
         }
     }
+}
+
+/// Active smart folder, custom folder (`Area`), or list (`Project`) in the Microsoft To Do view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum TaskFolderSelection {
+    /// Smart folder: tasks scheduled for Today (`My Day`).
+    Today,
+    /// Smart folder: high-priority (`P1`) tasks.
+    Important,
+    /// Smart folder: tasks with a scheduled `do_date` or `hard_deadline`.
+    Planned,
+    /// Smart folder: all open tasks across folders & inbox.
+    #[default]
+    AllTasks,
+    /// Smart folder: completed tasks archive.
+    Completed,
+    /// User-defined or built-in folder (`Area` ID) grouping lists and tasks.
+    Folder(u64),
+    /// User-defined or built-in list (`Project` ID).
+    List(u64),
 }
 
 /// Curated one-click Perspective query presets.
@@ -66,9 +93,15 @@ const PERSPECTIVE_PRESETS: [(&str, &str); 4] = [
     ),
 ];
 
-/// Renders the full GTD Tasks workspace screen.
+/// Renders the Microsoft To Do–style & GTD Tasks workspace screen.
 pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
-    let active_tab = signal(TasksSubView::AvailableGtd);
+    let active_tab = signal(TasksSubView::ListsAndFolders);
+    let active_folder = signal(TaskFolderSelection::AllTasks);
+    let selected_task_id = signal(Option::<u64>::None);
+    let collapsed_folders = signal(BTreeSet::<u64>::new());
+    let new_folder_name = signal(String::new());
+    let new_list_name = signal(String::new());
+    let new_step_text = signal(String::new());
     let query_text = signal("priority <= P2 AND NOT blocked".to_owned());
     let new_task_text = signal(String::new());
 
@@ -76,8 +109,22 @@ pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
         .w_full()
         .gap(px(20.0))
         .child(tasks_header(store, active_tab))
-        .child(tasks_quick_add_bar(store, new_task_text))
+        .child(tasks_quick_add_bar(
+            store,
+            new_task_text,
+            active_folder,
+            selected_task_id,
+        ))
         .child(dynamic(move || match active_tab.get() {
+            TasksSubView::ListsAndFolders => lists_and_folders_view(
+                store,
+                active_folder,
+                selected_task_id,
+                collapsed_folders,
+                new_folder_name,
+                new_list_name,
+                new_step_text,
+            ),
             TasksSubView::AvailableGtd => available_gtd_view(store),
             TasksSubView::Eisenhower => eisenhower_matrix_view(store),
             TasksSubView::Kanban => kanban_board_view(store),
@@ -151,7 +198,12 @@ fn tasks_header(store: AppStore, active_tab: Signal<TasksSubView>) -> impl IntoE
         )
 }
 
-fn tasks_quick_add_bar(store: AppStore, draft: Signal<String>) -> impl IntoElement {
+fn tasks_quick_add_bar(
+    store: AppStore,
+    draft: Signal<String>,
+    active_folder: Signal<TaskFolderSelection>,
+    selected_task_id: Signal<Option<u64>>,
+) -> impl IntoElement {
     let submit = move |raw: &str| {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -187,10 +239,32 @@ fn tasks_quick_add_bar(store: AppStore, draft: Signal<String>) -> impl IntoEleme
                 task.tags.push(ctx.clone());
             }
         }
+        match active_folder.get_untracked() {
+            TaskFolderSelection::Today | TaskFolderSelection::Planned => {
+                if task.do_date.is_none() {
+                    task.do_date = Some(today.to_tuple());
+                }
+            }
+            TaskFolderSelection::Important => {
+                task.priority = Priority::P1;
+            }
+            TaskFolderSelection::Folder(area_id) => {
+                task.area_id = Some(area_id);
+            }
+            TaskFolderSelection::List(project_id) => {
+                task.project_id = Some(project_id);
+                let owning_area = store
+                    .task_graph
+                    .with_untracked(|g| g.project(project_id).and_then(|p| p.area_id));
+                task.area_id = owning_area;
+            }
+            TaskFolderSelection::AllTasks | TaskFolderSelection::Completed => {}
+        }
+        let _ = draft.try_set(String::new());
         store.task_graph.update(|graph| {
             let _ = graph.add_task(task);
         });
-        draft.set(String::new());
+        let _ = selected_task_id.try_set(Some(id));
     };
 
     ec_card(store.theme).w_full().child(
@@ -215,6 +289,1115 @@ fn tasks_quick_add_bar(store: AppStore, draft: Signal<String>) -> impl IntoEleme
                 },
             )),
     )
+}
+
+/// Returns whether `task` belongs to the selected Microsoft To Do smart folder, custom folder, or list.
+fn task_matches_folder(
+    graph: &TaskGraph,
+    task: &RichTask,
+    folder: TaskFolderSelection,
+    today: (i32, u8, u8),
+) -> bool {
+    match folder {
+        TaskFolderSelection::Today => task.status.is_open() && task.do_date == Some(today),
+        TaskFolderSelection::Important => task.status.is_open() && task.priority == Priority::P1,
+        TaskFolderSelection::Planned => {
+            task.status.is_open() && (task.do_date.is_some() || task.hard_deadline.is_some())
+        }
+        TaskFolderSelection::AllTasks => task.status.is_open(),
+        TaskFolderSelection::Completed => task.status == TaskStatus::Completed,
+        TaskFolderSelection::Folder(area_id) => {
+            if !task.status.is_open() {
+                return false;
+            }
+            if task.area_id == Some(area_id) {
+                return true;
+            }
+            task.project_id
+                .and_then(|pid| graph.project(pid))
+                .is_some_and(|p| p.area_id == Some(area_id))
+        }
+        TaskFolderSelection::List(project_id) => {
+            task.status.is_open() && task.project_id == Some(project_id)
+        }
+    }
+}
+
+/// Microsoft To Do–style 3-pane Tasks view: Smart & Custom Folders/Lists (left),
+/// Task Stream with Subtask progress (center), and Task Detail & Subtasks drawer (right).
+fn lists_and_folders_view(
+    store: AppStore,
+    active_folder: Signal<TaskFolderSelection>,
+    selected_task_id: Signal<Option<u64>>,
+    collapsed_folders: Signal<BTreeSet<u64>>,
+    new_folder_name: Signal<String>,
+    new_list_name: Signal<String>,
+    new_step_text: Signal<String>,
+) -> View {
+    let theme = store.theme;
+    let today = store.today.get().to_tuple();
+    let graph = store.task_graph.get();
+    let current_folder = active_folder.get();
+    let collapsed = collapsed_folders.get();
+
+    let count_for = |sel: TaskFolderSelection| -> usize {
+        graph
+            .tasks()
+            .filter(|t| task_matches_folder(&graph, t, sel, today))
+            .count()
+    };
+
+    let mut visible_tasks: Vec<&RichTask> = graph
+        .tasks()
+        .filter(|t| task_matches_folder(&graph, t, current_folder, today))
+        .collect();
+    visible_tasks.sort_by_key(|t| (t.status == TaskStatus::Completed, t.priority, t.id));
+
+    let chosen_task: Option<&RichTask> = selected_task_id
+        .get()
+        .and_then(|id| graph.task(id))
+        .or_else(|| visible_tasks.first().copied());
+    let chosen_id = chosen_task.map(|t| t.id);
+
+    // ------------------------------------------------------------------------
+    // Left Pane: Smart Folders + Custom Folders (Areas) & Lists (Projects)
+    // ------------------------------------------------------------------------
+    let smart_items: [(TaskFolderSelection, IconKind, &str); 5] = [
+        (TaskFolderSelection::Today, IconKind::Sun, "Today"),
+        (TaskFolderSelection::Important, IconKind::Flame, "Important"),
+        (TaskFolderSelection::Planned, IconKind::Clock, "Planned"),
+        (
+            TaskFolderSelection::AllTasks,
+            IconKind::CheckSquare,
+            "Tasks",
+        ),
+        (
+            TaskFolderSelection::Completed,
+            IconKind::Target,
+            "Completed",
+        ),
+    ];
+
+    let mut sidebar = ec_card(theme).w(px(262.0)).flex_shrink(0.0).gap(px(10.0));
+    sidebar = sidebar.child(
+        text("SMART FOLDERS")
+            .text_size(fpx(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || theme.get().palette().ink_55),
+    );
+
+    let mut smart_col = view().w_full().gap(px(4.0));
+    for (sel, ic, label) in smart_items {
+        let count = count_for(sel);
+        let is_active = current_folder == sel;
+        smart_col = smart_col.child(
+            button()
+                .accessibility_label(format!("Folder {label}"))
+                .selected(is_active)
+                .on_press(move || {
+                    store.touch_activity();
+                    active_folder.set(sel);
+                })
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .h(px(36.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_active {
+                        p.accent_soft
+                    } else {
+                        p.card.opacity(0.0)
+                    }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(ic, 15.0, move || {
+                            let p = theme.get().palette();
+                            if is_active { p.accent } else { p.ink_70 }
+                        }))
+                        .child(
+                            text(label)
+                                .text_size(fpx(13.0))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_active { p.accent } else { p.ink }
+                                }),
+                        ),
+                )
+                .child(
+                    text(format!("{count}"))
+                        .text_size(fpx(11.5))
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().ink_55),
+                ),
+        );
+    }
+    sidebar = sidebar.child(smart_col);
+
+    // Divider
+    sidebar = sidebar.child(
+        view()
+            .w_full()
+            .h(px(1.0))
+            .my(px(2.0))
+            .bg(move || theme.get().palette().line),
+    );
+
+    sidebar = sidebar.child(
+        text("FOLDERS & LISTS")
+            .text_size(fpx(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || theme.get().palette().ink_55),
+    );
+
+    let mut folders_col = view().w_full().gap(px(4.0));
+    let mut areas: Vec<&Area> = graph.areas().collect();
+    areas.sort_by_key(|a| (a.sort_order, a.id));
+
+    for area in &areas {
+        let area_id = area.id;
+        let area_name = area.name.clone();
+        let is_collapsed = collapsed.contains(&area_id);
+        let is_active = current_folder == TaskFolderSelection::Folder(area_id);
+        let area_count = count_for(TaskFolderSelection::Folder(area_id));
+
+        folders_col = folders_col.child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    button()
+                        .accessibility_label(format!("Toggle folder {area_name}"))
+                        .on_press(move || {
+                            collapsed_folders.update(|set| {
+                                if !set.remove(&area_id) {
+                                    set.insert(area_id);
+                                }
+                            });
+                        })
+                        .cursor(Cursor::Pointer)
+                        .w(px(22.0))
+                        .h(px(30.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .hover(move |s| s.bg(move || theme.get().palette().well))
+                        .child(
+                            text(if is_collapsed { "▸" } else { "▾" })
+                                .text_size(fpx(11.0))
+                                .text_color(move || theme.get().palette().ink_55),
+                        ),
+                )
+                .child(
+                    button()
+                        .accessibility_label(format!("Custom Folder {area_name}"))
+                        .selected(is_active)
+                        .on_press(move || {
+                            store.touch_activity();
+                            active_folder.set(TaskFolderSelection::Folder(area_id));
+                        })
+                        .cursor(Cursor::Pointer)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(34.0))
+                        .px(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_active {
+                                p.accent_soft
+                            } else {
+                                p.card.opacity(0.0)
+                            }
+                        })
+                        .hover(move |s| s.bg(move || theme.get().palette().well))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(7.0))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(icon(IconKind::Folder, 15.0, move || {
+                                    let p = theme.get().palette();
+                                    if is_active { p.accent } else { p.ink_70 }
+                                }))
+                                .child(
+                                    text(area_name)
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_size(fpx(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_active { p.accent } else { p.ink }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            text(format!("{area_count}"))
+                                .text_size(fpx(11.0))
+                                .tabular_nums()
+                                .text_color(move || theme.get().palette().ink_55),
+                        ),
+                ),
+        );
+
+        if !is_collapsed {
+            let child_projects: Vec<&Project> = graph
+                .projects()
+                .filter(|p| p.area_id == Some(area_id))
+                .collect();
+            for proj in child_projects {
+                let pid = proj.id;
+                let ptitle = proj.title.clone();
+                let list_active = current_folder == TaskFolderSelection::List(pid);
+                let list_count = count_for(TaskFolderSelection::List(pid));
+                folders_col = folders_col.child(
+                    view().w_full().pl(px(24.0)).child(
+                        button()
+                            .accessibility_label(format!("List {ptitle}"))
+                            .selected(list_active)
+                            .on_press(move || {
+                                store.touch_activity();
+                                active_folder.set(TaskFolderSelection::List(pid));
+                            })
+                            .cursor(Cursor::Pointer)
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if list_active {
+                                    p.accent_soft
+                                } else {
+                                    p.card.opacity(0.0)
+                                }
+                            })
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(icon(IconKind::List, 14.0, move || {
+                                        let p = theme.get().palette();
+                                        if list_active { p.accent } else { p.ink_55 }
+                                    }))
+                                    .child(
+                                        text(ptitle)
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(fpx(12.5))
+                                            .text_color(move || {
+                                                let p = theme.get().palette();
+                                                if list_active { p.accent } else { p.ink_70 }
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                text(format!("{list_count}"))
+                                    .text_size(fpx(11.0))
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink_55),
+                            ),
+                    ),
+                );
+            }
+        }
+    }
+
+    // Standalone lists (projects with area_id == None)
+    for proj in graph.projects().filter(|p| p.area_id.is_none()) {
+        let pid = proj.id;
+        let ptitle = proj.title.clone();
+        let list_active = current_folder == TaskFolderSelection::List(pid);
+        let list_count = count_for(TaskFolderSelection::List(pid));
+        folders_col = folders_col.child(
+            button()
+                .accessibility_label(format!("List {ptitle}"))
+                .selected(list_active)
+                .on_press(move || {
+                    store.touch_activity();
+                    active_folder.set(TaskFolderSelection::List(pid));
+                })
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(7.0))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if list_active {
+                        p.accent_soft
+                    } else {
+                        p.card.opacity(0.0)
+                    }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(7.0))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(icon(IconKind::List, 14.0, move || {
+                            let p = theme.get().palette();
+                            if list_active { p.accent } else { p.ink_55 }
+                        }))
+                        .child(
+                            text(ptitle)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(fpx(12.5))
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if list_active { p.accent } else { p.ink }
+                                }),
+                        ),
+                )
+                .child(
+                    text(format!("{list_count}"))
+                        .text_size(fpx(11.0))
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().ink_55),
+                ),
+        );
+    }
+    sidebar = sidebar.child(folders_col);
+
+    // Add Custom Folder + Add Custom List forms
+    let add_folder = move |raw: &str| {
+        let name = raw.trim();
+        if name.is_empty() {
+            return;
+        }
+        let id = store.alloc_id();
+        let sort_order = store
+            .task_graph
+            .with_untracked(|g| u32::try_from(g.areas().count()).unwrap_or(u32::MAX));
+        let _ = new_folder_name.try_set(String::new());
+        store.task_graph.update(|g| {
+            let _ = g.add_area(Area {
+                id,
+                name: name.to_owned(),
+                color_hex: String::new(),
+                sort_order,
+            });
+        });
+        let _ = active_folder.try_set(TaskFolderSelection::Folder(id));
+    };
+
+    let add_list = move |raw: &str| {
+        let name = raw.trim();
+        if name.is_empty() {
+            return;
+        }
+        let id = store.alloc_id();
+        let target_area = match active_folder.get_untracked() {
+            TaskFolderSelection::Folder(aid) => Some(aid),
+            TaskFolderSelection::List(pid) => store
+                .task_graph
+                .with_untracked(|g| g.project(pid).and_then(|p| p.area_id)),
+            _ => None,
+        };
+        let mut proj = Project::new(id, name.to_owned(), ProjectMode::Parallel);
+        proj.area_id = target_area;
+        let _ = new_list_name.try_set(String::new());
+        store.task_graph.update(|g| {
+            let _ = g.add_project(proj);
+        });
+        let _ = active_folder.try_set(TaskFolderSelection::List(id));
+    };
+
+    sidebar = sidebar
+        .child(
+            view()
+                .w_full()
+                .h(px(1.0))
+                .my(px(2.0))
+                .bg(move || theme.get().palette().line),
+        )
+        .child(
+            view()
+                .w_full()
+                .gap(px(6.0))
+                .child(ec_input(
+                    theme,
+                    "New folder name...",
+                    new_folder_name,
+                    add_folder,
+                ))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "+ New Folder",
+                    move || {
+                        let raw = new_folder_name.get_untracked();
+                        add_folder(&raw);
+                    },
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .gap(px(6.0))
+                .child(ec_input(theme, "New list name...", new_list_name, add_list))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Secondary,
+                    "+ New List",
+                    move || {
+                        let raw = new_list_name.get_untracked();
+                        add_list(&raw);
+                    },
+                )),
+        );
+
+    // ------------------------------------------------------------------------
+    // Center Pane: Active Folder / List Task Stream with Subtask Indicators
+    // ------------------------------------------------------------------------
+    let (folder_title, folder_subtitle): (String, String) = match current_folder {
+        TaskFolderSelection::Today => (
+            "Today".to_owned(),
+            "My Day slate · tasks planned for today".to_owned(),
+        ),
+        TaskFolderSelection::Important => (
+            "Important".to_owned(),
+            "Priority P1 commitments requiring focus".to_owned(),
+        ),
+        TaskFolderSelection::Planned => (
+            "Planned".to_owned(),
+            "All tasks with scheduled dates or deadlines".to_owned(),
+        ),
+        TaskFolderSelection::AllTasks => (
+            "Tasks".to_owned(),
+            "All open tasks across folders, lists, and inbox".to_owned(),
+        ),
+        TaskFolderSelection::Completed => (
+            "Completed".to_owned(),
+            "Finished tasks archive — uncheck any item to reopen".to_owned(),
+        ),
+        TaskFolderSelection::Folder(aid) => (
+            graph
+                .area(aid)
+                .map_or_else(|| format!("Folder #{aid}"), |a| a.name.clone()),
+            "Custom folder · includes direct tasks and all lists inside this folder".to_owned(),
+        ),
+        TaskFolderSelection::List(pid) => (
+            graph
+                .project(pid)
+                .map_or_else(|| format!("List #{pid}"), |p| p.title.clone()),
+            "Dedicated task list · click any task to manage its subtasks".to_owned(),
+        ),
+    };
+
+    let mut center = ec_card(theme)
+        .flex_1()
+        .min_w(px(330.0))
+        .gap(px(14.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .gap(px(2.0))
+                        .child(
+                            text(folder_title)
+                                .text_size(fpx(19.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text(folder_subtitle)
+                                .text_size(fpx(12.0))
+                                .text_color(move || theme.get().palette().ink_55),
+                        ),
+                )
+                .child(ec_badge(
+                    theme,
+                    BadgeTone::Accent,
+                    format!("{} items", visible_tasks.len()),
+                )),
+        );
+
+    if visible_tasks.is_empty() {
+        center = center.child(empty_notice(
+            store,
+            "No tasks in this folder yet. Add one above and break it down into subtasks on the right.",
+        ));
+    } else {
+        let mut rows = view().w_full().gap(px(8.0));
+        for task in &visible_tasks {
+            let tid = task.id;
+            let title = task.title.clone();
+            let done = task.status == TaskStatus::Completed;
+            let is_selected = chosen_id == Some(tid);
+            let total_steps = task.checklist.len();
+            let done_steps = task.checklist.iter().filter(|s| s.completed).count();
+            let container_label = resolve_project_label(&graph, task);
+            let priority_badge = task.priority.badge();
+            let est_label = task.estimate_minutes.map(|m| format!("{m}m"));
+
+            let mut row_card = view()
+                .w_full()
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(radius::WELL))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_selected { p.accent_soft } else { p.well }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_selected { p.accent } else { p.line }
+                })
+                .flex_row()
+                .items_start()
+                .gap(px(12.0))
+                .child(
+                    button()
+                        .accessibility_label(format!("Toggle {title}"))
+                        .on_press(move || toggle_task_completion(store, tid))
+                        .cursor(Cursor::Pointer)
+                        .pt(px(1.0))
+                        .child(tickmark_indicator(
+                            26.0,
+                            current_tickmark_shape,
+                            move || done,
+                            move || {
+                                let p = theme.get().palette();
+                                if done { p.success } else { p.ink_40 }
+                            },
+                            move || {
+                                let p = theme.get().palette();
+                                if done { p.success } else { p.card }
+                            },
+                            move || theme.get().palette().on_accent,
+                        )),
+                );
+
+            let mut body_col = view().flex_1().min_w(px(0.0)).gap(px(6.0)).child(
+                text(title.clone())
+                    .text_size(fpx(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || {
+                        let p = theme.get().palette();
+                        if done { p.ink_55 } else { p.ink }
+                    }),
+            );
+
+            let mut meta = view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(ec_badge(
+                    theme,
+                    match task.priority {
+                        Priority::P1 => BadgeTone::Danger,
+                        Priority::P2 => BadgeTone::Accent,
+                        _ => BadgeTone::Neutral,
+                    },
+                    priority_badge,
+                ))
+                .child(ec_badge(theme, BadgeTone::Neutral, container_label));
+
+            if let Some(est) = est_label {
+                meta = meta.child(ec_badge(theme, BadgeTone::Neutral, est));
+            }
+            if total_steps > 0 {
+                meta = meta.child(ec_badge(
+                    theme,
+                    if done_steps == total_steps {
+                        BadgeTone::Success
+                    } else {
+                        BadgeTone::Accent
+                    },
+                    format!("{done_steps} / {total_steps} steps"),
+                ));
+            }
+            body_col = body_col.child(meta);
+
+            if total_steps > 0 {
+                let frac = done_steps as f32 / total_steps as f32;
+                body_col = body_col.child(ec_progress_bar(
+                    theme,
+                    move || frac,
+                    if done_steps == total_steps {
+                        BadgeTone::Success
+                    } else {
+                        BadgeTone::Accent
+                    },
+                ));
+            }
+
+            row_card = row_card.child(
+                button()
+                    .accessibility_label(format!("Select task {title}"))
+                    .on_press(move || {
+                        store.touch_activity();
+                        selected_task_id.set(Some(tid));
+                    })
+                    .cursor(Cursor::Pointer)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(body_col),
+            );
+
+            rows = rows.child(row_card);
+        }
+        center = center.child(rows);
+    }
+
+    // ------------------------------------------------------------------------
+    // Right Pane: Microsoft To Do Task Detail & Subtasks / Steps Drawer
+    // ------------------------------------------------------------------------
+    let right = match chosen_task {
+        Some(task) => {
+            let tid = task.id;
+            let title = task.title.clone();
+            let done = task.status == TaskStatus::Completed;
+            let in_today = task.do_date == Some(today);
+            let is_important = task.priority == Priority::P1;
+            let current_priority = task.priority;
+            let current_project = task.project_id;
+            let current_area = task.area_id;
+            let steps = task.checklist.clone();
+            let done_steps = steps.iter().filter(|s| s.completed).count();
+
+            let add_step = move |raw: &str| {
+                let step_title = raw.trim();
+                if step_title.is_empty() {
+                    return;
+                }
+                let step_id = store.alloc_id();
+                let _ = new_step_text.try_set(String::new());
+                store.task_graph.update(|g| {
+                    if let Some(t) = g.task_mut(tid) {
+                        t.checklist.push(ChecklistItem {
+                            id: step_id,
+                            title: step_title.to_owned(),
+                            completed: false,
+                        });
+                    }
+                });
+            };
+
+            let mut detail = ec_card(theme).w(px(330.0)).flex_shrink(0.0).gap(px(14.0));
+
+            // Task header + main checkbox
+            detail = detail.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(10.0))
+                    .child(
+                        button()
+                            .accessibility_label(format!("Detail toggle {title}"))
+                            .on_press(move || toggle_task_completion(store, tid))
+                            .cursor(Cursor::Pointer)
+                            .child(tickmark_indicator(
+                                26.0,
+                                current_tickmark_shape,
+                                move || done,
+                                move || {
+                                    let p = theme.get().palette();
+                                    if done { p.success } else { p.ink_40 }
+                                },
+                                move || {
+                                    let p = theme.get().palette();
+                                    if done { p.success } else { p.card }
+                                },
+                                move || theme.get().palette().on_accent,
+                            )),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(4.0))
+                            .child(
+                                text("TASK DETAILS")
+                                    .text_size(fpx(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme.get().palette().ink_55),
+                            )
+                            .child(
+                                text(title)
+                                    .text_size(fpx(15.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(move || theme.get().palette().ink),
+                            ),
+                    ),
+            );
+
+            // Quick My Day & Important toggles
+            detail = detail.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(ec_pill_tab(
+                        theme,
+                        if in_today { "In Today ✓" } else { "+ Add to Today" },
+                        move || in_today,
+                        move || {
+                            store.task_graph.update(|g| {
+                                if let Some(t) = g.task_mut(tid) {
+                                    t.do_date = if t.do_date == Some(today) {
+                                        None
+                                    } else {
+                                        Some(today)
+                                    };
+                                }
+                            });
+                        },
+                    ))
+                    .child(ec_pill_tab(
+                        theme,
+                        if is_important { "Important ★" } else { "Mark Important" },
+                        move || is_important,
+                        move || {
+                            store.task_graph.update(|g| {
+                                if let Some(t) = g.task_mut(tid) {
+                                    t.priority = if t.priority == Priority::P1 {
+                                        Priority::P3
+                                    } else {
+                                        Priority::P1
+                                    };
+                                }
+                            });
+                        },
+                    )),
+            );
+
+            // Subtasks / Steps section
+            let mut steps_block = view()
+                .w_full()
+                .p(px(12.0))
+                .rounded(px(radius::WELL))
+                .bg(move || theme.get().palette().well)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Subtasks")
+                                .text_size(fpx(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(ec_badge(
+                            theme,
+                            if !steps.is_empty() && done_steps == steps.len() {
+                                BadgeTone::Success
+                            } else {
+                                BadgeTone::Neutral
+                            },
+                            format!("{done_steps} / {} done", steps.len()),
+                        )),
+                );
+
+            if steps.is_empty() {
+                steps_block = steps_block.child(
+                    text("Break this task into smaller steps below.")
+                        .text_size(fpx(12.0))
+                        .text_color(move || theme.get().palette().ink_55),
+                );
+            } else {
+                let mut step_rows = view().w_full().gap(px(6.0));
+                for item in steps {
+                    let sid = item.id;
+                    let stitle = item.title.clone();
+                    let sdone = item.completed;
+                    step_rows = step_rows.child(
+                        view()
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme.get().palette().card)
+                            .border_1()
+                            .border_color(move || theme.get().palette().line)
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                button()
+                                    .accessibility_label(format!("Toggle subtask {stitle}"))
+                                    .on_press(move || {
+                                        store.task_graph.update(|g| {
+                                            if let Some(t) = g.task_mut(tid)
+                                                && let Some(step) =
+                                                    t.checklist.iter_mut().find(|c| c.id == sid)
+                                            {
+                                                step.completed = !step.completed;
+                                            }
+                                        });
+                                    })
+                                    .cursor(Cursor::Pointer)
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(tickmark_indicator(
+                                        22.0,
+                                        current_tickmark_shape,
+                                        move || sdone,
+                                        move || {
+                                            let p = theme.get().palette();
+                                            if sdone { p.success } else { p.ink_40 }
+                                        },
+                                        move || {
+                                            let p = theme.get().palette();
+                                            if sdone { p.success } else { p.paper }
+                                        },
+                                        move || theme.get().palette().on_accent,
+                                    ))
+                                    .child(
+                                        text(stitle.clone())
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_size(fpx(12.5))
+                                            .text_color(move || {
+                                                let p = theme.get().palette();
+                                                if sdone { p.ink_55 } else { p.ink }
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                button()
+                                    .accessibility_label(format!("Remove subtask {stitle}"))
+                                    .on_press(move || {
+                                        store.task_graph.update(|g| {
+                                            if let Some(t) = g.task_mut(tid) {
+                                                t.checklist.retain(|c| c.id != sid);
+                                            }
+                                        });
+                                    })
+                                    .cursor(Cursor::Pointer)
+                                    .px(px(5.0))
+                                    .py(px(2.0))
+                                    .child(
+                                        text("×")
+                                            .text_size(fpx(13.0))
+                                            .text_color(move || theme.get().palette().ink_55),
+                                    ),
+                            ),
+                    );
+                }
+                steps_block = steps_block.child(step_rows);
+            }
+
+            // Inline + Add Step input
+            steps_block = steps_block.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(view().flex_1().min_w(px(0.0)).child(ec_input(
+                        theme,
+                        "Add a subtask / step...",
+                        new_step_text,
+                        add_step,
+                    )))
+                    .child(ec_button(theme, ButtonTone::Primary, "Add Step", move || {
+                        let raw = new_step_text.get_untracked();
+                        add_step(&raw);
+                    })),
+            );
+            detail = detail.child(steps_block);
+
+            // Folder / List assignment pills
+            let mut assign_col = view().w_full().gap(px(6.0)).child(
+                text("Folder / List")
+                    .text_size(fpx(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme.get().palette().ink_70),
+            );
+            let mut assign_pills = view().w_full().flex_row().flex_wrap().gap(px(6.0)).child(
+                ec_pill_tab(
+                    theme,
+                    "Inbox",
+                    move || current_project.is_none() && current_area.is_none(),
+                    move || {
+                        store.task_graph.update(|g| {
+                            if let Some(t) = g.task_mut(tid) {
+                                t.project_id = None;
+                                t.area_id = None;
+                            }
+                        });
+                    },
+                ),
+            );
+            for area in &areas {
+                let aid = area.id;
+                let aname = area.name.clone();
+                assign_pills = assign_pills.child(ec_pill_tab(
+                    theme,
+                    aname,
+                    move || current_project.is_none() && current_area == Some(aid),
+                    move || {
+                        store.task_graph.update(|g| {
+                            if let Some(t) = g.task_mut(tid) {
+                                t.area_id = Some(aid);
+                                t.project_id = None;
+                            }
+                        });
+                    },
+                ));
+            }
+            for proj in graph.projects() {
+                let pid = proj.id;
+                let paid = proj.area_id;
+                let ptitle = proj.title.clone();
+                assign_pills = assign_pills.child(ec_pill_tab(
+                    theme,
+                    ptitle,
+                    move || current_project == Some(pid),
+                    move || {
+                        store.task_graph.update(|g| {
+                            if let Some(t) = g.task_mut(tid) {
+                                t.project_id = Some(pid);
+                                t.area_id = paid;
+                            }
+                        });
+                    },
+                ));
+            }
+            assign_col = assign_col.child(assign_pills);
+            detail = detail.child(assign_col);
+
+            // Priority selector
+            detail = detail.child(
+                view()
+                    .w_full()
+                    .gap(px(6.0))
+                    .child(
+                        text("Priority")
+                            .text_size(fpx(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().ink_70),
+                    )
+                    .child(
+                        view().w_full().flex_row().flex_wrap().gap(px(6.0)).children(
+                            [Priority::P1, Priority::P2, Priority::P3, Priority::P4]
+                                .into_iter()
+                                .map(move |prio| {
+                                    ec_pill_tab(
+                                        theme,
+                                        prio.badge(),
+                                        move || current_priority == prio,
+                                        move || {
+                                            store.task_graph.update(|g| {
+                                                if let Some(t) = g.task_mut(tid) {
+                                                    t.priority = prio;
+                                                }
+                                            });
+                                        },
+                                    )
+                                }),
+                        ),
+                    ),
+            );
+
+            // Delete task
+            detail = detail.child(
+                view().w_full().flex_row().justify_end().child(ec_button(
+                    theme,
+                    ButtonTone::Danger,
+                    "Delete Task",
+                    move || {
+                        let _ = selected_task_id.try_set(None);
+                        store.task_graph.update(|g| {
+                            g.remove_task(tid);
+                        });
+                    },
+                )),
+            );
+
+            detail
+        }
+        None => ec_card(theme)
+            .w(px(330.0))
+            .flex_shrink(0.0)
+            .gap(px(8.0))
+            .child(
+                text("Task Details & Subtasks")
+                    .text_size(fpx(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme.get().palette().ink),
+            )
+            .child(
+                text("Select any task to add subtasks, move it to a folder or list, or adjust its priority.")
+                    .text_size(fpx(12.5))
+                    .text_color(move || theme.get().palette().ink_55),
+            ),
+    };
+
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_start()
+        .gap(px(16.0))
+        .child(sidebar)
+        .child(center)
+        .child(right)
 }
 
 fn available_gtd_view(store: AppStore) -> View {
@@ -1117,6 +2300,11 @@ fn resolve_project_label(graph: &TaskGraph, task: &RichTask) -> String {
         && let Some(project) = graph.project(pid)
     {
         return project.title.clone();
+    }
+    if let Some(aid) = task.area_id
+        && let Some(area) = graph.area(aid)
+    {
+        return area.name.clone();
     }
     if let Some(tag) = task.tags.first() {
         return format!("#{tag}");
