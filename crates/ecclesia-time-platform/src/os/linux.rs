@@ -235,7 +235,7 @@ pub fn format_sni_label(
 ) -> String {
     let clock = payload.formatted_clock(now);
     let label = payload.display_title(privacy, vault_lock_state);
-    format!("{clock} · {label}")
+    format!("{clock} | {label}")
 }
 
 /// Handles a `systemd-logind` `PrepareForSleep` D-Bus signal and produces deterministic

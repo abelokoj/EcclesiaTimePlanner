@@ -1,7 +1,7 @@
 //! v2 Prototype Overview Command Center fusing Toggl's dark-contrast Hero Live Shift Tracker,
 //! embedded daily timeline scrubber, Weekly Goal semi-circular arc, Week-at-a-Glance Gantt,
 //! 2×2 KPI metrics, Projects share bars, Rung Focus Studio launcher, and Needs Attention cards
-//! — backed 100% by live local-first `AppStore` state.
+//!: backed 100% by live local-first `AppStore` state.
 
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
@@ -17,7 +17,9 @@ use nsh_core::{canvas::LineCap, geometry::percentage, prelude::*};
 use crate::features::work_time::format_hh_mm_ss;
 use crate::state::{AppStore, NavSection, local_tz_offset_minutes, now_instant};
 use crate::ui::{
-    controls::{BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_progress_bar},
+    controls::{
+        BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
+    },
     format_clock_hm, format_hour_short, fpx,
     theme::radius,
 };
@@ -183,7 +185,7 @@ fn overview_header(store: AppStore) -> impl IntoElement {
                         let today = store.today.get();
                         let mon = monday_of_week(today);
                         let sun = mon.add_days(6);
-                        format!("Week {mon} – {sun} · Local-First Command Center")
+                        format!("Week {mon} – {sun} | Local-First Command Center")
                     })
                     .text_size(fpx(13.0))
                     .tabular_nums()
@@ -363,7 +365,7 @@ fn hero_live_tracker_card(store: AppStore) -> impl IntoElement {
                         let local = instant_to_local(store.clock_now.get());
                         let today = store.today.get();
                         format!(
-                            "{today} · {}",
+                            "{today} | {}",
                             format_clock_hm(local.hour, local.minute, store.use_24h_clock.get())
                         )
                     })
@@ -421,19 +423,40 @@ fn hero_live_tracker_card(store: AppStore) -> impl IntoElement {
                                 ),
                         )
                         .child(
-                            text(move || {
-                                let now = store.clock_now.get();
-                                match store.active_shift.get() {
-                                    Some(shift) => {
-                                        format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms()))
-                                    }
-                                    None => "00:00:00".to_owned(),
-                                }
-                            })
-                            .text_size(fpx(42.0))
-                            .font_weight(FontWeight::BOLD)
-                            .tabular_nums()
-                            .text_color(move || theme.get().palette().hero_ink),
+                            view()
+                                .flex_row()
+                                .items_baseline()
+                                .gap(px(2.0))
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        match store.active_shift.get() {
+                                            Some(shift) => format_hh_mm_ss(
+                                                shift.elapsed_net_secs(now.utc_ms()),
+                                            ),
+                                            None => "00:00:00".to_owned(),
+                                        }
+                                    })
+                                    .text_size(fpx(42.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().hero_ink),
+                                )
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        match store.active_shift.get() {
+                                            Some(shift) => {
+                                                store.shift_micros_suffix(&shift, now.utc_ms())
+                                            }
+                                            None => store.format_subsec_suffix(0),
+                                        }
+                                    })
+                                    .text_size(fpx(42.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().hero_ink_70),
+                                ),
                         ),
                 )
                 .child(
@@ -527,7 +550,252 @@ fn hero_live_tracker_card(store: AppStore) -> impl IntoElement {
                         ),
                 ),
         )
+        .child(hero_concurrent_items_bar(store))
         .child(hero_daily_scrubber(store))
+}
+
+/// Concurrent multi-task time logging bar embedded inside the Hero Live Tracker:
+/// lets the user add extra tasks/items to a running log either synced to the main shift's
+/// start time or running their own independent counter (with live microseconds).
+fn hero_concurrent_items_bar(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let draft_item = signal(String::new());
+    let sync_main_start = signal(true);
+
+    let add_concurrent = move |raw: &str| {
+        let trimmed = raw.trim();
+        let label = if trimmed.is_empty() {
+            format!(
+                "Parallel Item #{}",
+                store.parallel_shifts.with_untracked(Vec::len) + 1
+            )
+        } else {
+            trimmed.to_owned()
+        };
+        let pid = store
+            .active_shift
+            .with_untracked(|s| s.as_ref().and_then(|m| m.project_id))
+            .or(Some(10));
+        let (bill, cid, rate) = store.resolve_project_billable_rate(pid, None);
+        let _ = draft_item.try_set(String::new());
+        store.add_parallel_shift(label, pid, cid, bill, rate, sync_main_start.get_untracked());
+    };
+
+    dynamic(move || {
+        let main_opt = store.active_shift.get();
+        let parallels = store.parallel_shifts.get();
+        if main_opt.is_none() && parallels.is_empty() {
+            return view().into_element();
+        }
+        let main_started_ms = main_opt.as_ref().map(|m| m.started_utc_ms);
+
+        let mut panel = view()
+            .w_full()
+            .p(px(12.0))
+            .rounded(px(12.0))
+            .bg(move || theme.get().palette().hero_surface)
+            .border_1()
+            .border_color(move || theme.get().palette().hero_line)
+            .gap(px(10.0))
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        text(format!("Concurrent Running Logs ({})", parallels.len()))
+                            .text_size(fpx(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().hero_ink),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Sync w/ Main Start",
+                                move || sync_main_start.get(),
+                                move || sync_main_start.set(true),
+                            ))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Own Counter",
+                                move || !sync_main_start.get(),
+                                move || sync_main_start.set(false),
+                            ))
+                            .child((!parallels.is_empty()).then(|| {
+                                ec_button(theme, ButtonTone::Secondary, "Stop All", move || {
+                                    store.clock_out_all_shifts();
+                                })
+                            })),
+                    ),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(view().flex_1().min_w(px(180.0)).child(ec_input(
+                        theme,
+                        "Add concurrent task/item to this running log...",
+                        draft_item,
+                        add_concurrent,
+                    )))
+                    .child(ec_button(
+                        theme,
+                        ButtonTone::Primary,
+                        "+ Add Concurrent",
+                        move || {
+                            let raw = draft_item.get_untracked();
+                            add_concurrent(&raw);
+                        },
+                    )),
+            );
+
+        if !parallels.is_empty() {
+            let mut rows = view().w_full().gap(px(6.0));
+            for (idx, item) in parallels.into_iter().enumerate() {
+                let item_label = if item.notes.trim().is_empty() {
+                    format!("Parallel Task #{}", idx + 1)
+                } else {
+                    item.notes.clone()
+                };
+                let synced = main_started_ms == Some(item.started_utc_ms);
+                let paused = item.is_paused();
+                rows = rows.child(
+                    view()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .bg(move || theme.get().palette().hero_bg)
+                        .border_1()
+                        .border_color(move || theme.get().palette().hero_line)
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(view().size(px(7.0)).rounded(px(4.0)).bg(move || {
+                                    let p = theme.get().palette();
+                                    if paused { p.danger } else { p.highlight }
+                                }))
+                                .child(
+                                    text(item_label.clone())
+                                        .text_size(fpx(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme.get().palette().hero_ink),
+                                )
+                                .child(ec_badge(
+                                    theme,
+                                    if synced {
+                                        BadgeTone::Accent
+                                    } else {
+                                        BadgeTone::Neutral
+                                    },
+                                    if synced {
+                                        "Synced w/ Main"
+                                    } else {
+                                        "Own Counter"
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_baseline()
+                                        .child(
+                                            text(move || {
+                                                let now = store.clock_now.get();
+                                                store.parallel_shifts.with(|list| {
+                                                    list.get(idx).map_or_else(
+                                                        || "00:00:00".to_owned(),
+                                                        |s| {
+                                                            format_hh_mm_ss(
+                                                                s.elapsed_net_secs(now.utc_ms()),
+                                                            )
+                                                        },
+                                                    )
+                                                })
+                                            })
+                                            .text_size(fpx(15.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .tabular_nums()
+                                            .text_color(move || theme.get().palette().hero_ink),
+                                        )
+                                        .child(
+                                            text(move || {
+                                                let now = store.clock_now.get();
+                                                store.parallel_shifts.with(|list| {
+                                                    list.get(idx).map_or_else(
+                                                        || store.format_subsec_suffix(0),
+                                                        |s| {
+                                                            store.shift_micros_suffix(
+                                                                s,
+                                                                now.utc_ms(),
+                                                            )
+                                                        },
+                                                    )
+                                                })
+                                            })
+                                            .text_size(fpx(15.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .tabular_nums()
+                                            .text_color(move || theme.get().palette().hero_ink_70),
+                                        ),
+                                )
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Secondary,
+                                    if paused { "Resume" } else { "Pause" },
+                                    move || {
+                                        let now = now_instant();
+                                        store.clock_now.set(now);
+                                        store.parallel_shifts.update(|list| {
+                                            if let Some(s) = list.get_mut(idx) {
+                                                if s.is_paused() {
+                                                    let _ = s.resume_break(now.utc_ms());
+                                                } else {
+                                                    let _ = s.pause_break(now.utc_ms());
+                                                }
+                                            }
+                                        });
+                                    },
+                                ))
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Primary,
+                                    "Log Item",
+                                    move || {
+                                        store.clock_out_parallel_shift(idx);
+                                    },
+                                )),
+                        ),
+                );
+            }
+            panel = panel.child(rows);
+        }
+
+        panel.into_element()
+    })
 }
 
 /// Embedded horizontal daily timeline scrubber (`08:00 – 18:00` / `8a – 6p`) inside the dark Hero card.
@@ -1200,7 +1468,7 @@ fn projects_share_card(store: AppStore) -> impl IntoElement {
                                         .text_color(move || theme.get().palette().ink),
                                 )
                                 .child(
-                                    text(format!("{} · {pct}%", format_hm(mins)))
+                                    text(format!("{} | {pct}%", format_hm(mins)))
                                         .text_size(fpx(11.5))
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink_55),

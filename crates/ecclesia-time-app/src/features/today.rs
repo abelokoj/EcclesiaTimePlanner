@@ -14,6 +14,7 @@ use ecclesia_time_core::{
 };
 use nsh_core::prelude::*;
 
+use crate::features::tasks::{format_deadline_tuple, parse_deadline_input};
 use crate::state::{AppStore, to_civil_date};
 use crate::ui::{
     clock_faces::radial_day_dial,
@@ -76,7 +77,7 @@ fn today_header(store: AppStore, active_ritual: Signal<RitualView>) -> impl Into
                 .child(
                     text(move || {
                         let day = store.today.get();
-                        format!("{} · {day}", weekday_label(day.weekday()))
+                        format!("{} | {day}", weekday_label(day.weekday()))
                     })
                     .text_size(crate::ui::fpx(13.5))
                     .tabular_nums()
@@ -109,7 +110,7 @@ fn today_header(store: AppStore, active_ritual: Signal<RitualView>) -> impl Into
                             store.theme,
                             BadgeTone::Neutral,
                             format!(
-                                "Morning Ritual · {} ready · {} blocks",
+                                "Morning Ritual | {} ready | {} blocks",
                                 morning.available_task_count, morning.scheduled_blocks
                             ),
                         ))
@@ -121,7 +122,7 @@ fn today_header(store: AppStore, active_ritual: Signal<RitualView>) -> impl Into
                                 BadgeTone::Accent
                             },
                             format!(
-                                "Evening Shutdown · {}/{} done",
+                                "Evening Shutdown | {}/{} done",
                                 evening.completed_task_ids.len(),
                                 evening_total
                             ),
@@ -226,7 +227,7 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
                         "Your slate is clear. Capture top priorities with quick-add below."
                             .to_owned()
                     } else {
-                        format!("Suggested focus: {}", top_titles.join(" · "))
+                        format!("Suggested focus: {}", top_titles.join(" | "))
                     })
                     .text_size(crate::ui::fpx(13.0))
                     .text_color(move || store.theme.get().palette().ink_70),
@@ -282,7 +283,7 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
                                     store.theme,
                                     BadgeTone::Accent,
                                     format!(
-                                        "{pct}% · {}m / {}m",
+                                        "{pct}% | {}m / {}m",
                                         summary.completed_minutes, summary.planned_minutes
                                     ),
                                 )),
@@ -298,42 +299,66 @@ fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> 
 }
 
 fn nlp_quick_add_card(store: AppStore) -> impl IntoElement {
-    ec_card(store.theme)
+    let deadline_draft = signal(String::new());
+    let theme = store.theme;
+
+    ec_card(theme)
         .w_full()
         .gap(px(12.0))
         .child(
             view()
                 .w_full()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(10.0))
-                .child(view().flex_1().child(ec_input(
-                    store.theme,
+                .child(view().flex_1().min_w(px(240.0)).child(ec_input(
+                    theme,
                     "Add task with natural language (e.g. Review sermon every fri 9am !p1 #work ~30m)",
                     store.quick_add_text,
-                    move |submitted: &str| submit_quick_add(store, submitted),
+                    move |submitted: &str| {
+                        let dl = deadline_draft.get_untracked();
+                        submit_quick_add(store, submitted, &dl);
+                        let _ = deadline_draft.try_set(String::new());
+                    },
+                )))
+                .child(view().w(px(184.0)).child(ec_input(
+                    theme,
+                    "Deadline (YYYY-MM-DD)",
+                    deadline_draft,
+                    move |_| {
+                        let raw = store.quick_add_text.get_untracked();
+                        let dl = deadline_draft.get_untracked();
+                        submit_quick_add(store, &raw, &dl);
+                        let _ = deadline_draft.try_set(String::new());
+                    },
                 )))
                 .child(ec_button(
-                    store.theme,
+                    theme,
                     ButtonTone::Primary,
                     "Add",
                     move || {
                         let raw = store.quick_add_text.get_untracked();
-                        submit_quick_add(store, &raw);
+                        let dl = deadline_draft.get_untracked();
+                        submit_quick_add(store, &raw, &dl);
+                        let _ = deadline_draft.try_set(String::new());
                     },
                 )),
         )
         .child(dynamic(move || {
             let raw = store.quick_add_text.get();
-            if raw.trim().is_empty() {
+            let dl_raw = deadline_draft.get();
+            let today = store.today.get();
+            let parsed_dl = parse_deadline_input(&dl_raw, today);
+            if raw.trim().is_empty() && dl_raw.trim().is_empty() {
                 return view().flex_row().items_center().gap(px(8.0)).child(
-                    text("Live parser recognizes !p1–p4, #project, @context, ~30m, 9am..10am, and recurrence rules.")
+                    text("Live parser recognizes !p1–p4, #project, @context, ~30m, 9am..10am, recurrence, and optional YYYY-MM-DD deadline.")
                         .text_size(crate::ui::fpx(12.0))
-                        .text_color(move || store.theme.get().palette().ink_55),
+                        .text_color(move || theme.get().palette().ink_55),
                 );
             }
 
-            let parsed = parse_task_input(&raw, to_civil_date(store.today.get()));
+            let parsed = parse_task_input(&raw, to_civil_date(today));
             let mut pills = view()
                 .w_full()
                 .flex_row()
@@ -343,9 +368,26 @@ fn nlp_quick_add_card(store: AppStore) -> impl IntoElement {
 
             if !parsed.clean_title.is_empty() {
                 pills = pills.child(ec_badge(
-                    store.theme,
+                    theme,
                     BadgeTone::Neutral,
                     format!("Title: {}", parsed.clean_title),
+                ));
+            }
+            if let Some(dl) = parsed_dl {
+                pills = pills.child(ec_badge(
+                    theme,
+                    if dl <= today.to_tuple() {
+                        BadgeTone::Danger
+                    } else {
+                        BadgeTone::Accent
+                    },
+                    format!("Deadline: {}", format_deadline_tuple(dl)),
+                ));
+            } else if !dl_raw.trim().is_empty() {
+                pills = pills.child(ec_badge(
+                    theme,
+                    BadgeTone::Danger,
+                    "Deadline format: YYYY-MM-DD, tomorrow, or +3d",
                 ));
             }
             if let Some(prio) = parsed.priority {
@@ -418,7 +460,7 @@ fn nlp_quick_add_card(store: AppStore) -> impl IntoElement {
         }))
 }
 
-fn submit_quick_add(store: AppStore, raw: &str) {
+fn submit_quick_add(store: AppStore, raw: &str, deadline_raw: &str) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return;
@@ -426,6 +468,7 @@ fn submit_quick_add(store: AppStore, raw: &str) {
 
     let today = store.today.get_untracked();
     let parsed = parse_task_input(trimmed, to_civil_date(today));
+    let explicit_deadline = parse_deadline_input(deadline_raw, today);
     let title = if parsed.clean_title.trim().is_empty() {
         trimmed.to_owned()
     } else {
@@ -443,6 +486,7 @@ fn submit_quick_add(store: AppStore, raw: &str) {
         .estimate_minutes
         .map(|mins| u16::try_from(mins).unwrap_or(u16::MAX))
         .or(Some(30));
+    task.hard_deadline = explicit_deadline;
     task.do_date = parsed
         .due_date
         .map(|d| (d.year, d.month, d.day))
@@ -633,7 +677,7 @@ fn bucket_section(
             )
             .child(
                 text(format!(
-                    "{} tasks · {}m",
+                    "{} tasks | {}m",
                     bucket_tasks.len(),
                     bucket_minutes
                 ))
@@ -652,7 +696,7 @@ fn bucket_section(
                 .rounded(px(radius::WELL))
                 .bg(move || store.theme.get().palette().well.opacity(0.6))
                 .child(
-                    text("Open slate — no tasks scheduled in this window.")
+                    text("Open slate: no tasks scheduled in this window.")
                         .text_size(crate::ui::fpx(12.5))
                         .text_color(move || store.theme.get().palette().ink_55),
                 ),
@@ -670,7 +714,14 @@ fn bucket_section(
                 format_minute_clock(b.end_minute, use_24h)
             ))
         });
-        let project_label = resolve_project_label(graph, task);
+        let project_label = match task.hard_deadline {
+            Some(dl) => format!(
+                "{} | Due {}",
+                resolve_project_label(graph, task),
+                format_deadline_tuple(dl)
+            ),
+            None => resolve_project_label(graph, task),
+        };
 
         section = section.child(ec_task_row(
             store.theme,
@@ -898,7 +949,7 @@ fn visual_day_timeline_card(store: AppStore) -> impl IntoElement {
                     view().child(ec_badge(
                         store.theme,
                         BadgeTone::Neutral,
-                        format!("{} blocks · {} free gaps", blocks.len(), gaps.len()),
+                        format!("{} blocks | {} free gaps", blocks.len(), gaps.len()),
                     ))
                 })),
         )
@@ -966,7 +1017,7 @@ fn timeline_block_row(store: AppStore, block: &TimeBlock, has_conflict: bool) ->
         .buffer_before_min
         .saturating_add(block.buffer_after_min);
     let subtitle = if buffer_total > 0 {
-        format!("{} · +{}m buffer", block.calendar_set, buffer_total)
+        format!("{} | +{}m buffer", block.calendar_set, buffer_total)
     } else {
         block.calendar_set.clone()
     };

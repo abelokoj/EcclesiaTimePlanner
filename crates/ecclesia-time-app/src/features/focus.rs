@@ -9,11 +9,12 @@ use ecclesia_audio::{
 use ecclesia_clocks::{
     BreakKind, FocusMode, FocusPhase, FocusPreset, FocusSessionDraft, FocusTimer, format_mm_ss,
 };
+use ecclesia_temporal::instant_to_local;
 use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
 use crate::audio_playback::{play_chime_preset, play_wav_bytes};
-use crate::state::{AppStore, FocusDialVariant, RungStepAnchor, RungStepCue, now_instant};
+use crate::state::{AppStore, RungStepAnchor, RungStepCue, now_instant};
 use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_number_field, ec_pill_tab,
@@ -97,7 +98,7 @@ fn focus_header(store: AppStore) -> impl IntoElement {
                 (logs.len(), sum)
             });
             let total_min = total_ms / 60_000;
-            format!("{count} sessions · {total_min}m logged")
+            format!("{count} sessions | {total_min}m logged")
         }))
 }
 
@@ -184,37 +185,19 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                     },
                 )),
         )
-        .child(
-            // Dial Variant Switcher: Rung 60-Tick Ring vs. Swiss Sweep Second Hand
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .child(ec_pill_tab(
-                    theme,
-                    FocusDialVariant::TickRing.label(),
-                    move || store.focus_dial_variant.get() == FocusDialVariant::TickRing,
-                    move || {
-                        store.focus_dial_variant.set(FocusDialVariant::TickRing);
-                        store.persist_settings();
-                    },
-                ))
-                .child(ec_pill_tab(
-                    theme,
-                    FocusDialVariant::SweepHand.label(),
-                    move || store.focus_dial_variant.get() == FocusDialVariant::SweepHand,
-                    move || {
-                        store.focus_dial_variant.set(FocusDialVariant::SweepHand);
-                        store.persist_settings();
-                    },
-                )),
-        )
         .child(focus_dial(
             theme,
             store.focus_dial_variant,
+            store.dial_trail_style,
+            store.show_hour_minute_hands,
+            move || {
+                let loc = instant_to_local(store.clock_now.get());
+                (f32::from(loc.hour % 12) + f32::from(loc.minute) / 60.0) / 12.0
+            },
+            move || {
+                let loc = instant_to_local(store.clock_now.get());
+                (f32::from(loc.minute) + f32::from(loc.second) / 60.0) / 60.0
+            },
             move || store.focus_timer.get().is_running(),
             move || {
                 let now = now_instant();
@@ -289,7 +272,7 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                     .subsec_millis()
                     .saturating_mul(1_000)
                     .saturating_add(fine_us);
-                format!(".{micros:06}").into()
+                store.format_subsec_suffix(micros).into()
             },
             move || {
                 let timer = store.focus_timer.get();
@@ -304,7 +287,12 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                     .subsec_millis()
                     .saturating_mul(1_000)
                     .saturating_add(fine_us);
-                format!("{}.{:06}", format_mm_ss(elapsed), micros).into()
+                format!(
+                    "{}{}",
+                    format_mm_ss(elapsed),
+                    store.format_subsec_suffix(micros)
+                )
+                .into()
             },
             move || {
                 let timer = store.focus_timer.get();
@@ -312,7 +300,7 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                 match (timer.phase(), timer.mode()) {
                     (FocusPhase::Focus, FocusMode::Flowtime { .. }) => {
                         let earned = format_mm_ss(timer.earned_break_at(now));
-                        format!("Flowtime · {earned} break earned").into()
+                        format!("Flowtime | {earned} break earned").into()
                     }
                     (FocusPhase::Focus, _) => {
                         let state = if timer.is_running() {
@@ -320,7 +308,7 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                         } else {
                             "Ready"
                         };
-                        format!("{} · {state}", timer.preset().short_label()).into()
+                        format!("{} | {state}", timer.preset().short_label()).into()
                     }
                     (FocusPhase::Break, _) => {
                         let state = if timer.is_running() {
@@ -328,7 +316,7 @@ fn focus_dial_card(store: AppStore) -> impl IntoElement {
                         } else {
                             "Paused"
                         };
-                        format!("{} · {state}", break_kind_label(timer.break_kind())).into()
+                        format!("{} | {state}", break_kind_label(timer.break_kind())).into()
                     }
                 }
             },
@@ -765,7 +753,7 @@ fn soundscape_studio_card(
                         let preset_summary = store.soundscape_preset.with(|preset| {
                             let gain_pct = (preset.master_gain() * 100.0).round() as u32;
                             format!(
-                                "{} · {} channels · Master {gain_pct}%",
+                                "{} | {} channels | Master {gain_pct}%",
                                 preset.name(),
                                 preset.channels().len()
                             )
@@ -773,7 +761,7 @@ fn soundscape_studio_card(
                         let noise = noise_label(store.active_noise.get());
                         let band = store.active_band.get();
                         format!(
-                            "{preset_summary} · {noise} Noise + {:.0} Hz Binaural",
+                            "{preset_summary} | {noise} Noise + {:.0} Hz Binaural",
                             band.beat_hz()
                         )
                     })
@@ -819,7 +807,7 @@ fn soundscape_studio_card(
                                                         "Clipping detected"
                                                     };
                                                     format!(
-                                                        "{bytes} B stereo WAV ({:.1}s) · Peak {:.2} · {status}",
+                                                        "{bytes} B stereo WAV ({:.1}s) | Peak {:.2} | {status}",
                                                         r.duration_secs, r.peak_amplitude
                                                     )
                                                 }
@@ -1008,7 +996,7 @@ const fn noise_label(kind: NoiseKind) -> &'static str {
 fn format_actual_vs_planned(actual_ms: u64, planned_ms: u64) -> String {
     let actual = format_compact_ms(actual_ms);
     if planned_ms == 0 {
-        format!("{actual} actual · Flowtime")
+        format!("{actual} actual | Flowtime")
     } else {
         let planned = format_compact_ms(planned_ms);
         format!("{actual} actual / {planned} planned")

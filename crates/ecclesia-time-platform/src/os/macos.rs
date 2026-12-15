@@ -107,7 +107,7 @@ pub const fn privacy_contract(state: PrivacyScreenState) -> MacOsPrivacyContract
     }
 }
 
-/// Formats a compact `NSStatusItem` live Menu Bar string such as `"24:15 · Deep Work"`,
+/// Formats a compact `NSStatusItem` live Menu Bar string such as `"24:15 | Deep Work"`,
 /// redacting the task title to the non-sensitive mode label when locked or private.
 #[must_use]
 pub fn format_status_item(
@@ -119,7 +119,7 @@ pub fn format_status_item(
     let clock = payload.formatted_clock(now);
     let raw_label = payload.display_title(privacy, vault_lock_state);
     let label = truncate_menu_bar_label(raw_label, MACOS_STATUS_ITEM_MAX_TITLE_CHARS);
-    format!("{clock} · {label}")
+    format!("{clock} | {label}")
 }
 
 /// Builds a validated `UNNotificationRequest` descriptor from a [`RedactedAlert`].

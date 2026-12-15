@@ -25,7 +25,7 @@ use ecclesia_time_core::{
 use ecclesia_time_platform::local_app_data_dir;
 use serde::{Deserialize, Serialize};
 
-use crate::state::WorldCityPin;
+use crate::state::{EventReminder, WorldCityPin};
 
 const VAULT_FILE_NAME: &str = "vault.ecbin";
 const IDENTITY_FILE_NAME: &str = "vault.identity";
@@ -47,6 +47,8 @@ pub(crate) struct WorkspaceSnapshot {
     pub(crate) time_blocks: Vec<TimeBlock>,
     pub(crate) world_cities: Vec<WorldCityPin>,
     pub(crate) alarms: Vec<AlarmSpec>,
+    #[serde(default)]
+    pub(crate) reminders: Vec<EventReminder>,
     pub(crate) milestones: Vec<Milestone>,
     pub(crate) habits: HabitTracker,
     pub(crate) focus_logs: Vec<FocusSessionLog>,
@@ -57,6 +59,8 @@ pub(crate) struct WorkspaceSnapshot {
     pub(crate) work_schedule: WorkSchedule,
     #[serde(default)]
     pub(crate) active_shift: Option<ActiveWorkShift>,
+    #[serde(default)]
+    pub(crate) parallel_shifts: Vec<ActiveWorkShift>,
     #[serde(default)]
     pub(crate) work_favorites: Vec<WorkFavorite>,
     #[serde(default)]
@@ -219,6 +223,7 @@ mod tests {
                 tz_id: "Europe/Dublin".to_owned(),
             }],
             alarms: Vec::new(),
+            reminders: Vec::new(),
             milestones: Vec::new(),
             habits: HabitTracker::new(),
             focus_logs: Vec::new(),
@@ -227,6 +232,7 @@ mod tests {
             next_id: 200,
             work_schedule: WorkSchedule::default(),
             active_shift: None,
+            parallel_shifts: Vec::new(),
             work_favorites: Vec::new(),
             leaves: Vec::new(),
             leave_allowance: LeaveAllowance::default(),

@@ -216,13 +216,13 @@ fn header_bar(theme: Signal<ThemeId>, active: Signal<Section>) -> impl IntoEleme
             view()
                 .gap(px(4.0))
                 .child(
-                    text(move || format!("Ecclesia Time Planner — {}", active.get().label()))
+                    text(move || format!("Ecclesia Time Planner | {}", active.get().label()))
                         .text_size(crate::ui::fpx(26.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || theme.get().palette().ink),
                 )
                 .child(
-                    text("Private, local-first horological workspace · Phase 0 Design System")
+                    text("Private, local-first horological workspace | Phase 0 Design System")
                         .text_size(crate::ui::fpx(13.5))
                         .text_color(move || theme.get().palette().ink_55),
                 ),
@@ -328,7 +328,7 @@ fn focus_panel(
                 } else {
                     "Ready"
                 };
-                format!("{} · {}", timer.preset().short_label(), state).into()
+                format!("{} | {}", timer.preset().short_label(), state).into()
             },
         ))
         .child(

@@ -45,7 +45,7 @@ pub enum AppIconGroup {
 
 /// The 12 bundled official app icon presets for Ecclesia Time Planner.
 ///
-/// Default is [`AppIconId::PaperChronometer`] — the Braun Swiss Chronometer
+/// Default is [`AppIconId::PaperChronometer`]: the Braun Swiss Chronometer
 /// (Warm Paper, Cobalt & Vermilion).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
@@ -162,13 +162,13 @@ impl AppIconId {
     #[must_use]
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::PaperChronometer => "Default · Paper, Cobalt & Vermilion",
-            Self::ObsidianChronometer => "Ink Dark · Cobalt & Coral",
-            Self::FocusArcChronometer => "Paper · Schedule Arcs",
-            Self::TitaniumNavyChronometer => "Brushed Steel · Gold Hands",
-            Self::SandstoneEmeraldChronometer => "Dawn Ceramic · Forest Green",
-            Self::BrassVaultHourglass => "Charcoal & Brass · Clock Hands",
-            Self::MeridianHourglass => "Midnight Glass · Silver Hands",
+            Self::PaperChronometer => "Default | Paper, Cobalt & Vermilion",
+            Self::ObsidianChronometer => "Ink Dark | Cobalt & Coral",
+            Self::FocusArcChronometer => "Paper | Schedule Arcs",
+            Self::TitaniumNavyChronometer => "Brushed Steel | Gold Hands",
+            Self::SandstoneEmeraldChronometer => "Dawn Ceramic | Forest Green",
+            Self::BrassVaultHourglass => "Charcoal & Brass | Clock Hands",
+            Self::MeridianHourglass => "Midnight Glass | Silver Hands",
             Self::TangoClockCalendar => "Tango sky-blue calendar & brushed desk clock",
             Self::TangoFocusChronometer => "Tango pocket stopwatch & green focus wedge",
             Self::TangoHourglassCheck => "Tango brass hourglass & completion emblem",

@@ -178,7 +178,7 @@ fn header_row(
                 .child(ec_badge(theme, BadgeTone::Neutral, move || {
                     let tz_offset = local_tz_offset_minutes(store.clock_now.get());
                     format!(
-                        "As of {} · {}",
+                        "As of {} | {}",
                         store.today.get(),
                         format_utc_offset(tz_offset * 60)
                     )
@@ -196,7 +196,7 @@ fn header_row(
                             "Peak {} Local ({mins}m)",
                             crate::ui::format_clock_hm(hour, 0, store.use_24h_clock.get())
                         ),
-                        None => "Peak —".to_owned(),
+                        None => "Peak -".to_owned(),
                     },
                 )),
         )
@@ -273,10 +273,10 @@ fn kpi_strip(
             },
             move || {
                 compute_live_report(store, range_preset, billable_only).map_or_else(
-                    || "0m today · 0m (7d)".into(),
+                    || "0m today | 0m (7d)".into(),
                     |report| {
                         format!(
-                            "{} in {} · {}m (7d)",
+                            "{} in {} | {}m (7d)",
                             format_hours_minutes(report.range_total_minutes),
                             range_preset.get().label(),
                             report.weekly_total_minutes
@@ -295,7 +295,7 @@ fn kpi_strip(
                     .and_then(|r| r.estimate_accuracy.ratio);
                 match ratio {
                     Some(r) => format!("{:.0}%", r * 100.0).into(),
-                    None => "—".into(),
+                    None => "-".into(),
                 }
             },
             move || {
@@ -325,10 +325,10 @@ fn kpi_strip(
             },
             move || {
                 compute_live_report(store, range_preset, billable_only).map_or_else(
-                    || "0m billable · on-device".into(),
+                    || "0m billable | on-device".into(),
                     |report| {
                         format!(
-                            "{}m billable · {}m non-billable",
+                            "{}m billable | {}m non-billable",
                             report.billable_minutes, report.non_billable_minutes
                         )
                         .into()
@@ -355,7 +355,7 @@ fn kpi_strip(
                         } else {
                             "Healthy pace"
                         };
-                        format!("{:.0}% deep work · {pace}", fq.deep_work_ratio * 100.0).into()
+                        format!("{:.0}% deep work | {pace}", fq.deep_work_ratio * 100.0).into()
                     },
                 )
             },
@@ -374,9 +374,9 @@ fn kpi_strip(
                 let completed = store.focus_logs.with(Vec::len);
                 let log_count = store.time_logs.with(Vec::len);
                 if running {
-                    format!("1 running · {completed} completed · {log_count} logs").into()
+                    format!("1 running | {completed} completed | {log_count} logs").into()
                 } else {
-                    format!("{completed} completed · {log_count} time logs").into()
+                    format!("{completed} completed | {log_count} time logs").into()
                 }
             },
         ))
@@ -534,7 +534,7 @@ fn heatmap_365_card(
                         .justify_between()
                         .gap(px(8.0))
                         .child(
-                            text("52 weeks × 7 days · local calendar dates")
+                            text("52 weeks × 7 days | local calendar dates")
                                 .text_size(fpx(11.5))
                                 .text_color(move || theme.get().palette().ink_55),
                         )
@@ -787,7 +787,7 @@ fn project_breakdown_card(
                                         .text_color(move || theme.get().palette().ink),
                                 )
                                 .child(
-                                    text(format!("{mins}m · {pct}%"))
+                                    text(format!("{mins}m | {pct}%"))
                                         .text_size(fpx(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .tabular_nums()
@@ -859,7 +859,7 @@ fn tag_breakdown_card(
                                         .text_color(move || theme.get().palette().ink),
                                 )
                                 .child(
-                                    text(format!("{mins}m · {pct}%"))
+                                    text(format!("{mins}m | {pct}%"))
                                         .text_size(fpx(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .tabular_nums()

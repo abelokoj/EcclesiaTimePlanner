@@ -250,14 +250,14 @@ fn work_time_header(store: AppStore) -> impl IntoElement {
                     let now = store.clock_now.get();
                     match store.active_shift.get() {
                         Some(shift) if shift.is_paused() => {
-                            format!("On Break · {}", format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms())))
+                            format!("On Break | {}", format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms())))
                         }
                         Some(shift) => {
-                            format!("Clocked In · {}", format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms())))
+                            format!("Clocked In | {}", format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms())))
                         }
                         None => {
                             let count = store.time_logs.with(Vec::len);
-                            format!("Standby · {count} logs")
+                            format!("Standby | {count} logs")
                         }
                     }
                 })),
@@ -416,19 +416,40 @@ fn live_shift_card(
                     view()
                         .gap(px(4.0))
                         .child(
-                            text(move || {
-                                let now = store.clock_now.get();
-                                match store.active_shift.get() {
-                                    Some(shift) => {
-                                        format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms()))
-                                    }
-                                    None => "00:00:00".to_owned(),
-                                }
-                            })
-                            .text_size(fpx(40.0))
-                            .font_weight(FontWeight::BOLD)
-                            .tabular_nums()
-                            .text_color(move || theme.get().palette().ink),
+                            view()
+                                .flex_row()
+                                .items_baseline()
+                                .gap(px(2.0))
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        match store.active_shift.get() {
+                                            Some(shift) => {
+                                                format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms()))
+                                            }
+                                            None => "00:00:00".to_owned(),
+                                        }
+                                    })
+                                    .text_size(fpx(40.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        match store.active_shift.get() {
+                                            Some(shift) => {
+                                                store.shift_micros_suffix(&shift, now.utc_ms())
+                                            }
+                                            None => store.format_subsec_suffix(0),
+                                        }
+                                    })
+                                    .text_size(fpx(40.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink_55),
+                                ),
                         )
                         .child(
                             text(move || {
@@ -451,7 +472,7 @@ fn live_shift_card(
                                             start_loc.minute,
                                             store.use_24h_clock.get(),
                                         );
-                                        format!("Started {started} · {proj} · {bill} · Break {brk}")
+                                        format!("Started {started} | {proj} | {bill} | Break {brk}")
                                     }
                                     None => {
                                         let proj = project_name_for(store, selected_project.get());
@@ -555,11 +576,34 @@ fn live_shift_card(
                                         }
                                     },
                                 ))
+                                .child(
+                                    (!store.parallel_shifts.with(Vec::is_empty)).then(|| {
+                                        ec_button(
+                                            theme,
+                                            ButtonTone::Secondary,
+                                            "Clock Out All",
+                                            move || {
+                                                let n = store.clock_out_all_shifts();
+                                                status_note.set(Some(format!(
+                                                    "Clocked out and logged {n} concurrent shifts to Work Log."
+                                                )));
+                                            },
+                                        )
+                                    }),
+                                )
                                 .into_element()
                         }
                     }
                 })),
         )
+        .child(work_time_concurrent_shifts_panel(
+            store,
+            selected_project,
+            selected_client,
+            draft_billable,
+            draft_rate_cents,
+            status_note,
+        ))
         .child(dynamic(move || {
             if store.active_shift.with(Option::is_none) {
                 return view().into_element();
@@ -1057,7 +1101,7 @@ fn work_log_list_card(store: AppStore, status_note: Signal<Option<String>>) -> i
                     let start_loc = instant_to_local(entry.start_instant());
                     let end_loc = instant_to_local(entry.end_instant());
                     let span_label = format!(
-                        "{:04}-{:02}-{:02} · {} – {}",
+                        "{:04}-{:02}-{:02} | {} – {}",
                         start_loc.year,
                         start_loc.month,
                         start_loc.day,
@@ -1079,7 +1123,7 @@ fn work_log_list_card(store: AppStore, status_note: Signal<Option<String>>) -> i
                     let heading = if entry.notes.trim().is_empty() {
                         proj_label.clone()
                     } else {
-                        format!("{proj_label} — {}", entry.notes)
+                        format!("{proj_label}: {}", entry.notes)
                     };
                     let tags_text = if entry.tags.is_empty() {
                         String::new()
@@ -1125,13 +1169,13 @@ fn work_log_list_card(store: AppStore, status_note: Signal<Option<String>>) -> i
                                             text(format!(
                                                 "{span_label}{}{}{}",
                                                 client_label
-                                                    .map(|c| format!(" · {c}"))
+                                                    .map(|c| format!(" | {c}"))
                                                     .unwrap_or_default(),
                                                 brk_suffix,
                                                 if tags_text.is_empty() {
                                                     String::new()
                                                 } else {
-                                                    format!(" · {tags_text}")
+                                                    format!(" | {tags_text}")
                                                 }
                                             ))
                                             .text_size(fpx(12.0))
@@ -1157,7 +1201,7 @@ fn work_log_list_card(store: AppStore, status_note: Signal<Option<String>>) -> i
                                             amount_label,
                                         ))
                                         .child(inv_label.map(|inv| {
-                                            ec_badge(theme, BadgeTone::Danger, format!("Locked · {inv}"))
+                                            ec_badge(theme, BadgeTone::Danger, format!("Locked | {inv}"))
                                         })),
                                 ),
                         )
@@ -1276,344 +1320,735 @@ fn work_log_list_card(store: AppStore, status_note: Signal<Option<String>>) -> i
 fn timesheet_grid_tab(store: AppStore, week_offset: Signal<i64>) -> impl IntoElement {
     let theme = store.theme;
 
-    ec_card(theme)
-        .w_full()
-        .gap(px(16.0))
-        .child(
+    // Prototype parity: Dark 4-KPI Summary Banner + 3-Step Approval Workflow Strip
+    let dark_summary_banner = dynamic(move || {
+        let today = store.today.get();
+        let tz_offset = local_tz_offset_minutes(store.clock_now.get());
+        let week_mon = today.week_start_monday().add_days(week_offset.get() * 7);
+        let week_sun = week_mon.add_days(6);
+        let logs = store.time_logs.get();
+        let clients = store.clients.get();
+        let billings = store.project_billing.get();
+        let mods = store.tag_modifiers.get();
+        let rounding = store.rounding_rule.get();
+        let currency = store.currency.get();
+
+        let mut week_mins = 0_u64;
+        let mut bill_mins = 0_u64;
+        let mut est_cents = 0_i64;
+        let mut locked_count = 0_usize;
+        let mut week_count = 0_usize;
+        for entry in &logs {
+            let day = NaiveDay::from_utc_instant(AbsoluteInstant::from_utc_ms(
+                entry
+                    .start_utc_ms
+                    .saturating_add(i64::from(tz_offset) * 60_000),
+            ));
+            if day < week_mon || day > week_sun {
+                continue;
+            }
+            week_count += 1;
+            let m = entry.rounded_minutes();
+            week_mins = week_mins.saturating_add(m);
+            if entry.is_locked() {
+                locked_count += 1;
+            }
+            if entry.billable {
+                bill_mins = bill_mins.saturating_add(m);
+                let client = entry
+                    .client_id
+                    .and_then(|cid| clients.iter().find(|c| c.id == cid));
+                let proj_cfg = entry
+                    .project_id
+                    .and_then(|pid| billings.iter().find(|p| p.project_id == pid));
+                let rate = resolve_effective_rate_cents(entry, None, proj_cfg, client, None);
+                let br = compute_entry_billing(entry, rate, &mods, rounding);
+                est_cents = est_cents.saturating_add(br.total_cents);
+            }
+        }
+        let bill_pct = (bill_mins * 100)
+            .checked_div(week_mins)
+            .unwrap_or(0)
+            .min(100);
+        let status_label = if week_count > 0 && locked_count == week_count {
+            "Invoiced".to_owned()
+        } else if locked_count > 0 {
+            format!("Partial ({locked_count}/{week_count})")
+        } else {
+            "Draft".to_owned()
+        };
+
+        let tile = |label: &'static str, value: String, sub: String| {
             view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
+                .flex_1()
+                .min_w(px(160.0))
+                .p(px(14.0))
+                .rounded(px(12.0))
+                .bg(move || theme.get().palette().hero_surface)
+                .border_1()
+                .border_color(move || theme.get().palette().hero_line)
+                .gap(px(4.0))
                 .child(
-                    view()
-                        .gap(px(3.0))
-                        .child(
-                            text("Weekly Timesheet Grid")
-                                .text_size(fpx(17.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme.get().palette().ink),
-                        )
-                        .child(
-                            text(move || {
-                                let base_mon = store
-                                    .today
-                                    .get()
-                                    .week_start_monday()
-                                    .add_days(week_offset.get() * 7);
-                                let sun = base_mon.add_days(6);
-                                format!("Week of {base_mon} through {sun}")
-                            })
-                            .text_size(fpx(12.5))
-                            .tabular_nums()
-                            .text_color(move || theme.get().palette().ink_55),
-                        ),
+                    text(label)
+                        .text_size(fpx(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().hero_ink_70),
                 )
                 .child(
+                    text(value)
+                        .text_size(fpx(22.0))
+                        .font_weight(FontWeight::BOLD)
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().hero_ink),
+                )
+                .child(
+                    text(sub)
+                        .text_size(fpx(11.0))
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().hero_ink_70),
+                )
+        };
+
+        view()
+            .w_full()
+            .p(px(16.0))
+            .rounded(px(radius::CARD))
+            .bg(move || theme.get().palette().hero_bg)
+            .border_1()
+            .border_color(move || theme.get().palette().hero_line)
+            .gap(px(12.0))
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(12.0))
+                    .child(tile(
+                        "Total Week",
+                        format_hh_mm_ss(week_mins * 60),
+                        format!("{week_count} logged entries"),
+                    ))
+                    .child(tile(
+                        "Billable",
+                        format!("{bill_pct}%"),
+                        format!("{} billable", format_hh_mm_ss(bill_mins * 60)),
+                    ))
+                    .child(tile(
+                        "Est. Value",
+                        currency.format_minor(est_cents),
+                        format!("{} local billing", currency.code()),
+                    ))
+                    .child(tile(
+                        "Status",
+                        status_label,
+                        "1 Tracked -> 2 Reviewed -> 3 Invoiced".to_owned(),
+                    )),
+            )
+    });
+
+    view()
+        .w_full()
+        .gap(px(18.0))
+        .child(dark_summary_banner)
+        .child(
+            ec_card(theme)
+                .w_full()
+                .gap(px(16.0))
+                .child(
                     view()
+                        .w_full()
                         .flex_row()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(ec_button(
-                            theme,
-                            ButtonTone::Secondary,
-                            "Prev Week",
-                            move || week_offset.update(|w| *w -= 1),
-                        ))
-                        .child(ec_button(
-                            theme,
-                            ButtonTone::Secondary,
-                            "This Week",
-                            move || week_offset.set(0),
-                        ))
-                        .child(ec_button(
-                            theme,
-                            ButtonTone::Secondary,
-                            "Next Week",
-                            move || week_offset.update(|w| *w += 1),
-                        )),
-                ),
-        )
-        .child(dynamic(move || {
-            let today = store.today.get();
-            let tz_offset = local_tz_offset_minutes(store.clock_now.get());
-            let week_mon = today.week_start_monday().add_days(week_offset.get() * 7);
-            let days: [NaiveDay; 7] = std::array::from_fn(|i| week_mon.add_days(i as i64));
-            let logs = store.time_logs.get();
-            let schedule = store.work_schedule.get();
-            let leaves = store.leaves.get();
-            let projects: Vec<(Option<u64>, String)> = store.task_graph.with(|g| {
-                let mut list: Vec<(Option<u64>, String)> = g
-                    .projects()
-                    .map(|p| (Some(p.id), p.title.clone()))
-                    .collect();
-                list.push((None, "Unassigned".to_owned()));
-                list
-            });
-
-            let mut daily_totals = [0_u64; 7];
-            let mut daily_targets = [0_u64; 7];
-            for (idx, &day) in days.iter().enumerate() {
-                let base_target = u64::from(schedule.target_minutes_for_day(day));
-                let waived = leaves
-                    .iter()
-                    .any(|l| l.covers_day(day) && l.kind.waives_daily_target());
-                daily_targets[idx] = if waived { 0 } else { base_target };
-            }
-
-            let rows_data: Vec<(Option<u64>, String, [u64; 7], u64)> = projects
-                .into_iter()
-                .map(|(pid, title)| {
-                    let mut cells = [0_u64; 7];
-                    for entry in &logs {
-                        if entry.project_id != pid {
-                            continue;
-                        }
-                        let d = local_day_for_ms(entry.start_utc_ms, tz_offset);
-                        if let Some(pos) = days.iter().position(|&wd| wd == d) {
-                            let mins = entry.rounded_minutes();
-                            cells[pos] = cells[pos].saturating_add(mins);
-                            daily_totals[pos] = daily_totals[pos].saturating_add(mins);
-                        }
-                    }
-                    let row_sum: u64 = cells.iter().sum();
-                    (pid, title, cells, row_sum)
-                })
-                .collect();
-
-            let week_total: u64 = daily_totals.iter().sum();
-            let week_target: u64 = daily_targets.iter().sum();
-            let week_delta = (week_total as i64).saturating_sub(week_target as i64);
-
-            view()
-                .w_full()
-                .gap(px(10.0))
-                .child(
-                    // Column headers
-                    view()
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(radius::CONTROL))
-                        .bg(move || theme.get().palette().well)
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
+                        .justify_between()
+                        .gap(px(12.0))
                         .child(
-                            view().w(px(160.0)).child(
-                                text("Project")
-                                    .text_size(fpx(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme.get().palette().ink_70),
-                            ),
-                        )
-                        .children((0..7).map(move |idx| {
-                            let day = days[idx];
-                            view().flex_1().min_w(px(74.0)).items_center().child(
-                                text(format!("{} {:02}", WEEKDAY_SHORT[idx], day.day))
-                                    .text_size(fpx(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                            view()
+                                .gap(px(3.0))
+                                .child(
+                                    text("Weekly Timesheet Grid")
+                                        .text_size(fpx(17.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(
+                                    text(move || {
+                                        let base_mon = store
+                                            .today
+                                            .get()
+                                            .week_start_monday()
+                                            .add_days(week_offset.get() * 7);
+                                        let sun = base_mon.add_days(6);
+                                        format!("Week of {base_mon} through {sun}")
+                                    })
+                                    .text_size(fpx(12.5))
                                     .tabular_nums()
-                                    .text_color(move || {
-                                        let p = theme.get().palette();
-                                        if day == today { p.accent } else { p.ink_70 }
-                                    }),
-                            )
-                        }))
-                        .child(
-                            view().w(px(78.0)).items_end().child(
-                                text("Total")
-                                    .text_size(fpx(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme.get().palette().ink_70),
-                            ),
-                        ),
-                )
-                .children(
-                    rows_data
-                        .into_iter()
-                        .map(move |(pid, title, cells, row_sum)| {
-                            view()
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(10.0))
-                                .rounded(px(radius::WELL))
-                                .bg(move || theme.get().palette().paper)
-                                .border_1()
-                                .border_color(move || theme.get().palette().line)
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    view().w(px(160.0)).child(
-                                        text(title)
-                                            .text_size(fpx(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme.get().palette().ink),
-                                    ),
-                                )
-                                .children((0..7).map(move |idx| {
-                                    let mins = cells[idx];
-                                    let target_day = days[idx];
-                                    let day_start_utc_ms = target_day
-                                        .to_epoch_days()
-                                        .saturating_mul(86_400_000)
-                                        .saturating_add(9 * 3_600_000)
-                                        .saturating_sub(i64::from(tz_offset) * MILLIS_PER_MINUTE);
-
-                                    let add_quick = move |add_mins: u32| {
-                                        let (billable, cid, rate) =
-                                            store.resolve_project_billable_rate(pid, None);
-                                        let entry = TimeLogEntry {
-                                            id: store.alloc_id(),
-                                            task_id: None,
-                                            project_id: pid,
-                                            tags: vec!["timesheet".to_owned()],
-                                            start_utc_ms: day_start_utc_ms,
-                                            end_utc_ms: day_start_utc_ms
-                                                + i64::from(add_mins) * MILLIS_PER_MINUTE,
-                                            billable_cents_per_hour: rate,
-                                            source: TimeLogSource::Manual,
-                                            notes: format!("Timesheet quick +{add_mins}m"),
-                                            billable,
-                                            client_id: cid,
-                                            ..TimeLogEntry::default()
-                                        };
-                                        store.time_logs.update(|list| list.push(entry));
-                                    };
-
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(74.0))
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            text(if mins > 0 {
-                                                format_hm(mins)
-                                            } else {
-                                                "—".to_owned()
-                                            })
-                                            .text_size(fpx(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .tabular_nums()
-                                            .text_color(move || {
-                                                let p = theme.get().palette();
-                                                if mins > 0 { p.ink } else { p.ink_40 }
-                                            }),
-                                        )
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .gap(px(3.0))
-                                                .child(ec_button(
-                                                    theme,
-                                                    ButtonTone::Secondary,
-                                                    "+30m",
-                                                    move || add_quick(30),
-                                                ))
-                                                .child(ec_button(
-                                                    theme,
-                                                    ButtonTone::Secondary,
-                                                    "+1h",
-                                                    move || add_quick(60),
-                                                )),
-                                        )
-                                }))
-                                .child(
-                                    view().w(px(78.0)).items_end().child(
-                                        text(format_hm(row_sum))
-                                            .text_size(fpx(13.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .tabular_nums()
-                                            .text_color(move || theme.get().palette().accent),
-                                    ),
-                                )
-                        }),
-                )
-                .child(
-                    // Daily Totals vs Target Schedule + Weekly Overtime Delta footer
-                    view()
-                        .w_full()
-                        .p(px(12.0))
-                        .rounded(px(radius::WELL))
-                        .bg(move || theme.get().palette().well)
-                        .border_1()
-                        .border_color(move || theme.get().palette().line)
-                        .gap(px(8.0))
-                        .child(
-                            view()
-                                .w_full()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    view().w(px(160.0)).child(
-                                        text("Daily Logged / Target")
-                                            .text_size(fpx(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme.get().palette().ink),
-                                    ),
-                                )
-                                .children((0..7).map(move |idx| {
-                                    let logged = daily_totals[idx];
-                                    let target = daily_targets[idx];
-                                    view().flex_1().min_w(px(74.0)).items_center().child(
-                                        text(format!(
-                                            "{}/{}",
-                                            format_hm(logged),
-                                            format_hm(target)
-                                        ))
-                                        .text_size(fpx(11.0))
-                                        .tabular_nums()
-                                        .text_color(move || theme.get().palette().ink_70),
-                                    )
-                                }))
-                                .child(
-                                    view().w(px(78.0)).items_end().child(
-                                        text(format_hm(week_total))
-                                            .text_size(fpx(13.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .tabular_nums()
-                                            .text_color(move || theme.get().palette().ink),
-                                    ),
+                                    .text_color(move || theme.get().palette().ink_55),
                                 ),
                         )
                         .child(
                             view()
-                                .w_full()
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .justify_between()
                                 .gap(px(8.0))
-                                .child(
-                                    text(format!(
-                                        "Weekly Target: {} · Logged: {}",
-                                        format_hm(week_target),
-                                        format_hm(week_total),
-                                    ))
-                                    .text_size(fpx(12.5))
-                                    .tabular_nums()
-                                    .text_color(move || theme.get().palette().ink_70),
-                                )
-                                .child(ec_badge(
+                                .child(ec_button(
                                     theme,
-                                    if week_delta >= 0 {
-                                        BadgeTone::Success
-                                    } else {
-                                        BadgeTone::Danger
-                                    },
-                                    format!(
-                                        "Weekly Overtime Delta: {}",
-                                        format_signed_hm(week_delta)
-                                    ),
+                                    ButtonTone::Secondary,
+                                    "Prev Week",
+                                    move || week_offset.update(|w| *w -= 1),
+                                ))
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Secondary,
+                                    "This Week",
+                                    move || week_offset.set(0),
+                                ))
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Secondary,
+                                    "Next Week",
+                                    move || week_offset.update(|w| *w += 1),
                                 )),
                         ),
                 )
-        }))
+                .child(dynamic(move || {
+                    let today = store.today.get();
+                    let tz_offset = local_tz_offset_minutes(store.clock_now.get());
+                    let week_mon = today.week_start_monday().add_days(week_offset.get() * 7);
+                    let days: [NaiveDay; 7] = std::array::from_fn(|i| week_mon.add_days(i as i64));
+                    let logs = store.time_logs.get();
+                    let schedule = store.work_schedule.get();
+                    let leaves = store.leaves.get();
+                    let projects: Vec<(Option<u64>, String)> = store.task_graph.with(|g| {
+                        let mut list: Vec<(Option<u64>, String)> = g
+                            .projects()
+                            .map(|p| (Some(p.id), p.title.clone()))
+                            .collect();
+                        list.push((None, "Unassigned".to_owned()));
+                        list
+                    });
+
+                    let mut daily_totals = [0_u64; 7];
+                    let mut daily_targets = [0_u64; 7];
+                    for (idx, &day) in days.iter().enumerate() {
+                        let base_target = u64::from(schedule.target_minutes_for_day(day));
+                        let waived = leaves
+                            .iter()
+                            .any(|l| l.covers_day(day) && l.kind.waives_daily_target());
+                        daily_targets[idx] = if waived { 0 } else { base_target };
+                    }
+
+                    let rows_data: Vec<(Option<u64>, String, [u64; 7], u64)> = projects
+                        .into_iter()
+                        .map(|(pid, title)| {
+                            let mut cells = [0_u64; 7];
+                            for entry in &logs {
+                                if entry.project_id != pid {
+                                    continue;
+                                }
+                                let d = local_day_for_ms(entry.start_utc_ms, tz_offset);
+                                if let Some(pos) = days.iter().position(|&wd| wd == d) {
+                                    let mins = entry.rounded_minutes();
+                                    cells[pos] = cells[pos].saturating_add(mins);
+                                    daily_totals[pos] = daily_totals[pos].saturating_add(mins);
+                                }
+                            }
+                            let row_sum: u64 = cells.iter().sum();
+                            (pid, title, cells, row_sum)
+                        })
+                        .collect();
+
+                    let week_total: u64 = daily_totals.iter().sum();
+                    let week_target: u64 = daily_targets.iter().sum();
+                    let week_delta = (week_total as i64).saturating_sub(week_target as i64);
+
+                    view()
+                        .w_full()
+                        .gap(px(10.0))
+                        .child(
+                            // Column headers
+                            view()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(radius::CONTROL))
+                                .bg(move || theme.get().palette().well)
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    view().w(px(160.0)).child(
+                                        text("Project")
+                                            .text_size(fpx(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme.get().palette().ink_70),
+                                    ),
+                                )
+                                .children((0..7).map(move |idx| {
+                                    let day = days[idx];
+                                    view().flex_1().min_w(px(74.0)).items_center().child(
+                                        text(format!("{} {:02}", WEEKDAY_SHORT[idx], day.day))
+                                            .text_size(fpx(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .tabular_nums()
+                                            .text_color(move || {
+                                                let p = theme.get().palette();
+                                                if day == today { p.accent } else { p.ink_70 }
+                                            }),
+                                    )
+                                }))
+                                .child(
+                                    view().w(px(78.0)).items_end().child(
+                                        text("Total")
+                                            .text_size(fpx(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme.get().palette().ink_70),
+                                    ),
+                                ),
+                        )
+                        .children(
+                            rows_data
+                                .into_iter()
+                                .map(move |(pid, title, cells, row_sum)| {
+                                    view()
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(10.0))
+                                        .rounded(px(radius::WELL))
+                                        .bg(move || theme.get().palette().paper)
+                                        .border_1()
+                                        .border_color(move || theme.get().palette().line)
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            view().w(px(160.0)).child(
+                                                text(title)
+                                                    .text_size(fpx(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme.get().palette().ink),
+                                            ),
+                                        )
+                                        .children((0..7).map(move |idx| {
+                                            let mins = cells[idx];
+                                            let target_day = days[idx];
+                                            let day_start_utc_ms = target_day
+                                                .to_epoch_days()
+                                                .saturating_mul(86_400_000)
+                                                .saturating_add(9 * 3_600_000)
+                                                .saturating_sub(
+                                                    i64::from(tz_offset) * MILLIS_PER_MINUTE,
+                                                );
+
+                                            let add_quick = move |add_mins: u32| {
+                                                let (billable, cid, rate) =
+                                                    store.resolve_project_billable_rate(pid, None);
+                                                let entry = TimeLogEntry {
+                                                    id: store.alloc_id(),
+                                                    task_id: None,
+                                                    project_id: pid,
+                                                    tags: vec!["timesheet".to_owned()],
+                                                    start_utc_ms: day_start_utc_ms,
+                                                    end_utc_ms: day_start_utc_ms
+                                                        + i64::from(add_mins) * MILLIS_PER_MINUTE,
+                                                    billable_cents_per_hour: rate,
+                                                    source: TimeLogSource::Manual,
+                                                    notes: format!("Timesheet quick +{add_mins}m"),
+                                                    billable,
+                                                    client_id: cid,
+                                                    ..TimeLogEntry::default()
+                                                };
+                                                store.time_logs.update(|list| list.push(entry));
+                                            };
+
+                                            view()
+                                                .flex_1()
+                                                .min_w(px(74.0))
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    text(if mins > 0 {
+                                                        format_hm(mins)
+                                                    } else {
+                                                        "-".to_owned()
+                                                    })
+                                                    .text_size(fpx(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .tabular_nums()
+                                                    .text_color(move || {
+                                                        let p = theme.get().palette();
+                                                        if mins > 0 { p.ink } else { p.ink_40 }
+                                                    }),
+                                                )
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .gap(px(3.0))
+                                                        .child(ec_button(
+                                                            theme,
+                                                            ButtonTone::Secondary,
+                                                            "+30m",
+                                                            move || add_quick(30),
+                                                        ))
+                                                        .child(ec_button(
+                                                            theme,
+                                                            ButtonTone::Secondary,
+                                                            "+1h",
+                                                            move || add_quick(60),
+                                                        )),
+                                                )
+                                        }))
+                                        .child(
+                                            view().w(px(78.0)).items_end().child(
+                                                text(format_hm(row_sum))
+                                                    .text_size(fpx(13.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .tabular_nums()
+                                                    .text_color(move || {
+                                                        theme.get().palette().accent
+                                                    }),
+                                            ),
+                                        )
+                                }),
+                        )
+                        .child(
+                            // Daily Totals vs Target Schedule + Weekly Overtime Delta footer
+                            view()
+                                .w_full()
+                                .p(px(12.0))
+                                .rounded(px(radius::WELL))
+                                .bg(move || theme.get().palette().well)
+                                .border_1()
+                                .border_color(move || theme.get().palette().line)
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            view().w(px(160.0)).child(
+                                                text("Daily Logged / Target")
+                                                    .text_size(fpx(12.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || theme.get().palette().ink),
+                                            ),
+                                        )
+                                        .children((0..7).map(move |idx| {
+                                            let logged = daily_totals[idx];
+                                            let target = daily_targets[idx];
+                                            view().flex_1().min_w(px(74.0)).items_center().child(
+                                                text(format!(
+                                                    "{}/{}",
+                                                    format_hm(logged),
+                                                    format_hm(target)
+                                                ))
+                                                .text_size(fpx(11.0))
+                                                .tabular_nums()
+                                                .text_color(move || theme.get().palette().ink_70),
+                                            )
+                                        }))
+                                        .child(
+                                            view().w(px(78.0)).items_end().child(
+                                                text(format_hm(week_total))
+                                                    .text_size(fpx(13.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .tabular_nums()
+                                                    .text_color(move || theme.get().palette().ink),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            text(format!(
+                                                "Weekly Target: {} | Logged: {}",
+                                                format_hm(week_target),
+                                                format_hm(week_total),
+                                            ))
+                                            .text_size(fpx(12.5))
+                                            .tabular_nums()
+                                            .text_color(move || theme.get().palette().ink_70),
+                                        )
+                                        .child(ec_badge(
+                                            theme,
+                                            if week_delta >= 0 {
+                                                BadgeTone::Success
+                                            } else {
+                                                BadgeTone::Danger
+                                            },
+                                            format!(
+                                                "Weekly Overtime Delta: {}",
+                                                format_signed_hm(week_delta)
+                                            ),
+                                        )),
+                                ),
+                        )
+                })),
+        )
+}
+
+/// Concurrent / Parallel multi-task time logging panel inside Work Time -> Live Work Shift Clock:
+/// lets the user add additional items to a currently running work log, choosing either to start
+/// from when the main shift started (`Sync w/ Main Start`) or start an independent counter (`Own Counter`).
+fn work_time_concurrent_shifts_panel(
+    store: AppStore,
+    selected_project: Signal<Option<u64>>,
+    selected_client: Signal<Option<u64>>,
+    draft_billable: Signal<bool>,
+    draft_rate_cents: Signal<Option<u32>>,
+    status_note: Signal<Option<String>>,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let draft_label = signal(String::new());
+    let sync_main_start = signal(true);
+
+    let add_concurrent = move |raw: &str| {
+        let trimmed = raw.trim();
+        let label = if trimmed.is_empty() {
+            format!(
+                "Parallel Task #{}",
+                store.parallel_shifts.with_untracked(Vec::len) + 1
+            )
+        } else {
+            trimmed.to_owned()
+        };
+        let pid = selected_project.get_untracked();
+        let cid = selected_client.get_untracked();
+        let bill = draft_billable.get_untracked();
+        let rate = draft_rate_cents.get_untracked();
+        let synced = sync_main_start.get_untracked();
+        let _ = draft_label.try_set(String::new());
+        store.add_parallel_shift(label.clone(), pid, cid, bill, rate, synced);
+        status_note.set(Some(if synced {
+            format!("Added concurrent item '{label}' synced with main shift start.")
+        } else {
+            format!("Added concurrent item '{label}' with its own independent counter.")
+        }));
+    };
+
+    dynamic(move || {
+        let main_opt = store.active_shift.get();
+        let parallels = store.parallel_shifts.get();
+        if main_opt.is_none() && parallels.is_empty() {
+            return view().into_element();
+        }
+        let main_started_ms = main_opt.as_ref().map(|m| m.started_utc_ms);
+
+        let mut card = view()
+            .w_full()
+            .p(px(14.0))
+            .rounded(px(radius::WELL))
+            .bg(move || theme.get().palette().well)
+            .border_1()
+            .border_color(move || theme.get().palette().line)
+            .gap(px(10.0))
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        text(format!("Concurrent Running Items ({})", parallels.len()))
+                            .text_size(fpx(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().ink),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Sync w/ Main Start",
+                                move || sync_main_start.get(),
+                                move || sync_main_start.set(true),
+                            ))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Own Counter",
+                                move || !sync_main_start.get(),
+                                move || sync_main_start.set(false),
+                            )),
+                    ),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(view().flex_1().min_w(px(200.0)).child(ec_input(
+                        theme,
+                        "Add concurrent item to this running log...",
+                        draft_label,
+                        add_concurrent,
+                    )))
+                    .child(ec_button(
+                        theme,
+                        ButtonTone::Primary,
+                        "+ Add Concurrent",
+                        move || {
+                            let raw = draft_label.get_untracked();
+                            add_concurrent(&raw);
+                        },
+                    )),
+            );
+
+        if !parallels.is_empty() {
+            let mut rows = view().w_full().gap(px(8.0));
+            for (idx, item) in parallels.into_iter().enumerate() {
+                let item_label = if item.notes.trim().is_empty() {
+                    format!("Parallel Item #{}", idx + 1)
+                } else {
+                    item.notes.clone()
+                };
+                let synced = main_started_ms == Some(item.started_utc_ms);
+                let paused = item.is_paused();
+                let proj_name = project_name_for(store, item.project_id);
+                rows = rows.child(
+                    view()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(move || theme.get().palette().card)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    text(item_label.clone())
+                                        .text_size(fpx(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(ec_badge(theme, BadgeTone::Neutral, proj_name))
+                                .child(ec_badge(
+                                    theme,
+                                    if synced {
+                                        BadgeTone::Accent
+                                    } else {
+                                        BadgeTone::Neutral
+                                    },
+                                    if synced {
+                                        "Synced w/ Main"
+                                    } else {
+                                        "Own Counter"
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_baseline()
+                                        .child(
+                                            text(move || {
+                                                let now = store.clock_now.get();
+                                                store.parallel_shifts.with(|list| {
+                                                    list.get(idx).map_or_else(
+                                                        || "00:00:00".to_owned(),
+                                                        |s| {
+                                                            format_hh_mm_ss(
+                                                                s.elapsed_net_secs(now.utc_ms()),
+                                                            )
+                                                        },
+                                                    )
+                                                })
+                                            })
+                                            .text_size(fpx(17.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .tabular_nums()
+                                            .text_color(move || theme.get().palette().ink),
+                                        )
+                                        .child(
+                                            text(move || {
+                                                let now = store.clock_now.get();
+                                                store.parallel_shifts.with(|list| {
+                                                    list.get(idx).map_or_else(
+                                                        || store.format_subsec_suffix(0),
+                                                        |s| {
+                                                            store.shift_micros_suffix(
+                                                                s,
+                                                                now.utc_ms(),
+                                                            )
+                                                        },
+                                                    )
+                                                })
+                                            })
+                                            .text_size(fpx(17.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .tabular_nums()
+                                            .text_color(move || theme.get().palette().ink_55),
+                                        ),
+                                )
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Secondary,
+                                    if paused { "Resume" } else { "Pause" },
+                                    move || {
+                                        let now = now_instant();
+                                        store.clock_now.set(now);
+                                        store.parallel_shifts.update(|list| {
+                                            if let Some(s) = list.get_mut(idx) {
+                                                if s.is_paused() {
+                                                    let _ = s.resume_break(now.utc_ms());
+                                                } else {
+                                                    let _ = s.pause_break(now.utc_ms());
+                                                }
+                                            }
+                                        });
+                                    },
+                                ))
+                                .child(ec_button(
+                                    theme,
+                                    ButtonTone::Primary,
+                                    "Log Item",
+                                    move || {
+                                        if store.clock_out_parallel_shift(idx) {
+                                            status_note.set(Some(
+                                                "Logged concurrent item to Work Log.".to_owned(),
+                                            ));
+                                        }
+                                    },
+                                )),
+                        ),
+                );
+            }
+            card = card.child(rows);
+        }
+
+        card.into_element()
+    })
 }
 
 // ============================================================================
@@ -1674,7 +2109,7 @@ fn overtime_kpis_row(store: AppStore) -> impl IntoElement {
                 "Week Balance",
                 format_signed_hm(summary.week_delta_minutes),
                 format!(
-                    "{} / {} · Daily OT {}m",
+                    "{} / {} | Daily OT {}m",
                     format_hm(summary.week_worked_minutes),
                     format_hm(summary.week_target_minutes),
                     summary.daily_overtime_minutes
@@ -2222,7 +2657,7 @@ fn milestone_pace_card(store: AppStore) -> impl IntoElement {
                                 )
                                 .child(
                                     text(format!(
-                                        "Due {deadline} · {} cal days · {} workdays ({} leave/holiday excluded) · Capacity {}",
+                                        "Due {deadline} | {} cal days | {} workdays ({} leave/holiday excluded) | Capacity {}",
                                         pace.calendar_days_remaining,
                                         pace.working_days_remaining,
                                         pace.excluded_leave_days,
@@ -3200,7 +3635,7 @@ fn activity_and_quality_tab(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
     let new_block_term = signal(String::new());
     let sample_app = signal("Code.exe".to_owned());
-    let sample_title = signal("EcclesiaTimePlanner — work_time.rs".to_owned());
+    let sample_title = signal("EcclesiaTimePlanner: work_time.rs".to_owned());
     let sample_mins = signal(30_u32);
     let rule_name = signal(String::new());
     let rule_app = signal(String::new());
@@ -3419,9 +3854,9 @@ fn activity_privacy_card(
                             BadgeTone::Neutral
                         },
                         if enabled {
-                            "Watcher ON · 100% Local Encrypted"
+                            "Watcher ON | 100% Local Encrypted"
                         } else {
-                            "Watcher OFF · Privacy First"
+                            "Watcher OFF | Privacy First"
                         },
                     )
                 })),
@@ -3768,7 +4203,7 @@ fn activity_rules_card(
                         ActivityCategoryKind::Distracting => BadgeTone::Danger,
                     };
                     let match_desc = format!(
-                        "app: {} · title: {}",
+                        "app: {} | title: {}",
                         rule.app_contains.as_deref().unwrap_or("*"),
                         rule.title_contains.as_deref().unwrap_or("*"),
                     );
@@ -3982,7 +4417,7 @@ fn parallel_timeline_card(
                                 )
                                 .child(
                                     text(format!(
-                                        "{} – {} ({dur_str}) · {src_label}",
+                                        "{} – {} ({dur_str}) | {src_label}",
                                         format_clock_hm(s.hour, s.minute, use_24h),
                                         format_clock_hm(e.hour, e.minute, use_24h),
                                     ))
@@ -4042,7 +4477,7 @@ fn parallel_timeline_card(
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(move || theme.get().palette().ink),
                                         )
-                                        .child(ec_badge(theme, tone, format!("{} · {dur}", block.category.label()))),
+                                        .child(ec_badge(theme, tone, format!("{} | {dur}", block.category.label()))),
                                 )
                                 .child(
                                     text(block.title)

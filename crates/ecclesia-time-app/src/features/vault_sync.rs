@@ -71,7 +71,7 @@ fn regenerate_vault_identity(store: AppStore) {
             append_audit_lines(
                 store,
                 [format!(
-                    "KEYGEN · BIP-39 24w · HKDF-SHA256 derived Vault ID {short_id}"
+                    "KEYGEN | BIP-39 24w | HKDF-SHA256 derived Vault ID {short_id}"
                 )],
             );
         }
@@ -79,7 +79,7 @@ fn regenerate_vault_identity(store: AppStore) {
             append_audit_lines(
                 store,
                 [format!(
-                    "KEYGEN ERR · Unable to derive fresh vault identity ({err})"
+                    "KEYGEN ERR | Unable to derive fresh vault identity ({err})"
                 )],
             );
         }
@@ -94,7 +94,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
         append_audit_lines(
             store,
             [
-                "SYNC BLOCKED · Strict Offline Mode active (AGENTS.md D9) · Disable in Settings -> Privacy & Security to sync"
+                "SYNC BLOCKED | Strict Offline Mode active (AGENTS.md D9) | Disable in Settings -> Privacy & Security to sync"
                     .to_owned(),
             ],
         );
@@ -113,7 +113,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
         append_audit_lines(
             store,
             [
-                "SYNC SKIP · 0 BYOS targets attached · Local-only encrypted vault intact"
+                "SYNC SKIP | 0 BYOS targets attached | Local-only encrypted vault intact"
                     .to_owned(),
             ],
         );
@@ -130,7 +130,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
         Err(err) => {
             append_audit_lines(
                 store,
-                [format!("SYNC ERR · Keyring derivation failed ({err})")],
+                [format!("SYNC ERR | Keyring derivation failed ({err})")],
             );
             return;
         }
@@ -163,7 +163,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
             let hardened = PublicHardeningPolicy::new().harden_commit(now_secs);
             let mut new_lines = Vec::new();
             new_lines.push(format!(
-                "SYNC OK · {} backends · {} ECSP v1 objects · 0 plaintext · commit={}",
+                "SYNC OK | {} backends | {} ECSP v1 objects | 0 plaintext | commit={}",
                 report.backends_synced, report.objects_pushed, hardened.timestamp_iso8601
             ));
 
@@ -177,7 +177,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
                                 "AAD bound"
                             };
                             new_lines.push(format!(
-                                "PUT {} · {} B (PADMÉ {} B) · {}",
+                                "PUT {} | {} B (PADMÉ {} B) | {}",
                                 abbreviate_blinded_path(audit.path.as_str()),
                                 audit.wire_bytes,
                                 audit.padded_bucket_bytes,
@@ -185,7 +185,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
                             ));
                         }
                         Err(err) => {
-                            new_lines.push(format!("AUDIT FAIL · {err}"));
+                            new_lines.push(format!("AUDIT FAIL | {err}"));
                         }
                     }
                 }
@@ -201,7 +201,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
             let deep_link = build_deep_link(&DeepLinkAction::OpenTask { task_id: 1 })
                 .unwrap_or_else(|_| "ecclesia-time://task/1".to_owned());
             let shard_summary = format!(
-                "STORAGE · {DB_FILE_NAME} + .{BACKUP_FILE_EXTENSION} · shards [{}, {}, {}, {}] · Suite URI {deep_link}",
+                "STORAGE | {DB_FILE_NAME} + .{BACKUP_FILE_EXTENSION} | shards [{}, {}, {}, {}] | Suite URI {deep_link}",
                 ShardKind::Catalog.shard_id(),
                 ShardKind::ActiveTasks.shard_id(),
                 ShardKind::ClocksLive.shard_id(),
@@ -214,7 +214,7 @@ fn run_encrypted_sync_cycle(store: AppStore) {
             append_audit_lines(
                 store,
                 [format!(
-                    "SYNC REJECTED · StrictFail guard triggered ({err})"
+                    "SYNC REJECTED | StrictFail guard triggered ({err})"
                 )],
             );
         }
@@ -297,7 +297,7 @@ fn header_row(store: AppStore) -> impl IntoElement {
                     if store.strict_offline_mode.get() {
                         "Strict Offline Mode"
                     } else {
-                        "ECSP v1 · Zero-Knowledge"
+                        "ECSP v1 | Zero-Knowledge"
                     }
                 }))
                 .child(ec_button(
@@ -338,7 +338,7 @@ fn identity_lock_card(store: AppStore, phrase_revealed: Signal<bool>) -> impl In
                                 .text_color(move || theme.get().palette().ink),
                         ),
                 )
-                .child(ec_badge(theme, BadgeTone::Neutral, "BIP-39 · HKDF-SHA256")),
+                .child(ec_badge(theme, BadgeTone::Neutral, "BIP-39 | HKDF-SHA256")),
         )
         .child(
             view()
@@ -422,11 +422,32 @@ fn identity_lock_card(store: AppStore, phrase_revealed: Signal<bool>) -> impl In
                 ))
                 .child(ec_button(
                     theme,
+                    ButtonTone::Secondary,
+                    move || {
+                        if store.vault_lock_enabled.get() {
+                            "Vault Lock: On"
+                        } else {
+                            "Vault Lock: Off"
+                        }
+                    },
+                    move || {
+                        let next = !store.vault_lock_enabled.get_untracked();
+                        store.vault_lock_enabled.set(next);
+                        if !next {
+                            store.vault_locked.set(false);
+                        }
+                        store.persist_settings();
+                    },
+                ))
+                .child(ec_button(
+                    theme,
                     ButtonTone::Danger,
                     "Lock Vault Now",
                     move || {
                         phrase_revealed.set(false);
+                        store.vault_lock_enabled.set(true);
                         store.vault_locked.set(true);
+                        store.persist_settings();
                     },
                 )),
         )

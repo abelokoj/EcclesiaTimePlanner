@@ -29,6 +29,7 @@ const fn nav_icon(section: NavSection) -> IconKind {
         NavSection::Focus => IconKind::Target,
         NavSection::Timers => IconKind::Timer,
         NavSection::Alarms => IconKind::Bell,
+        NavSection::Reminders => IconKind::Calendar,
         NavSection::Stopwatch => IconKind::Stopwatch,
         NavSection::WorldClock => IconKind::Globe,
         NavSection::Habits => IconKind::Flame,
@@ -114,7 +115,9 @@ fn execute_query_submit(store: AppStore, raw: &str) {
         store.command_query.set(String::new());
         store.command_open.set(false);
     } else if query.contains("lock") {
-        store.vault_locked.set(true);
+        if store.vault_lock_enabled.get_untracked() {
+            store.vault_locked.set(true);
+        }
         store.command_query.set(String::new());
         store.command_open.set(false);
     }
@@ -297,16 +300,13 @@ fn quick_actions_row(store: AppStore) -> impl IntoElement {
                         store.open_settings();
                     },
                 ))
-                .child(ec_button(
-                    theme,
-                    ButtonTone::Danger,
-                    "Lock Vault",
-                    move || {
+                .child(when(store.vault_lock_enabled, move || {
+                    ec_button(theme, ButtonTone::Danger, "Lock Vault", move || {
                         store.vault_locked.set(true);
                         store.command_query.set(String::new());
                         store.command_open.set(false);
-                    },
-                )),
+                    })
+                })),
         )
 }
 

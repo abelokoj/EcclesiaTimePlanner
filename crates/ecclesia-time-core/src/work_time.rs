@@ -1598,7 +1598,7 @@ pub fn export_timesheet_html(
             .task_id
             .and_then(|tid| graph.and_then(|g| g.task(tid)).map(|t| t.title.as_str()));
         let combined_label = match task_label {
-            Some(task) => format!("{} — {}", escape_html(project_label), escape_html(task)),
+            Some(task) => format!("{}: {}", escape_html(project_label), escape_html(task)),
             None => escape_html(project_label),
         };
         let proj_cfg = entry
@@ -1649,7 +1649,7 @@ pub fn export_timesheet_html(
         let rate_fmt = if entry.billable && billing.effective_rate_cents_per_hour > 0 {
             currency.format_minor(i64::from(billing.effective_rate_cents_per_hour))
         } else {
-            "—".to_owned()
+            "-".to_owned()
         };
         let amt_fmt = if entry.billable {
             currency.format_minor(billing.total_cents)

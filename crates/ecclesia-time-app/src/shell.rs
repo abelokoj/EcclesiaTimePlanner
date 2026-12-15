@@ -36,6 +36,7 @@ use crate::features::{
     focus::focus_view,
     habits::habits_view,
     overview::overview_view,
+    reminders::reminders_view,
     settings::SettingsWindow,
     tasks::tasks_view,
     timers::{TimersSubView, timers_view_with_tab},
@@ -66,6 +67,7 @@ fn section_icon(section: NavSection) -> IconKind {
         NavSection::Focus => IconKind::Target,
         NavSection::Timers => IconKind::Timer,
         NavSection::Alarms => IconKind::Bell,
+        NavSection::Reminders => IconKind::Calendar,
         NavSection::Stopwatch => IconKind::Stopwatch,
         NavSection::WorldClock => IconKind::Globe,
         NavSection::Habits => IconKind::Flame,
@@ -127,12 +129,14 @@ pub(crate) fn Shell() -> impl IntoElement {
         let active_theme = store.theme.get();
         let active_section = store.section.get();
         let locked = store.vault_locked.get();
+        let lock_enabled = store.vault_lock_enabled.get();
         set_application_menu(Some(build_application_menu(
             store,
             settings_window,
             active_theme,
             active_section,
             locked,
+            lock_enabled,
         )));
     });
 
@@ -167,6 +171,8 @@ pub(crate) fn Shell() -> impl IntoElement {
             }
             if id.starts_with("alarm:") {
                 store.section.set(NavSection::Alarms);
+            } else if id.starts_with("reminder:") {
+                store.section.set(NavSection::Reminders);
             } else if id.starts_with("timer:") {
                 store.section.set(NavSection::Timers);
             } else if id.starts_with("focus:") {
@@ -189,6 +195,7 @@ pub(crate) fn Shell() -> impl IntoElement {
         store.time_blocks.with(|_| {});
         store.world_cities.with(|_| {});
         store.alarms.with(|_| {});
+        store.reminders.with(|_| {});
         store.milestones.with(|_| {});
         store.habits.with(|_| {});
         store.focus_logs.with(|_| {});
@@ -197,6 +204,7 @@ pub(crate) fn Shell() -> impl IntoElement {
         store.recovery_phrase_preview.with(|_| {});
         store.work_schedule.with(|_| {});
         store.active_shift.with(|_| {});
+        store.parallel_shifts.with(|_| {});
         store.work_favorites.with(|_| {});
         store.leaves.with(|_| {});
         store.leave_allowance.with(|_| {});
@@ -376,14 +384,39 @@ pub(crate) fn Shell() -> impl IntoElement {
         store.section.set(NavSection::WorkTime);
     });
 
+    on_key_with("mod+shift+r", app_wide, move |_| {
+        store.touch_activity();
+        if store.vault_locked.get_untracked() {
+            return;
+        }
+        if settings_window.is_fallback_open() {
+            settings_window.close();
+        }
+        store.command_open.set(false);
+        store.section.set(NavSection::Reminders);
+    });
+
     on_key_with("mod+shift+l", app_wide, move |_| {
         store.touch_activity();
-        let next_locked = !store.vault_locked.get_untracked();
+        let currently_locked = store.vault_locked.get_untracked();
+        if !currently_locked && !store.vault_lock_enabled.get_untracked() {
+            return;
+        }
+        let next_locked = !currently_locked;
         if next_locked {
             store.command_open.set(false);
             settings_window.close();
         }
         store.vault_locked.set(next_locked);
+    });
+
+    on_key_with("mod+b", app_wide, move |_| {
+        store.touch_activity();
+        if store.vault_locked.get_untracked() {
+            return;
+        }
+        store.sidebar_open.update(|open| *open = !*open);
+        store.persist_settings();
     });
 
     on_key_with("escape", app_wide, move |_| {
@@ -404,13 +437,15 @@ pub(crate) fn Shell() -> impl IntoElement {
     // opt-in local activity sampling, and auto-lock monitor.
     let focus_was_overtime = signal(false);
     let alerted_timer_ids: Signal<Vec<u64>> = signal(Vec::new());
+    let alerted_reminder_ids: Signal<Vec<u64>> = signal(Vec::new());
     let last_fired_alarm: Signal<Option<AlarmFireKey>> = signal(None);
     let last_idle_prompt_start_ms: Signal<Option<i64>> = signal(None);
     let last_activity_sample_ms: Signal<i64> = signal(now_instant().utc_ms());
     let hi_res_epoch = Instant::now();
 
-    // High-resolution 33 ms Focus & Timer ticker (desktop live mode only; never runs in deterministic tests)
-    // driving live microsecond precision (`.xxxxxx`) and the smooth Sweep Second Hand variant.
+    // High-resolution 33 ms live ticker (desktop live mode only; never runs in deterministic tests)
+    // driving Windows-Clock microsecond precision (`.xxxxxx`) and the smooth Sweep Second Hand
+    // across Focus, Multi-Timers, Routines, Stopwatch, and Active / Parallel Work Shifts.
     let _focus_hi_res_ticker = set_interval(Duration::from_millis(33), move || {
         if is_ephemeral_test_process() {
             return;
@@ -419,7 +454,27 @@ pub(crate) fn Shell() -> impl IntoElement {
         let timer_active = store
             .multi_timers
             .with_untracked(|b| b.timers().iter().any(|t| t.is_running()));
-        if focus_active || timer_active {
+        let routine_active = store
+            .routine_runner
+            .with_untracked(|r| r.status() == ecclesia_clocks::routine::RoutineStatus::Running);
+        let sw_active = store.stopwatch.with_untracked(|s| s.is_running());
+        let shift_active = store
+            .active_shift
+            .with_untracked(|opt| opt.as_ref().is_some_and(|s| !s.is_paused()))
+            || store
+                .parallel_shifts
+                .with_untracked(|list| list.iter().any(|s| !s.is_paused()));
+        let reminders_live = store.section.get_untracked() == NavSection::Reminders
+            && store
+                .reminders
+                .with_untracked(|list| list.iter().any(|r| !r.acknowledged));
+        if focus_active
+            || timer_active
+            || routine_active
+            || sw_active
+            || shift_active
+            || reminders_live
+        {
             store.clock_now.set(now_instant());
             store
                 .focus_subsec_micros
@@ -431,7 +486,8 @@ pub(crate) fn Shell() -> impl IntoElement {
         let now = now_instant();
         let active_sec = store.section.get_untracked();
         let focus_running = store.focus_timer.with_untracked(|t| t.is_running());
-        let active_shift_present = store.active_shift.with_untracked(Option::is_some);
+        let active_shift_present = store.active_shift.with_untracked(Option::is_some)
+            || store.parallel_shifts.with_untracked(|l| !l.is_empty());
         let active_shift_working = store
             .active_shift
             .with_untracked(|opt| opt.as_ref().is_some_and(|s| !s.is_paused()));
@@ -446,15 +502,19 @@ pub(crate) fn Shell() -> impl IntoElement {
             .alarms
             .with_untracked(|list| list.iter().any(|a| a.enabled));
 
+        let analog_hands_live = store.show_hour_minute_hands.get_untracked()
+            && matches!(active_sec, NavSection::Focus | NavSection::Timers);
         let needs_clock_tick = focus_running
             || active_shift_present
             || any_timer_running
             || routine_running
             || sw_running
+            || analog_hands_live
             || matches!(
                 active_sec,
                 NavSection::WorldClock
                     | NavSection::Alarms
+                    | NavSection::Reminders
                     | NavSection::Today
                     | NavSection::WorkTime
             );
@@ -557,8 +617,9 @@ pub(crate) fn Shell() -> impl IntoElement {
             }
         }
 
-        // Enforce inactivity auto-lock timeout when configured in Settings.
-        if !store.vault_locked.get_untracked()
+        // Enforce inactivity auto-lock timeout when Vault Lock is enabled & configured in Settings.
+        if store.vault_lock_enabled.get_untracked()
+            && !store.vault_locked.get_untracked()
             && let Some(mins) = store.auto_lock_minutes.get_untracked()
         {
             let idle_ms = now
@@ -620,6 +681,37 @@ pub(crate) fn Shell() -> impl IntoElement {
         let active_ring_ids: Vec<u64> = ringing_now.into_iter().map(|(id, _)| id).collect();
         if active_ring_ids != prev_alerted {
             alerted_timer_ids.set(active_ring_ids);
+        }
+
+        // Detect due event reminders (honoring lead_alert_minutes & snooze timestamps).
+        let due_reminders: Vec<(u64, String)> = store.reminders.with_untracked(|list| {
+            list.iter()
+                .filter(|r| !r.acknowledged && now.utc_ms() >= r.effective_alert_utc_ms())
+                .map(|r| (r.id, r.event_name.clone()))
+                .collect()
+        });
+        let prev_rem_alerted = alerted_reminder_ids.get_untracked();
+        for (rid, event_name) in &due_reminders {
+            if !prev_rem_alerted.contains(rid) {
+                store.active_alert.set(Some(ActiveClockAlert::Reminder {
+                    reminder_id: *rid,
+                    event_name: event_name.clone(),
+                }));
+                if store.chimes_enabled.get_untracked() {
+                    play_chime_preset(ChimePreset::BreakBell, 0.85);
+                }
+                let locked = store.vault_locked.get_untracked();
+                dispatch_os_alert(
+                    &format!("reminder:{rid}"),
+                    "Event Reminder",
+                    &format!("Time for {event_name}"),
+                    locked,
+                );
+            }
+        }
+        let active_rem_ids: Vec<u64> = due_reminders.into_iter().map(|(id, _)| id).collect();
+        if active_rem_ids != prev_rem_alerted {
+            alerted_reminder_ids.set(active_rem_ids);
         }
 
         // Trigger enabled wall-clock alarms when local `(hour, minute)` matches.
@@ -719,13 +811,18 @@ pub(crate) fn Shell() -> impl IntoElement {
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .flex_row()
-                                .child(dynamic(move || {
-                                    let _font_px = store.font_size_px.get();
-                                    icon_rail(store).into_element()
-                                }))
-                                .child(dynamic(move || {
-                                    let _font_px = store.font_size_px.get();
-                                    sidebar_rail(store).into_element()
+                                .child(when(store.sidebar_open, move || {
+                                    view()
+                                        .flex_row()
+                                        .flex_shrink(0.0)
+                                        .child(dynamic(move || {
+                                            let _font_px = store.font_size_px.get();
+                                            icon_rail(store).into_element()
+                                        }))
+                                        .child(dynamic(move || {
+                                            let _font_px = store.font_size_px.get();
+                                            sidebar_rail(store).into_element()
+                                        }))
                                 }))
                                 .child(
                                     view()
@@ -771,6 +868,9 @@ pub(crate) fn Shell() -> impl IntoElement {
                                                             ClocksTab::Alarms,
                                                         )
                                                         .into_element(),
+                                                        NavSection::Reminders => {
+                                                            reminders_view(store).into_element()
+                                                        }
                                                         NavSection::Stopwatch => {
                                                             timers_view_with_tab(
                                                                 store,
@@ -838,6 +938,11 @@ fn active_alert_banner(store: AppStore) -> impl IntoElement {
                 label.clone(),
                 "Countdown reached 00:00.".to_owned(),
             ),
+            ActiveClockAlert::Reminder { event_name, .. } => (
+                "Reminder Due",
+                event_name.clone(),
+                "Scheduled event reminder reached its trigger time.".to_owned(),
+            ),
         };
         let alert_for_snooze = alert.clone();
         let alert_for_dismiss = alert;
@@ -887,6 +992,7 @@ fn active_alert_banner(store: AppStore) -> impl IntoElement {
                         match alert_for_snooze {
                             ActiveClockAlert::Alarm { .. } => "Open Alarms",
                             ActiveClockAlert::Timer { .. } => "+5m",
+                            ActiveClockAlert::Reminder { .. } => "+15m Snooze",
                         },
                         move || {
                             store.touch_activity();
@@ -903,6 +1009,19 @@ fn active_alert_banner(store: AppStore) -> impl IntoElement {
                                             TimerId::new(*timer_id),
                                             TimerExtendStep::FiveMinutes,
                                         );
+                                    });
+                                    store.active_alert.set(None);
+                                }
+                                ActiveClockAlert::Reminder { reminder_id, .. } => {
+                                    let now = now_instant();
+                                    store.clock_now.set(now);
+                                    store.reminders.update(|list| {
+                                        if let Some(rem) =
+                                            list.iter_mut().find(|r| r.id == *reminder_id)
+                                        {
+                                            rem.snoozed_until_utc_ms =
+                                                Some(now.utc_ms().saturating_add(15 * 60_000));
+                                        }
                                     });
                                     store.active_alert.set(None);
                                 }
@@ -928,6 +1047,16 @@ fn active_alert_banner(store: AppStore) -> impl IntoElement {
                                         && alarm.repeat_weekdays.is_empty()
                                     {
                                         alarm.disable();
+                                    }
+                                });
+                            } else if let ActiveClockAlert::Reminder { reminder_id, .. } =
+                                &alert_for_dismiss
+                            {
+                                store.reminders.update(|list| {
+                                    if let Some(rem) =
+                                        list.iter_mut().find(|r| r.id == *reminder_id)
+                                    {
+                                        rem.acknowledged = true;
                                     }
                                 });
                             }
@@ -1103,18 +1232,7 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
 
     let toggle_light_dark = move || {
         store.touch_activity();
-        let next = match store.theme.get_untracked() {
-            ThemeId::QuietLight => ThemeId::QuietDark,
-            ThemeId::QuietDark => ThemeId::QuietLight,
-            ThemeId::Paper => ThemeId::Ink,
-            ThemeId::Snow => ThemeId::Nord,
-            ThemeId::Dawn => ThemeId::Forge,
-            ThemeId::Ink
-            | ThemeId::Nord
-            | ThemeId::Forge
-            | ThemeId::Dracula
-            | ThemeId::Material => ThemeId::QuietLight,
-        };
+        let next = store.theme.get_untracked().toggled_counterpart();
         store.theme.set(next);
         store.persist_settings();
     };
@@ -1143,6 +1261,50 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                         .object_fit(ResizeMode::Contain),
                 )
                 .child(
+                    // EcclesiaFileManager-style left sidebar collapse/expand button (`Ctrl/Cmd+B`)
+                    button()
+                        .accessibility_label("Toggle Left Sidebar")
+                        .on_press(move || {
+                            store.touch_activity();
+                            store.sidebar_open.update(|open| *open = !*open);
+                            store.persist_settings();
+                        })
+                        .cursor(Cursor::Pointer)
+                        .w(px(32.0))
+                        .h(px(32.0))
+                        .flex_shrink(0.0)
+                        .rounded(px(8.0))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if store.sidebar_open.get() {
+                                p.well
+                            } else {
+                                p.accent_soft
+                            }
+                        })
+                        .border_1()
+                        .border_color(move || {
+                            let p = theme.get().palette();
+                            if store.sidebar_open.get() {
+                                p.line
+                            } else {
+                                p.accent
+                            }
+                        })
+                        .hover(move |s| s.bg(move || theme.get().palette().well))
+                        .active(|s| s.opacity(0.82))
+                        .items_center()
+                        .justify_center()
+                        .child(icon(IconKind::SidebarLeft, 17.0, move || {
+                            let p = theme.get().palette();
+                            if store.sidebar_open.get() {
+                                p.ink_70
+                            } else {
+                                p.accent
+                            }
+                        })),
+                )
+                .child(
                     text("Ecclesia Time Planner")
                         .text_size(fpx(14.0))
                         .font_weight(FontWeight::BOLD)
@@ -1156,11 +1318,12 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                             store.command_open.set(true);
                         })
                         .h(px(32.0))
-                        .w(px(250.0))
+                        .w(px(284.0))
                         .px(px(10.0))
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .rounded(px(8.0))
                         .bg(move || theme.get().palette().well)
                         .border_1()
@@ -1168,6 +1331,8 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                         .active(|s| s.opacity(0.84))
                         .child(
                             view()
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
                                 .gap(px(7.0))
@@ -1176,12 +1341,16 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                                 }))
                                 .child(
                                     text("Search entries, time math...")
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
                                         .text_size(fpx(12.0))
                                         .text_color(move || theme.get().palette().ink_55),
                                 ),
                         )
                         .child(
                             text("Ctrl+K")
+                                .flex_shrink(0.0)
                                 .text_size(fpx(10.5))
                                 .tabular_nums()
                                 .text_color(move || theme.get().palette().ink_55),
@@ -1227,10 +1396,18 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                             }
                         }))
                         .child(
-                            text(move || match store.active_shift.get() {
-                                Some(s) if !s.notes.trim().is_empty() => s.notes,
-                                Some(_) => "Active Shift".to_owned(),
-                                None => "Work Clock".to_owned(),
+                            text(move || {
+                                let extra = store.parallel_shifts.with(Vec::len);
+                                let base = match store.active_shift.get() {
+                                    Some(s) if !s.notes.trim().is_empty() => s.notes,
+                                    Some(_) => "Active Shift".to_owned(),
+                                    None => "Work Clock".to_owned(),
+                                };
+                                if extra > 0 {
+                                    format!("{base} (+{extra})")
+                                } else {
+                                    base
+                                }
                             })
                             .text_size(fpx(11.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -1240,9 +1417,11 @@ fn top_global_bar(store: AppStore) -> impl IntoElement {
                             text(move || {
                                 let now = store.clock_now.get();
                                 match store.active_shift.get() {
-                                    Some(shift) => {
-                                        format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms()))
-                                    }
+                                    Some(shift) => format!(
+                                        "{}{}",
+                                        format_hh_mm_ss(shift.elapsed_net_secs(now.utc_ms())),
+                                        store.shift_micros_suffix(&shift, now.utc_ms())
+                                    ),
                                     None => "Ready".to_owned(),
                                 }
                             })
@@ -1434,7 +1613,7 @@ fn icon_rail(store: AppStore) -> impl IntoElement {
                                 theme.get().palette().success
                             })),
                     )
-                    .child(
+                    .child(when(store.vault_lock_enabled, move || {
                         button()
                             .accessibility_label("Lock Vault")
                             .on_press(move || {
@@ -1450,8 +1629,8 @@ fn icon_rail(store: AppStore) -> impl IntoElement {
                             .active(|s| s.opacity(0.82))
                             .child(icon(IconKind::Lock, 16.0, move || {
                                 theme.get().palette().ink_55
-                            })),
-                    )
+                            }))
+                    }))
                     .child(
                         button()
                             .accessibility_label("Rail Settings")
@@ -1833,6 +2012,7 @@ fn build_application_menu(
     active_theme: ThemeId,
     active_section: NavSection,
     locked: bool,
+    vault_lock_enabled: bool,
 ) -> Vec<MenuItem> {
     let file_menu = MenuItem::submenu(
         "File",
@@ -1862,9 +2042,14 @@ fn build_application_menu(
             MenuItem::separator(),
             MenuItem::new(if locked { "Unlock Vault" } else { "Lock Vault" })
                 .shortcut("mod+shift+l")
+                .disabled(!locked && !vault_lock_enabled)
                 .on_select(move || {
                     store.touch_activity();
-                    let next_locked = !store.vault_locked.get_untracked();
+                    let currently_locked = store.vault_locked.get_untracked();
+                    if !currently_locked && !store.vault_lock_enabled.get_untracked() {
+                        return;
+                    }
+                    let next_locked = !currently_locked;
                     if next_locked {
                         store.command_open.set(false);
                         settings_window.close();
@@ -2007,6 +2192,7 @@ fn build_application_menu(
             MenuItem::separator(),
             workspace_item(NavSection::Timers, Some("mod+6")),
             workspace_item(NavSection::Alarms, Some("mod+7")),
+            workspace_item(NavSection::Reminders, Some("mod+shift+r")),
             workspace_item(NavSection::Stopwatch, Some("mod+8")),
             workspace_item(NavSection::WorldClock, Some("mod+9")),
             MenuItem::separator(),

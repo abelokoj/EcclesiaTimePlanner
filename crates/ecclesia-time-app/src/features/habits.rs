@@ -659,7 +659,7 @@ fn habit_action_row(store: AppStore, habit_id: u64, kind: HabitKind) -> impl Int
                 .is_some_and(|h| habit_is_done_on(tracker, h, today))
         });
         if completed {
-            "Done · Undo".into()
+            "Done | Undo".into()
         } else {
             "Done".into()
         }
@@ -1099,9 +1099,9 @@ fn format_habit_subtitle(tracker: &HabitTracker, habit: &Habit, today: NaiveDay)
     let kind_text = match &habit.kind {
         HabitKind::Check => {
             if matches!(entry_kind, Some(HabitEntryKind::GraceDay)) {
-                "Check · Grace day".to_owned()
+                "Check | Grace day".to_owned()
             } else if current >= 1 {
-                "Check · Completed today".to_owned()
+                "Check | Completed today".to_owned()
             } else {
                 "Check".to_owned()
             }
@@ -1117,11 +1117,11 @@ fn format_habit_subtitle(tracker: &HabitTracker, habit: &Habit, today: NaiveDay)
     };
     if habit.grace_days_per_week > 0 {
         format!(
-            "{schedule} · {kind_text} · {} grace/wk",
+            "{schedule} | {kind_text} | {} grace/wk",
             habit.grace_days_per_week
         )
     } else {
-        format!("{schedule} · {kind_text}")
+        format!("{schedule} | {kind_text}")
     }
 }
 

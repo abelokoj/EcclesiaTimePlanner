@@ -50,7 +50,7 @@ fn sample_secret_alert(id: &str, offset_secs: u64, priority: AlertPriority) -> S
         kind: AlertKind::Alarm,
         fire_at: base_instant().saturating_add(Duration::from_secs(offset_secs)),
         title: "Take confidential medication & meet Dr. Rivera".to_owned(),
-        body: Some("Clinic room 4B — bring lab results".to_owned()),
+        body: Some("Clinic room 4B: bring lab results".to_owned()),
         sound_asset: Some("dawn_chime.wav".to_owned()),
         snooze_minutes: Some(9),
         priority,
@@ -130,7 +130,7 @@ fn ios_64_slot_rolling_horizon_prioritizes_critical_alarms_and_is_idempotent() {
         });
     }
 
-    // 5 critical alarms firing tomorrow — MUST NOT be evicted by the 70 low-priority reminders.
+    // 5 critical alarms firing tomorrow: MUST NOT be evicted by the 70 low-priority reminders.
     for i in 1..=5u64 {
         upcoming.push(ScheduledAlert {
             id: format!("alarm-{i:02}"),
@@ -386,7 +386,7 @@ fn macos_status_item_and_un_notification_request_respect_privacy_and_caf_limits(
             NotificationPrivacy::RedactedWhenLocked,
             VaultLockState::Unlocked
         ),
-        "24:15 · Deep Work"
+        "24:15 | Deep Work"
     );
     assert_eq!(
         format_status_item(
@@ -395,7 +395,7 @@ fn macos_status_item_and_un_notification_request_respect_privacy_and_caf_limits(
             NotificationPrivacy::RedactedWhenLocked,
             VaultLockState::Locked
         ),
-        "24:15 · Focus"
+        "24:15 | Focus"
     );
     assert_eq!(
         format_status_item(
@@ -404,7 +404,7 @@ fn macos_status_item_and_un_notification_request_respect_privacy_and_caf_limits(
             NotificationPrivacy::AlwaysPrivate,
             VaultLockState::Unlocked
         ),
-        "24:15 · Focus"
+        "24:15 | Focus"
     );
 
     // UNNotificationRequest clamps duration to <= 30 s and normalizes sound extension to .caf.

@@ -22,7 +22,7 @@ use nsh_core::geometry::percentage;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
-use crate::state::{AppStore, NavSection};
+use crate::state::{AppStore, DialTrailStyle, FocusDialVariant, NavSection};
 use crate::ui::{
     DEFAULT_FONT_PX, DEFAULT_SIDEBAR_ICON_SIZE_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX,
     MAX_SIDEBAR_ICON_SIZE_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX, MIN_SIDEBAR_ICON_SIZE_PX,
@@ -151,7 +151,7 @@ impl SettingsSection {
                 "appearance theme paper snow dawn quiet light quiet dark ink nord forge dracula material dark purple teal ui scale zoom font size text sidebar icon size tickmark checkmark checkbox rounded box circular app icon chronometer obsidian titanium sandstone brass meridian hourglass tango desktop"
             }
             Self::ScheduleAndClocks => {
-                "schedule clock 24 hour 12 hour am pm capacity daily budget week monday sunday focus preset pomodoro flowtime deep work idle threshold work time"
+                "schedule clock 24 hour 12 hour am pm capacity daily budget week monday sunday focus preset pomodoro flowtime deep work idle threshold work time microsecond digits precision hour minute hands dial sweep second 60 tick ring trail arc connector comet channel"
             }
             Self::FocusAndAudio => {
                 "focus audio soundscape ambient noise rain alpha chimes bell reduced motion animation"
@@ -203,7 +203,7 @@ impl SettingsWindow {
         let win = nsh_core::element::desktop::window()
             .id("settings")
             .kind(WindowKind::Normal)
-            .title("Settings — Ecclesia Time Planner")
+            .title("Settings | Ecclesia Time Planner")
             .default_size(size(px(STANDALONE_WIDTH), px(STANDALONE_HEIGHT)))
             .restore_bounds(true)
             .on_open_change(move |event: &OpenChange| {
@@ -1414,12 +1414,121 @@ fn schedule_clocks_section(store: AppStore) -> View {
         ),
     );
 
+    let dial_style_row = setting_row(
+        store,
+        "Clock Dial Style",
+        "Choose between the Rung 60-Tick Ring or the Swiss vermilion Sweep Second Hand on Focus and Timer dials.",
+        view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(ec_pill_tab(
+                theme,
+                FocusDialVariant::TickRing.label(),
+                move || store.focus_dial_variant.get() == FocusDialVariant::TickRing,
+                move || {
+                    store.focus_dial_variant.set(FocusDialVariant::TickRing);
+                    store.persist_settings();
+                },
+            ))
+            .child(ec_pill_tab(
+                theme,
+                FocusDialVariant::SweepHand.label(),
+                move || store.focus_dial_variant.get() == FocusDialVariant::SweepHand,
+                move || {
+                    store.focus_dial_variant.set(FocusDialVariant::SweepHand);
+                    store.persist_settings();
+                },
+            )),
+    );
+
+    let dial_trail_row = setting_row(
+        store,
+        "Dial Progress Trail Connector",
+        "Curved arc style connecting 0 to the moving red tracker dot and the target endstop button.",
+        ec_dropdown(
+            theme,
+            "Dial Progress Trail Connector",
+            240.0,
+            vec![
+                (
+                    DialTrailStyle::SolidTrail,
+                    SharedString::from("Solid Trail + Dashed Runway"),
+                ),
+                (
+                    DialTrailStyle::CometGlow,
+                    SharedString::from("Comet Glow + Pin Endstop"),
+                ),
+                (
+                    DialTrailStyle::SculptedChannel,
+                    SharedString::from("Sculpted Track Channel"),
+                ),
+            ],
+            move || store.dial_trail_style.get(),
+            move |style| {
+                store.dial_trail_style.set(style);
+                store.persist_settings();
+            },
+        ),
+    );
+
+    let microsecond_digits_row = setting_row(
+        store,
+        "Microsecond Precision Digits",
+        "Fractional second digits shown on live clocks, shifts, timers, and countdowns (default 2; 0 hides fractional digits; 6 shows full microseconds).",
+        ec_number_field(
+            theme,
+            "Microsecond Precision Digits",
+            move || i64::from(store.microsecond_digits.get()),
+            move |next| {
+                store.microsecond_digits.set((next as u8).min(6));
+                store.persist_settings();
+            },
+            0,
+            6,
+            1,
+            "digits",
+        ),
+    );
+
+    let hour_minute_hands_row = setting_row(
+        store,
+        "Clock Dial Hour & Minute Hands",
+        "Display stylish tapered Braun/Swiss hour and minute hands on the 3D rotary Focus and Timer dials.",
+        view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(ec_pill_tab(
+                theme,
+                "Off",
+                move || !store.show_hour_minute_hands.get(),
+                move || {
+                    store.show_hour_minute_hands.set(false);
+                    store.persist_settings();
+                },
+            ))
+            .child(ec_pill_tab(
+                theme,
+                "Hour & Minute Hands",
+                move || store.show_hour_minute_hands.get(),
+                move || {
+                    store.show_hour_minute_hands.set(true);
+                    store.persist_settings();
+                },
+            )),
+    );
+
     view().w_full().gap(px(18.0)).child(settings_group_card(
         store,
         "Planning & Timekeeping",
         vec![
             capacity_row,
             clock_format_row,
+            dial_style_row,
+            dial_trail_row,
+            hour_minute_hands_row,
+            microsecond_digits_row,
             week_start_row,
             focus_preset_row,
             idle_threshold_row,
@@ -1594,17 +1703,50 @@ fn privacy_security_section(store: AppStore, close: impl Fn() + Copy + 'static) 
             )),
     );
 
+    let vault_lock_toggle_row = setting_row(
+        store,
+        "Vault Lock",
+        "Disabled by default. Turn On to enable the Zero-Knowledge Lock Curtain shortcut (Ctrl/Cmd+Shift+L), sidebar lock button, and auto-lock timeout.",
+        view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(ec_pill_tab(
+                theme,
+                "Disabled (Off)",
+                move || !store.vault_lock_enabled.get(),
+                move || {
+                    store.vault_lock_enabled.set(false);
+                    store.vault_locked.set(false);
+                    store.persist_settings();
+                },
+            ))
+            .child(ec_pill_tab(
+                theme,
+                "Enabled (On)",
+                move || store.vault_lock_enabled.get(),
+                move || {
+                    store.vault_lock_enabled.set(true);
+                    store.persist_settings();
+                },
+            )),
+    );
+
     let autolock_row = setting_row(
         store,
         "Auto-Lock Vault Timeout",
-        "Minutes of inactivity before engaging the Zero-Knowledge Lock Curtain (leave blank for Never).",
+        "Minutes of inactivity before engaging the Zero-Knowledge Lock Curtain (requires Vault Lock On; leave blank for Never).",
         ec_optional_number_field(
             theme,
             "Auto-Lock Vault Timeout",
             "Never",
             move || store.auto_lock_minutes.get().map(i64::from),
             move |next| {
-                store.auto_lock_minutes.set(next.map(|v| v as u16));
+                let parsed = next.map(|v| v as u16);
+                store.auto_lock_minutes.set(parsed);
+                if parsed.is_some() {
+                    store.vault_lock_enabled.set(true);
+                }
                 store.persist_settings();
             },
             1,
@@ -1638,9 +1780,11 @@ fn privacy_security_section(store: AppStore, close: impl Fn() + Copy + 'static) 
     let lock_now_row = setting_row(
         store,
         "Zero-Knowledge Vault Curtain",
-        "Immediately hides active workspace views and redacts sensitive OS alerts.",
+        "Immediately hides active workspace views and redacts sensitive OS alerts (enables Vault Lock if currently off).",
         ec_button(theme, ButtonTone::Danger, "Lock Vault Now", move || {
+            store.vault_lock_enabled.set(true);
             store.vault_locked.set(true);
+            store.persist_settings();
             close();
         }),
     );
@@ -1649,6 +1793,7 @@ fn privacy_security_section(store: AppStore, close: impl Fn() + Copy + 'static) 
         store,
         "Zero-Knowledge Privacy & Lock",
         vec![
+            vault_lock_toggle_row,
             privacy_row,
             offline_row,
             autolock_row,
@@ -1676,13 +1821,18 @@ fn shortcuts_section(store: AppStore) -> View {
             "Ctrl / Cmd + ,",
         ),
         (
+            "Toggle Left Sidebars",
+            "Collapse the left icon rail & navigation sidebar for maximum workspace width, or expand them back",
+            "Ctrl / Cmd + B",
+        ),
+        (
             "Jump to Overview Command Center",
             "Return to the v2 Overview hero tracker, Weekly Goal arc, and Week at a Glance Gantt",
             "Ctrl / Cmd + Shift + O",
         ),
         (
             "Jump to Planner Workspaces",
-            "1 Today · 2 Tasks · 3 Focus · 4 Habits · 5 Analytics",
+            "1 Today | 2 Tasks | 3 Focus | 4 Habits | 5 Analytics",
             "Ctrl / Cmd + 1 – 5",
         ),
         (
@@ -1691,8 +1841,13 @@ fn shortcuts_section(store: AppStore) -> View {
             "Ctrl / Cmd + Shift + W",
         ),
         (
+            "Jump to Reminders & Event Countdowns",
+            "Open scheduled event reminders and live Time left to <event> countdowns",
+            "Ctrl / Cmd + Shift + R",
+        ),
+        (
             "Jump to Clock & Time Workspaces",
-            "6 Timers · 7 Alarm · 8 Stopwatch · 9 World Clock",
+            "6 Timers | 7 Alarm | 8 Stopwatch | 9 World Clock",
             "Ctrl / Cmd + 6 – 9",
         ),
         (
@@ -1717,7 +1872,7 @@ fn shortcuts_section(store: AppStore) -> View {
         ),
         (
             "Lock / Unlock Vault Curtain",
-            "Toggle the Zero-Knowledge Lock Curtain immediately",
+            "Toggle the Zero-Knowledge Lock Curtain (when Vault Lock is enabled in Privacy & Security)",
             "Ctrl / Cmd + Shift + L",
         ),
         (
@@ -1800,7 +1955,14 @@ fn advanced_section(store: AppStore, close: impl Fn() + Copy + 'static) -> View 
                 store.use_24h_clock.set(true);
                 store.week_starts_monday.set(true);
                 store.strict_offline_mode.set(false);
+                store.vault_lock_enabled.set(false);
+                store.vault_locked.set(false);
                 store.auto_lock_minutes.set(None);
+                store.focus_dial_variant.set(FocusDialVariant::default());
+                store.dial_trail_style.set(DialTrailStyle::default());
+                store.show_hour_minute_hands.set(false);
+                store.microsecond_digits.set(2);
+                store.sidebar_open.set(true);
                 store.chimes_enabled.set(true);
                 store.reduced_motion.set(false);
                 store

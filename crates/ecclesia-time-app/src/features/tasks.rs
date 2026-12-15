@@ -5,6 +5,7 @@
 //! GTD Weekly Review Wizard.
 
 use std::collections::BTreeSet;
+use std::str::FromStr;
 
 use ecclesia_temporal::nlp::{TaskPriority, parse_task_input};
 use ecclesia_time_core::{
@@ -93,6 +94,69 @@ const PERSPECTIVE_PRESETS: [(&str, &str); 4] = [
     ),
 ];
 
+/// Formats a `(year, month, day)` deadline tuple as ISO `YYYY-MM-DD`.
+pub(crate) fn format_deadline_tuple((y, m, d): (i32, u8, u8)) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Parses a user-entered task deadline string (`YYYY-MM-DD`, `MM/DD/YYYY`, `today`,
+/// `tomorrow`, `+3d`, `+1w`, or natural language dates like `next fri` / `dec 20`).
+pub(crate) fn parse_deadline_input(raw: &str, today: NaiveDay) -> Option<(i32, u8, u8)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "today" | "tod" => return Some(today.to_tuple()),
+        "tomorrow" | "tom" | "tmrw" => return Some(today.add_days(1).to_tuple()),
+        _ => {}
+    }
+    if let Some(rest) = lower.strip_prefix('+') {
+        if let Some(days_str) = rest.strip_suffix('d')
+            && let Ok(days) = days_str.trim().parse::<i64>()
+        {
+            return Some(today.add_days(days.clamp(0, 3_650)).to_tuple());
+        }
+        if let Some(weeks_str) = rest.strip_suffix('w')
+            && let Ok(weeks) = weeks_str.trim().parse::<i64>()
+        {
+            return Some(today.add_days(weeks.clamp(0, 520) * 7).to_tuple());
+        }
+    }
+    if let Ok(day) = NaiveDay::from_str(trimmed) {
+        return Some(day.to_tuple());
+    }
+    // Support YYYY/MM/DD or MM/DD/YYYY
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() == 3 {
+        if parts[0].len() == 4
+            && let (Ok(y), Ok(m), Ok(d)) = (
+                parts[0].parse::<i32>(),
+                parts[1].parse::<u8>(),
+                parts[2].parse::<u8>(),
+            )
+            && let Ok(day) = NaiveDay::try_new(y, m, d)
+        {
+            return Some(day.to_tuple());
+        }
+        if parts[2].len() == 4
+            && let (Ok(m), Ok(d), Ok(y)) = (
+                parts[0].parse::<u8>(),
+                parts[1].parse::<u8>(),
+                parts[2].parse::<i32>(),
+            )
+            && let Ok(day) = NaiveDay::try_new(y, m, d)
+        {
+            return Some(day.to_tuple());
+        }
+    }
+    // Fallback to natural-language date parser (e.g. "next fri", "dec 18")
+    parse_task_input(trimmed, to_civil_date(today))
+        .due_date
+        .map(|d| (d.year, d.month, d.day))
+}
+
 /// Renders the Microsoft To Do–style & GTD Tasks workspace screen.
 pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
     let active_tab = signal(TasksSubView::ListsAndFolders);
@@ -102,8 +166,10 @@ pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
     let new_folder_name = signal(String::new());
     let new_list_name = signal(String::new());
     let new_step_text = signal(String::new());
+    let detail_deadline_text = signal(String::new());
     let query_text = signal("priority <= P2 AND NOT blocked".to_owned());
     let new_task_text = signal(String::new());
+    let new_task_deadline = signal(String::new());
 
     view()
         .w_full()
@@ -112,6 +178,7 @@ pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
         .child(tasks_quick_add_bar(
             store,
             new_task_text,
+            new_task_deadline,
             active_folder,
             selected_task_id,
         ))
@@ -124,6 +191,7 @@ pub(crate) fn tasks_view(store: AppStore) -> impl IntoElement {
                 new_folder_name,
                 new_list_name,
                 new_step_text,
+                detail_deadline_text,
             ),
             TasksSubView::AvailableGtd => available_gtd_view(store),
             TasksSubView::Eisenhower => eisenhower_matrix_view(store),
@@ -161,7 +229,7 @@ fn tasks_header(store: AppStore, active_tab: Signal<TasksSubView>) -> impl IntoE
                                     let avail = graph.available_tasks(today).len();
                                     let open = graph.tasks().filter(|t| t.status.is_open()).count();
                                     format!(
-                                        "{avail} available now · {open} open across {} projects",
+                                        "{avail} available now | {open} open across {} projects",
                                         graph.projects().count()
                                     )
                                 })
@@ -201,9 +269,11 @@ fn tasks_header(store: AppStore, active_tab: Signal<TasksSubView>) -> impl IntoE
 fn tasks_quick_add_bar(
     store: AppStore,
     draft: Signal<String>,
+    deadline_draft: Signal<String>,
     active_folder: Signal<TaskFolderSelection>,
     selected_task_id: Signal<Option<u64>>,
 ) -> impl IntoElement {
+    let theme = store.theme;
     let submit = move |raw: &str| {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -216,6 +286,7 @@ fn tasks_quick_add_bar(
         } else {
             parsed.clean_title.clone()
         };
+        let explicit_deadline = parse_deadline_input(&deadline_draft.get_untracked(), today);
         let id = store.alloc_id();
         let mut task = RichTask::new(id, title);
         task.status = TaskStatus::Active;
@@ -229,9 +300,11 @@ fn tasks_quick_add_bar(
             .estimate_minutes
             .map(|m| u16::try_from(m).unwrap_or(u16::MAX))
             .or(Some(30));
+        task.hard_deadline = explicit_deadline;
         task.do_date = parsed
             .due_date
             .map(|d| (d.year, d.month, d.day))
+            .or(explicit_deadline)
             .or_else(|| Some(today.to_tuple()));
         task.bucket = DayBucket::Morning;
         for ctx in &parsed.contexts {
@@ -261,34 +334,153 @@ fn tasks_quick_add_bar(
             TaskFolderSelection::AllTasks | TaskFolderSelection::Completed => {}
         }
         let _ = draft.try_set(String::new());
+        let _ = deadline_draft.try_set(String::new());
         store.task_graph.update(|graph| {
             let _ = graph.add_task(task);
         });
         let _ = selected_task_id.try_set(Some(id));
     };
 
-    ec_card(store.theme).w_full().child(
-        view()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(view().flex_1().child(ec_input(
-                store.theme,
-                "Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
-                draft,
-                submit,
-            )))
-            .child(ec_button(
-                store.theme,
-                ButtonTone::Primary,
-                "Add Task",
-                move || {
-                    let raw = draft.get_untracked();
-                    submit(&raw);
-                },
-            )),
-    )
+    ec_card(theme)
+        .w_full()
+        .gap(px(10.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.0))
+                .child(view().flex_1().min_w(px(240.0)).child(ec_input(
+                    theme,
+                    "Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
+                    draft,
+                    submit,
+                )))
+                .child(view().w(px(188.0)).child(ec_input(
+                    theme,
+                    "Deadline (YYYY-MM-DD)",
+                    deadline_draft,
+                    move |_| {
+                        let raw = draft.get_untracked();
+                        submit(&raw);
+                    },
+                )))
+                .child(ec_button(
+                    theme,
+                    ButtonTone::Primary,
+                    "Add Task",
+                    move || {
+                        let raw = draft.get_untracked();
+                        submit(&raw);
+                    },
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            text("Deadline quick-pick:")
+                                .text_size(fpx(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme.get().palette().ink_55),
+                        )
+                        .child(ec_pill_tab(
+                            theme,
+                            "Today",
+                            move || {
+                                let t = store.today.get();
+                                parse_deadline_input(&deadline_draft.get(), t) == Some(t.to_tuple())
+                            },
+                            move || {
+                                let d = store.today.get_untracked();
+                                deadline_draft.set(format_deadline_tuple(d.to_tuple()));
+                            },
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "Tomorrow",
+                            move || {
+                                let t = store.today.get();
+                                parse_deadline_input(&deadline_draft.get(), t)
+                                    == Some(t.add_days(1).to_tuple())
+                            },
+                            move || {
+                                let d = store.today.get_untracked().add_days(1);
+                                deadline_draft.set(format_deadline_tuple(d.to_tuple()));
+                            },
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "+3 Days",
+                            move || {
+                                let t = store.today.get();
+                                parse_deadline_input(&deadline_draft.get(), t)
+                                    == Some(t.add_days(3).to_tuple())
+                            },
+                            move || {
+                                let d = store.today.get_untracked().add_days(3);
+                                deadline_draft.set(format_deadline_tuple(d.to_tuple()));
+                            },
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "+1 Week",
+                            move || {
+                                let t = store.today.get();
+                                parse_deadline_input(&deadline_draft.get(), t)
+                                    == Some(t.add_days(7).to_tuple())
+                            },
+                            move || {
+                                let d = store.today.get_untracked().add_days(7);
+                                deadline_draft.set(format_deadline_tuple(d.to_tuple()));
+                            },
+                        ))
+                        .child(ec_pill_tab(
+                            theme,
+                            "No Deadline",
+                            move || deadline_draft.with(|s| s.trim().is_empty()),
+                            move || deadline_draft.set(String::new()),
+                        )),
+                )
+                .child(dynamic(move || {
+                    let raw = deadline_draft.get();
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return view().into_element();
+                    }
+                    let today = store.today.get();
+                    match parse_deadline_input(trimmed, today) {
+                        Some(dl) => ec_badge(
+                            theme,
+                            if dl <= today.to_tuple() {
+                                BadgeTone::Danger
+                            } else {
+                                BadgeTone::Accent
+                            },
+                            format!("Deadline: {}", format_deadline_tuple(dl)),
+                        )
+                        .into_element(),
+                        None => ec_badge(
+                            theme,
+                            BadgeTone::Danger,
+                            "Use YYYY-MM-DD, MM/DD/YYYY, tomorrow, or +3d",
+                        )
+                        .into_element(),
+                    }
+                })),
+        )
 }
 
 /// Returns whether `task` belongs to the selected Microsoft To Do smart folder, custom folder, or list.
@@ -325,6 +517,7 @@ fn task_matches_folder(
 
 /// Microsoft To Do–style 3-pane Tasks view: Smart & Custom Folders/Lists (left),
 /// Task Stream with Subtask progress (center), and Task Detail & Subtasks drawer (right).
+#[allow(clippy::too_many_arguments)]
 fn lists_and_folders_view(
     store: AppStore,
     active_folder: Signal<TaskFolderSelection>,
@@ -333,6 +526,7 @@ fn lists_and_folders_view(
     new_folder_name: Signal<String>,
     new_list_name: Signal<String>,
     new_step_text: Signal<String>,
+    detail_deadline_text: Signal<String>,
 ) -> View {
     let theme = store.theme;
     let today = store.today.get().to_tuple();
@@ -796,7 +990,7 @@ fn lists_and_folders_view(
     let (folder_title, folder_subtitle): (String, String) = match current_folder {
         TaskFolderSelection::Today => (
             "Today".to_owned(),
-            "My Day slate · tasks planned for today".to_owned(),
+            "My Day slate | tasks planned for today".to_owned(),
         ),
         TaskFolderSelection::Important => (
             "Important".to_owned(),
@@ -812,19 +1006,19 @@ fn lists_and_folders_view(
         ),
         TaskFolderSelection::Completed => (
             "Completed".to_owned(),
-            "Finished tasks archive — uncheck any item to reopen".to_owned(),
+            "Finished tasks archive: uncheck any item to reopen".to_owned(),
         ),
         TaskFolderSelection::Folder(aid) => (
             graph
                 .area(aid)
                 .map_or_else(|| format!("Folder #{aid}"), |a| a.name.clone()),
-            "Custom folder · includes direct tasks and all lists inside this folder".to_owned(),
+            "Custom folder | includes direct tasks and all lists inside this folder".to_owned(),
         ),
         TaskFolderSelection::List(pid) => (
             graph
                 .project(pid)
                 .map_or_else(|| format!("List #{pid}"), |p| p.title.clone()),
-            "Dedicated task list · click any task to manage its subtasks".to_owned(),
+            "Dedicated task list | click any task to manage its subtasks".to_owned(),
         ),
     };
 
@@ -949,6 +1143,18 @@ fn lists_and_folders_view(
             if let Some(est) = est_label {
                 meta = meta.child(ec_badge(theme, BadgeTone::Neutral, est));
             }
+            if let Some(dl) = task.hard_deadline {
+                let dl_tone = if !done && dl <= today {
+                    BadgeTone::Danger
+                } else {
+                    BadgeTone::Accent
+                };
+                meta = meta.child(ec_badge(
+                    theme,
+                    dl_tone,
+                    format!("Due {}", format_deadline_tuple(dl)),
+                ));
+            }
             if total_steps > 0 {
                 meta = meta.child(ec_badge(
                     theme,
@@ -1006,6 +1212,7 @@ fn lists_and_folders_view(
             let current_priority = task.priority;
             let current_project = task.project_id;
             let current_area = task.area_id;
+            let current_deadline = task.hard_deadline;
             let steps = task.checklist.clone();
             let done_steps = steps.iter().filter(|s| s.completed).count();
 
@@ -1115,6 +1322,140 @@ fn lists_and_folders_view(
                             });
                         },
                     )),
+            );
+
+            // Deadline editor
+            let apply_detail_deadline = move |raw: &str| {
+                let today_day = store.today.get_untracked();
+                let parsed = parse_deadline_input(raw, today_day);
+                if raw.trim().is_empty() || parsed.is_some() {
+                    let _ = detail_deadline_text.try_set(String::new());
+                    store.task_graph.update(|g| {
+                        if let Some(t) = g.task_mut(tid) {
+                            t.hard_deadline = parsed;
+                        }
+                    });
+                }
+            };
+            detail = detail.child(
+                view()
+                    .w_full()
+                    .p(px(10.0))
+                    .rounded(px(radius::WELL))
+                    .bg(move || theme.get().palette().well)
+                    .border_1()
+                    .border_color(move || theme.get().palette().line)
+                    .gap(px(8.0))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text("Deadline")
+                                    .text_size(fpx(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme.get().palette().ink_70),
+                            )
+                            .child(ec_badge(
+                                theme,
+                                match current_deadline {
+                                    Some(dl) if !done && dl <= today => BadgeTone::Danger,
+                                    Some(_) => BadgeTone::Accent,
+                                    None => BadgeTone::Neutral,
+                                },
+                                match current_deadline {
+                                    Some(dl) => format!("Due {}", format_deadline_tuple(dl)),
+                                    None => "No deadline".to_owned(),
+                                },
+                            )),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(view().flex_1().min_w(px(0.0)).child(ec_input(
+                                theme,
+                                "Set deadline (YYYY-MM-DD)",
+                                detail_deadline_text,
+                                apply_detail_deadline,
+                            )))
+                            .child(ec_button(
+                                theme,
+                                ButtonTone::Secondary,
+                                "Set",
+                                move || {
+                                    let raw = detail_deadline_text.get_untracked();
+                                    apply_detail_deadline(&raw);
+                                },
+                            )),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Today",
+                                move || current_deadline == Some(today),
+                                move || {
+                                    store.task_graph.update(|g| {
+                                        if let Some(t) = g.task_mut(tid) {
+                                            t.hard_deadline = Some(today);
+                                        }
+                                    });
+                                },
+                            ))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Tomorrow",
+                                move || {
+                                    current_deadline
+                                        == Some(store.today.get().add_days(1).to_tuple())
+                                },
+                                move || {
+                                    let tom = store.today.get_untracked().add_days(1).to_tuple();
+                                    store.task_graph.update(|g| {
+                                        if let Some(t) = g.task_mut(tid) {
+                                            t.hard_deadline = Some(tom);
+                                        }
+                                    });
+                                },
+                            ))
+                            .child(ec_pill_tab(
+                                theme,
+                                "+1 Week",
+                                move || {
+                                    current_deadline
+                                        == Some(store.today.get().add_days(7).to_tuple())
+                                },
+                                move || {
+                                    let wk = store.today.get_untracked().add_days(7).to_tuple();
+                                    store.task_graph.update(|g| {
+                                        if let Some(t) = g.task_mut(tid) {
+                                            t.hard_deadline = Some(wk);
+                                        }
+                                    });
+                                },
+                            ))
+                            .child(ec_pill_tab(
+                                theme,
+                                "Clear",
+                                move || current_deadline.is_none(),
+                                move || {
+                                    store.task_graph.update(|g| {
+                                        if let Some(t) = g.task_mut(tid) {
+                                            t.hard_deadline = None;
+                                        }
+                                    });
+                                },
+                            )),
+                    ),
             );
 
             // Subtasks / Steps section
@@ -1535,7 +1876,7 @@ fn available_gtd_view(store: AppStore) -> View {
                                     .text_color(move || store.theme.get().palette().ink_70),
                             )
                             .child(
-                                text(format!("{project_label} · {reason}"))
+                                text(format!("{project_label} | {reason}"))
                                     .text_size(crate::ui::fpx(11.5))
                                     .text_color(move || store.theme.get().palette().ink_55),
                             ),
@@ -1583,7 +1924,7 @@ fn eisenhower_matrix_view(store: AppStore) -> View {
                     store,
                     &graph,
                     EisenhowerQuadrant::DoFirst,
-                    "Urgent & important — execute immediately",
+                    "Urgent & important: execute immediately",
                     BadgeTone::Danger,
                     &matrix.do_first,
                 ))
@@ -1591,7 +1932,7 @@ fn eisenhower_matrix_view(store: AppStore) -> View {
                     store,
                     &graph,
                     EisenhowerQuadrant::Schedule,
-                    "Important, not urgent — protect deep work blocks",
+                    "Important, not urgent: protect deep work blocks",
                     BadgeTone::Accent,
                     &matrix.schedule,
                 )),
@@ -1607,7 +1948,7 @@ fn eisenhower_matrix_view(store: AppStore) -> View {
                     store,
                     &graph,
                     EisenhowerQuadrant::Delegate,
-                    "Urgent, lower leverage — delegate or streamline",
+                    "Urgent, lower leverage: delegate or streamline",
                     BadgeTone::Neutral,
                     &matrix.delegate,
                 ))
@@ -1615,7 +1956,7 @@ fn eisenhower_matrix_view(store: AppStore) -> View {
                     store,
                     &graph,
                     EisenhowerQuadrant::Eliminate,
-                    "Neither urgent nor important — defer or drop",
+                    "Neither urgent nor important: defer or drop",
                     BadgeTone::Neutral,
                     &matrix.eliminate,
                 )),
@@ -2105,11 +2446,11 @@ fn stale_projects_card(store: AppStore, today: NaiveDay, stale: &[StaleProject])
         let project_id = item.project_id;
         let cadence = match item.days_since_review {
             Some(days) => format!(
-                "{days}d since review · cadence every {}d",
+                "{days}d since review | cadence every {}d",
                 item.review_interval_days
             ),
             None => format!(
-                "Never reviewed · cadence every {}d",
+                "Never reviewed | cadence every {}d",
                 item.review_interval_days
             ),
         };
@@ -2337,7 +2678,7 @@ fn explain_unavailable_reason(
             return "Project is on hold";
         }
         if project.mode == ProjectMode::Sequential {
-            return "Sequential project — waiting on prior step";
+            return "Sequential project: waiting on prior step";
         }
     }
     "Unavailable"

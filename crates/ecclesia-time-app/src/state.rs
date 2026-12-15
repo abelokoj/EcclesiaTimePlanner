@@ -60,6 +60,8 @@ pub(crate) enum NavSection {
     Timers,
     /// Alarms, 6 Wake-Up Dismissal Missions, Sleep Cycle Advisor & Nag Cascade.
     Alarms,
+    /// Event Reminders with exact scheduled date/time and live "Time left to <event>" countdowns.
+    Reminders,
     /// Centisecond Precision Stopwatch & Lap Analytics.
     Stopwatch,
     /// Offline IANA World Clock, 24h Overlap Scrubber, Desk Clock & Milestones.
@@ -88,12 +90,13 @@ impl NavSection {
     }
 
     /// Direct Clock & Time workspaces displayed in the secondary sidebar group
-    /// (matching Windows Clock's first-class sidebar access: Timers, Alarm, Stopwatch, World Clock).
+    /// (matching Windows Clock's first-class sidebar access: Timers, Alarm, Reminders, Stopwatch, World Clock).
     #[must_use]
-    pub(crate) const fn clock_sections() -> [Self; 4] {
+    pub(crate) const fn clock_sections() -> [Self; 5] {
         [
             Self::Timers,
             Self::Alarms,
+            Self::Reminders,
             Self::Stopwatch,
             Self::WorldClock,
         ]
@@ -101,7 +104,7 @@ impl NavSection {
 
     /// All navigation sections in Command Palette traversal order.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 12] {
+    pub(crate) const fn all() -> [Self; 13] {
         [
             Self::Overview,
             Self::Today,
@@ -110,6 +113,7 @@ impl NavSection {
             Self::Focus,
             Self::Timers,
             Self::Alarms,
+            Self::Reminders,
             Self::Stopwatch,
             Self::WorldClock,
             Self::Habits,
@@ -129,6 +133,7 @@ impl NavSection {
             Self::Focus => "Focus",
             Self::Timers => "Timers",
             Self::Alarms => "Alarm",
+            Self::Reminders => "Reminders",
             Self::Stopwatch => "Stopwatch",
             Self::WorldClock => "World Clock",
             Self::Habits => "Habits",
@@ -174,6 +179,52 @@ pub(crate) enum ActiveClockAlert {
     },
     /// A countdown timer on the Multi-Timer board finished and is ringing.
     Timer { timer_id: u64, label: String },
+    /// A scheduled event reminder reached its alert trigger time.
+    Reminder {
+        reminder_id: u64,
+        event_name: String,
+    },
+}
+
+/// Scheduled event reminder persisted inside the encrypted local vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EventReminder {
+    /// Unique identifier.
+    pub(crate) id: u64,
+    /// Human-readable name of the event (e.g. `"Board Architecture Review"`).
+    pub(crate) event_name: String,
+    /// Optional notes, agenda, or location.
+    #[serde(default)]
+    pub(crate) notes: String,
+    /// Exact UTC epoch milliseconds when the event takes place.
+    pub(crate) scheduled_utc_ms: i64,
+    /// Optional pre-event alert lead time in minutes (`0` = alert at event time).
+    #[serde(default)]
+    pub(crate) lead_alert_minutes: u16,
+    /// Category label (`General`, `Meeting`, `Deadline`, `Travel`, `Personal`).
+    #[serde(default)]
+    pub(crate) category: String,
+    /// Whether the user has acknowledged / completed this reminder.
+    #[serde(default)]
+    pub(crate) acknowledged: bool,
+    /// Optional snooze override timestamp in UTC milliseconds.
+    #[serde(default)]
+    pub(crate) snoozed_until_utc_ms: Option<i64>,
+    /// UTC epoch milliseconds when the reminder was recorded (for countdown progress bar).
+    #[serde(default)]
+    pub(crate) created_utc_ms: i64,
+}
+
+impl EventReminder {
+    /// Returns the UTC millisecond timestamp at which the alert should trigger.
+    #[must_use]
+    pub(crate) fn effective_alert_utc_ms(&self) -> i64 {
+        if let Some(snooze_ms) = self.snoozed_until_utc_ms {
+            return snooze_ms;
+        }
+        let lead_ms = i64::from(self.lead_alert_minutes).saturating_mul(60_000);
+        self.scheduled_utc_ms.saturating_sub(lead_ms)
+    }
 }
 
 /// Trigger anchor mode for a Rung tactile intermediate countdown step cue.
@@ -213,6 +264,31 @@ impl FocusDialVariant {
         match self {
             Self::TickRing => "60-Tick Ring",
             Self::SweepHand => "Sweep Second Hand",
+        }
+    }
+}
+
+/// Curved-arc connector trail style shown on the 3D Rung Focus & Timer dial
+/// from `0` to the moving red tracker dot and on to the target red endstop button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum DialTrailStyle {
+    /// Option 1 (Default): Solid glowing vermilion trail + dashed runway to ringed endstop.
+    #[default]
+    SolidTrail,
+    /// Option 2: Tapered comet-fade trail + hairline guide to radial pinned endstop.
+    CometGlow,
+    /// Option 3: Recessed 3D track groove filling smoothly behind a raised tracker knob.
+    SculptedChannel,
+}
+
+impl DialTrailStyle {
+    /// Human-readable label for Settings -> Schedule & Clocks.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::SolidTrail => "Solid Trail + Dashed Runway",
+            Self::CometGlow => "Comet Glow + Pin Endstop",
+            Self::SculptedChannel => "Sculpted Track Channel",
         }
     }
 }
@@ -307,6 +383,8 @@ pub(crate) struct AppStore {
     pub(crate) scrubber_hour_utc: Signal<u8>,
     /// Configured alarms.
     pub(crate) alarms: Signal<Vec<AlarmSpec>>,
+    /// Scheduled event reminders with live countdowns (`Time left to <eventname>`).
+    pub(crate) reminders: Signal<Vec<EventReminder>>,
     /// Milestones ("Days Until" / "Days Since").
     pub(crate) milestones: Signal<Vec<Milestone>>,
     /// Streakpaper-grade Habit Tracker.
@@ -327,6 +405,8 @@ pub(crate) struct AppStore {
     pub(crate) chimes_enabled: Signal<bool>,
     /// Reduced motion accessibility preference (`DESIGN.md` §4).
     pub(crate) reduced_motion: Signal<bool>,
+    /// Whether Vault Lock (manual & inactivity lock curtain) is enabled (`false` by default).
+    pub(crate) vault_lock_enabled: Signal<bool>,
     /// Whether the zero-knowledge vault screen lock curtain is engaged.
     pub(crate) vault_locked: Signal<bool>,
     /// Vault identity fingerprint hex (derived from real BIP-39 + HKDF-SHA256).
@@ -345,6 +425,9 @@ pub(crate) struct AppStore {
     pub(crate) work_schedule: Signal<WorkSchedule>,
     /// Currently running work shift (Punch In / Pause Break / Resume / Clock Out).
     pub(crate) active_shift: Signal<Option<ActiveWorkShift>>,
+    /// Concurrent parallel work-time items running alongside `active_shift` (either synced to
+    /// the main shift's start timestamp or running their own independent counter).
+    pub(crate) parallel_shifts: Signal<Vec<ActiveWorkShift>>,
     /// Pinned 1-click work-shift favorites.
     pub(crate) work_favorites: Signal<Vec<WorkFavorite>>,
     /// Planned or recorded PTO, sick, personal, comp-time, and public holiday entries.
@@ -377,6 +460,14 @@ pub(crate) struct AppStore {
     pub(crate) rung_steps: Signal<Vec<RungStepCue>>,
     /// Active Rung Focus dial style (`TickRing` vs. `SweepHand` with live sweep second hand).
     pub(crate) focus_dial_variant: Signal<FocusDialVariant>,
+    /// Curved-arc connector trail style (`SolidTrail` default, `CometGlow`, `SculptedChannel`).
+    pub(crate) dial_trail_style: Signal<DialTrailStyle>,
+    /// Whether stylish Braun/Swiss Hour & Minute hands are overlaid on the 3D Rung dial.
+    pub(crate) show_hour_minute_hands: Signal<bool>,
+    /// Number of fractional microsecond digits shown on live counters (`0..=6`, default `2`).
+    pub(crate) microsecond_digits: Signal<u8>,
+    /// Whether the left navigation sidebars are expanded (`true`) or collapsed to the left (`false`).
+    pub(crate) sidebar_open: Signal<bool>,
     /// Live sub-millisecond microsecond sample (`0..=999_999`) for the Focus timer readout & sweep hand.
     pub(crate) focus_subsec_micros: Signal<u32>,
     /// Monotonic counter for allocating fresh task/block/timer IDs.
@@ -459,6 +550,7 @@ impl AppStore {
             time_blocks,
             world_cities,
             alarms,
+            reminders,
             milestones,
             habits,
             focus_logs,
@@ -467,6 +559,7 @@ impl AppStore {
             next_id,
             work_schedule,
             active_shift,
+            parallel_shifts,
             work_favorites,
             leaves,
             leave_allowance,
@@ -486,6 +579,7 @@ impl AppStore {
                 snap.time_blocks,
                 snap.world_cities,
                 snap.alarms,
+                snap.reminders,
                 snap.milestones,
                 snap.habits,
                 snap.focus_logs,
@@ -494,6 +588,7 @@ impl AppStore {
                 snap.next_id.max(100),
                 snap.work_schedule,
                 snap.active_shift,
+                snap.parallel_shifts,
                 snap.work_favorites,
                 snap.leaves,
                 snap.leave_allowance,
@@ -513,6 +608,7 @@ impl AppStore {
                 build_initial_time_blocks(),
                 default_world_cities(),
                 build_initial_alarms(),
+                build_initial_reminders(now),
                 build_initial_milestones(),
                 build_initial_habits(today),
                 build_initial_focus_logs(now),
@@ -521,6 +617,7 @@ impl AppStore {
                 100,
                 WorkSchedule::default(),
                 None,
+                Vec::new(),
                 build_initial_work_favorites(),
                 build_initial_leaves(today),
                 LeaveAllowance {
@@ -586,6 +683,7 @@ impl AppStore {
             world_cities: signal(world_cities),
             scrubber_hour_utc: signal(14),
             alarms: signal(alarms),
+            reminders: signal(reminders),
             milestones: signal(milestones),
             habits: signal(habits),
             time_logs: signal(time_logs),
@@ -596,19 +694,21 @@ impl AppStore {
             auto_lock_minutes: signal(saved_prefs.auto_lock_minutes),
             chimes_enabled: signal(saved_prefs.chimes_enabled),
             reduced_motion: signal(saved_prefs.reduced_motion),
+            vault_lock_enabled: signal(saved_prefs.vault_lock_enabled),
             vault_locked: signal(false),
             vault_id_short: signal(vault_id_short),
             recovery_phrase_preview: signal(recovery_phrase),
             sync_targets: signal(sync_targets),
             sync_audit_lines: signal(vec![
-                "ECSP v1 · Zero-Knowledge Mode Active · 0 plaintext bytes on disk".to_owned(),
-                "PUT fast/a94f…c102.clock · 4,096 B (PADMÉ) · Ed25519 verified".to_owned(),
-                "PUT packs/7e/3b81…d920.pack · 4,096 B (PADMÉ) · AAD bound".to_owned(),
+                "ECSP v1 | Zero-Knowledge Mode Active | 0 plaintext bytes on disk".to_owned(),
+                "PUT fast/a94f…c102.clock | 4,096 B (PADMÉ) | Ed25519 verified".to_owned(),
+                "PUT packs/7e/3b81…d920.pack | 4,096 B (PADMÉ) | AAD bound".to_owned(),
             ]),
             last_activity_ms: signal(now.utc_ms()),
             active_alert: signal(None),
             work_schedule: signal(work_schedule),
             active_shift: signal(active_shift),
+            parallel_shifts: signal(parallel_shifts),
             work_favorites: signal(work_favorites),
             leaves: signal(leaves),
             leave_allowance: signal(leave_allowance),
@@ -636,6 +736,10 @@ impl AppStore {
                 },
             ]),
             focus_dial_variant: signal(saved_prefs.focus_dial_variant),
+            dial_trail_style: signal(saved_prefs.dial_trail_style),
+            show_hour_minute_hands: signal(saved_prefs.show_hour_minute_hands),
+            microsecond_digits: signal(saved_prefs.microsecond_digits.min(6)),
+            sidebar_open: signal(saved_prefs.sidebar_open),
             focus_subsec_micros: signal(0),
             next_id: signal(next_id),
         }
@@ -671,6 +775,110 @@ impl AppStore {
         (default_billable, resolved_client_id, rate)
     }
 
+    /// Adds a concurrent parallel task/item to the currently running work shift.
+    ///
+    /// When `sync_with_main_start` is `true` and a main shift is active, the new item inherits
+    /// the main shift's exact `started_utc_ms`; otherwise it starts its own independent counter
+    /// at `now`.
+    pub(crate) fn add_parallel_shift(
+        &self,
+        label: String,
+        project_id: Option<u64>,
+        client_id: Option<u64>,
+        billable: bool,
+        rate_cents: Option<u32>,
+        sync_with_main_start: bool,
+    ) {
+        let now = now_instant();
+        self.clock_now.set(now);
+        let start_ms = if sync_with_main_start {
+            self.active_shift
+                .with_untracked(|s| s.as_ref().map(|m| m.started_utc_ms))
+                .unwrap_or_else(|| now.utc_ms())
+        } else {
+            now.utc_ms()
+        };
+        let mut item = ActiveWorkShift::punch_in(start_ms, None, project_id, client_id);
+        item.billable = billable;
+        item.billable_cents_per_hour = rate_cents;
+        item.notes = label;
+        self.parallel_shifts.update(|list| list.push(item));
+    }
+
+    /// Clocks out a single parallel shift at `idx`, logging its completed [`TimeLogEntry`].
+    pub(crate) fn clock_out_parallel_shift(&self, idx: usize) -> bool {
+        let now = now_instant();
+        self.clock_now.set(now);
+        let mut removed = None;
+        self.parallel_shifts.update(|list| {
+            if idx < list.len() {
+                removed = Some(list.remove(idx));
+            }
+        });
+        let Some(shift) = removed else {
+            return false;
+        };
+        let entry_id = self.alloc_id();
+        let rule = self.work_schedule.with_untracked(|s| s.break_deduction);
+        if let Ok(entry) = shift.clock_out(now.utc_ms(), entry_id, Some(&rule)) {
+            self.time_logs.update(|logs| logs.push(entry));
+        }
+        true
+    }
+
+    /// Clocks out the main active shift AND every running parallel shift into `time_logs`.
+    pub(crate) fn clock_out_all_shifts(&self) -> usize {
+        let now = now_instant();
+        self.clock_now.set(now);
+        let rule = self.work_schedule.with_untracked(|s| s.break_deduction);
+        let mut logged = 0_usize;
+        if let Some(main) = self.active_shift.get_untracked() {
+            let entry_id = self.alloc_id();
+            if let Ok(entry) = main.clock_out(now.utc_ms(), entry_id, Some(&rule)) {
+                self.time_logs.update(|logs| logs.push(entry));
+                logged += 1;
+            }
+            self.active_shift.set(None);
+        }
+        let parallels = self.parallel_shifts.get_untracked();
+        if !parallels.is_empty() {
+            self.parallel_shifts.set(Vec::new());
+            for shift in parallels {
+                let entry_id = self.alloc_id();
+                if let Ok(entry) = shift.clock_out(now.utc_ms(), entry_id, Some(&rule)) {
+                    self.time_logs.update(|logs| logs.push(entry));
+                    logged += 1;
+                }
+            }
+        }
+        logged
+    }
+
+    /// Formats `total_micros` (`0..=999_999`) according to the user's `microsecond_digits` setting
+    /// (`0..=6`; returns empty string when set to `0`).
+    #[must_use]
+    pub(crate) fn format_subsec_suffix(&self, total_micros: u32) -> String {
+        let digits = usize::from(self.microsecond_digits.get().min(6));
+        if digits == 0 {
+            return String::new();
+        }
+        let full = format!("{:06}", total_micros.min(999_999));
+        format!(".{}", &full[..digits])
+    }
+
+    /// Formats the configurable microsecond suffix (`.000000`, or empty when `0` digits) for an active shift.
+    #[must_use]
+    pub(crate) fn shift_micros_suffix(&self, shift: &ActiveWorkShift, now_ms: i64) -> String {
+        if shift.is_paused() {
+            return self.format_subsec_suffix(0);
+        }
+        let gross_ms = now_ms.saturating_sub(shift.started_utc_ms).max(0);
+        let subsec_ms = u32::try_from(gross_ms % 1_000).unwrap_or(0);
+        let fine_us = self.focus_subsec_micros.get() % 1_000;
+        let micros = subsec_ms.saturating_mul(1_000).saturating_add(fine_us);
+        self.format_subsec_suffix(micros)
+    }
+
     /// Marks recent user interaction so inactivity auto-lock timers reset cleanly.
     pub(crate) fn touch_activity(&self) {
         self.last_activity_ms.set(now_instant().utc_ms());
@@ -692,6 +900,7 @@ impl AppStore {
             time_blocks: self.time_blocks.get_untracked(),
             world_cities: self.world_cities.get_untracked(),
             alarms: self.alarms.get_untracked(),
+            reminders: self.reminders.get_untracked(),
             milestones: self.milestones.get_untracked(),
             habits: self.habits.get_untracked(),
             focus_logs: self.focus_logs.get_untracked(),
@@ -700,6 +909,7 @@ impl AppStore {
             next_id: self.next_id.get_untracked(),
             work_schedule: self.work_schedule.get_untracked(),
             active_shift: self.active_shift.get_untracked(),
+            parallel_shifts: self.parallel_shifts.get_untracked(),
             work_favorites: self.work_favorites.get_untracked(),
             leaves: self.leaves.get_untracked(),
             leave_allowance: self.leave_allowance.get_untracked(),
@@ -727,6 +937,7 @@ impl AppStore {
         self.time_blocks.set(build_initial_time_blocks());
         self.world_cities.set(default_world_cities());
         self.alarms.set(build_initial_alarms());
+        self.reminders.set(build_initial_reminders(now));
         self.milestones.set(build_initial_milestones());
         self.habits.set(build_initial_habits(today));
         self.focus_logs.set(build_initial_focus_logs(now));
@@ -737,6 +948,7 @@ impl AppStore {
         self.sync_targets.set(default_sync_targets());
         self.work_schedule.set(WorkSchedule::default());
         self.active_shift.set(None);
+        self.parallel_shifts.set(Vec::new());
         self.work_favorites.set(build_initial_work_favorites());
         self.leaves.set(build_initial_leaves(today));
         self.leave_allowance.set(LeaveAllowance {
@@ -779,10 +991,15 @@ impl AppStore {
             week_starts_monday: self.week_starts_monday.get_untracked(),
             notification_privacy: self.notification_privacy.get_untracked(),
             strict_offline_mode: self.strict_offline_mode.get_untracked(),
+            vault_lock_enabled: self.vault_lock_enabled.get_untracked(),
             auto_lock_minutes: self.auto_lock_minutes.get_untracked(),
             chimes_enabled: self.chimes_enabled.get_untracked(),
             reduced_motion: self.reduced_motion.get_untracked(),
             focus_dial_variant: self.focus_dial_variant.get_untracked(),
+            dial_trail_style: self.dial_trail_style.get_untracked(),
+            show_hour_minute_hands: self.show_hour_minute_hands.get_untracked(),
+            microsecond_digits: self.microsecond_digits.get_untracked().min(6),
+            sidebar_open: self.sidebar_open.get_untracked(),
         };
         prefs.save();
     }
@@ -812,10 +1029,15 @@ struct PersistedPrefs {
     week_starts_monday: bool,
     notification_privacy: NotificationPrivacy,
     strict_offline_mode: bool,
+    vault_lock_enabled: bool,
     auto_lock_minutes: Option<u16>,
     chimes_enabled: bool,
     reduced_motion: bool,
     focus_dial_variant: FocusDialVariant,
+    dial_trail_style: DialTrailStyle,
+    show_hour_minute_hands: bool,
+    microsecond_digits: u8,
+    sidebar_open: bool,
 }
 
 impl Default for PersistedPrefs {
@@ -831,10 +1053,15 @@ impl Default for PersistedPrefs {
             week_starts_monday: true,
             notification_privacy: NotificationPrivacy::RedactedWhenLocked,
             strict_offline_mode: false,
+            vault_lock_enabled: false,
             auto_lock_minutes: None,
             chimes_enabled: true,
             reduced_motion: false,
             focus_dial_variant: FocusDialVariant::default(),
+            dial_trail_style: DialTrailStyle::default(),
+            show_hour_minute_hands: false,
+            microsecond_digits: 2,
+            sidebar_open: true,
         }
     }
 }
@@ -899,21 +1126,21 @@ fn default_sync_targets() -> Vec<SyncTargetCard> {
         SyncTargetCard {
             kind: BackendKind::OneDrive,
             title: "Microsoft OneDrive".to_owned(),
-            subtitle: "MS Graph approot · /delta · 320 KiB chunks · ECSP v1".to_owned(),
+            subtitle: "MS Graph approot | /delta | 320 KiB chunks | ECSP v1".to_owned(),
             attached: true,
             synced_cycles: 1,
         },
         SyncTargetCard {
             kind: BackendKind::GoogleDrive,
             title: "Google Drive".to_owned(),
-            subtitle: "Hidden appDataFolder · 256 KiB resumable · 410 recovery".to_owned(),
+            subtitle: "Hidden appDataFolder | 256 KiB resumable | 410 recovery".to_owned(),
             attached: false,
             synced_cycles: 0,
         },
         SyncTargetCard {
             kind: BackendKind::GitHubPublic,
             title: "GitHub (Public Hardened)".to_owned(),
-            subtitle: "Blinded paths · PADMÉ >=4 KiB · Quantized commits · Orphan squash"
+            subtitle: "Blinded paths | PADMÉ >=4 KiB | Quantized commits | Orphan squash"
                 .to_owned(),
             attached: true,
             synced_cycles: 1,
@@ -921,21 +1148,21 @@ fn default_sync_targets() -> Vec<SyncTargetCard> {
         SyncTargetCard {
             kind: BackendKind::GitHubPrivate,
             title: "GitHub (Private Repo)".to_owned(),
-            subtitle: "Single-repo Fine-Grained PAT · Atomic Git Data API commits".to_owned(),
+            subtitle: "Single-repo Fine-Grained PAT | Atomic Git Data API commits".to_owned(),
             attached: false,
             synced_cycles: 0,
         },
         SyncTargetCard {
             kind: BackendKind::GitLabPrivate,
             title: "GitLab (Cloud & Self-Hosted)".to_owned(),
-            subtitle: "Single-call multi-action Commits API · Public/Private hardened".to_owned(),
+            subtitle: "Single-call multi-action Commits API | Public/Private hardened".to_owned(),
             attached: false,
             synced_cycles: 0,
         },
         SyncTargetCard {
             kind: BackendKind::LanP2p,
             title: "Local Wi-Fi LAN P2P".to_owned(),
-            subtitle: "XChaCha20-Poly1305 PSK · <100 ms live timer & alarm sync".to_owned(),
+            subtitle: "XChaCha20-Poly1305 PSK | <100 ms live timer & alarm sync".to_owned(),
             attached: true,
             synced_cycles: 4,
         },
@@ -1065,7 +1292,7 @@ fn build_initial_time_blocks() -> Vec<TimeBlock> {
     vec![
         TimeBlock {
             id: 1,
-            title: "Morning Deep Work — Horological UI".to_owned(),
+            title: "Morning Deep Work: Horological UI".to_owned(),
             start_minute: 9 * 60,
             end_minute: 10 * 60 + 15,
             task_id: Some(1),
@@ -1204,6 +1431,37 @@ fn build_initial_alarms() -> Vec<AlarmSpec> {
             wake_check_minutes: None,
             mission: DismissalMission::Standard,
             enabled: true,
+        },
+    ]
+}
+
+fn build_initial_reminders(now: AbsoluteInstant) -> Vec<EventReminder> {
+    let now_ms = now.utc_ms();
+    let hour_ms = 3_600_000_i64;
+    let day_ms = 86_400_000_i64;
+    vec![
+        EventReminder {
+            id: 41,
+            event_name: "Weekly Architecture & Sync Review".to_owned(),
+            notes: "Walk through local-first milestone priorities and open action items."
+                .to_owned(),
+            scheduled_utc_ms: now_ms.saturating_add(3 * hour_ms + 30 * 60_000),
+            lead_alert_minutes: 15,
+            category: "Meeting".to_owned(),
+            acknowledged: false,
+            snoozed_until_utc_ms: None,
+            created_utc_ms: now_ms.saturating_sub(2 * hour_ms),
+        },
+        EventReminder {
+            id: 42,
+            event_name: "Quarterly Release Freeze".to_owned(),
+            notes: "Final verification pass and installer sign-off.".to_owned(),
+            scheduled_utc_ms: now_ms.saturating_add(3 * day_ms + 5 * hour_ms),
+            lead_alert_minutes: 60,
+            category: "Deadline".to_owned(),
+            acknowledged: false,
+            snoozed_until_utc_ms: None,
+            created_utc_ms: now_ms.saturating_sub(day_ms),
         },
     ]
 }

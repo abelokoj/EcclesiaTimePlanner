@@ -123,6 +123,10 @@ pub(crate) enum IconKind {
     Folder,
     /// Bulleted list icon (Tasks lists/projects).
     List,
+    /// Left sidebar panel collapse/expand toggle icon (EcclesiaFileManager style).
+    SidebarLeft,
+    /// Calendar event countdown icon (Reminders).
+    Calendar,
 }
 
 /// Draws a crisp `size × size` vector line icon tinted with `stroke`.
@@ -400,6 +404,33 @@ pub(crate) fn icon(
                 .arc(3.8 * s, 6.0 * s, 1.1 * s, 0.0, TAU)
                 .arc(3.8 * s, 10.0 * s, 1.1 * s, 0.0, TAU)
                 .arc(3.8 * s, 14.0 * s, 1.1 * s, 0.0, TAU)
+                .fill(),
+            IconKind::SidebarLeft => p
+                .begin_path()
+                .move_to(3.0 * s, 4.2 * s)
+                .line_to(17.0 * s, 4.2 * s)
+                .line_to(17.0 * s, 15.8 * s)
+                .line_to(3.0 * s, 15.8 * s)
+                .close_path()
+                .move_to(7.8 * s, 4.2 * s)
+                .line_to(7.8 * s, 15.8 * s)
+                .stroke(),
+            IconKind::Calendar => p
+                .begin_path()
+                .move_to(3.2 * s, 5.2 * s)
+                .line_to(16.8 * s, 5.2 * s)
+                .line_to(16.8 * s, 16.4 * s)
+                .line_to(3.2 * s, 16.4 * s)
+                .close_path()
+                .move_to(3.2 * s, 9.0 * s)
+                .line_to(16.8 * s, 9.0 * s)
+                .move_to(6.8 * s, 3.2 * s)
+                .line_to(6.8 * s, 6.2 * s)
+                .move_to(13.2 * s, 3.2 * s)
+                .line_to(13.2 * s, 6.2 * s)
+                .stroke()
+                .begin_path()
+                .arc(10.0 * s, 12.8 * s, 1.4 * s, 0.0, TAU)
                 .fill(),
         }
     })

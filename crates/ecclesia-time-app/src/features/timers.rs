@@ -18,7 +18,7 @@ use ecclesia_time_core::{TimeLogEntry, TimeLogSource};
 use nsh_core::prelude::*;
 
 use crate::audio_playback::play_chime_preset;
-use crate::state::{AppStore, FocusDialVariant, RungStepCue, now_instant};
+use crate::state::{AppStore, RungStepCue, now_instant};
 use crate::ui::{
     controls::{
         BadgeTone, ButtonTone, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab, ec_progress_bar,
@@ -224,31 +224,9 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                                 .text_color(move || theme.get().palette().ink),
                         ),
                 )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(ec_pill_tab(
-                            theme,
-                            FocusDialVariant::TickRing.label(),
-                            move || store.focus_dial_variant.get() == FocusDialVariant::TickRing,
-                            move || {
-                                store.focus_dial_variant.set(FocusDialVariant::TickRing);
-                                store.persist_settings();
-                            },
-                        ))
-                        .child(ec_pill_tab(
-                            theme,
-                            FocusDialVariant::SweepHand.label(),
-                            move || store.focus_dial_variant.get() == FocusDialVariant::SweepHand,
-                            move || {
-                                store.focus_dial_variant.set(FocusDialVariant::SweepHand);
-                                store.persist_settings();
-                            },
-                        )),
-                ),
+                .child(ec_badge(theme, BadgeTone::Neutral, move || {
+                    store.dial_trail_style.get().label()
+                })),
         )
         .child(dynamic(move || {
             let ids = timer_ids.get();
@@ -277,6 +255,16 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
         .child(focus_dial(
             theme,
             store.focus_dial_variant,
+            store.dial_trail_style,
+            store.show_hour_minute_hands,
+            move || {
+                let loc = instant_to_local(store.clock_now.get());
+                (f32::from(loc.hour % 12) + f32::from(loc.minute) / 60.0) / 12.0
+            },
+            move || {
+                let loc = instant_to_local(store.clock_now.get());
+                (f32::from(loc.minute) + f32::from(loc.second) / 60.0) / 60.0
+            },
             move || {
                 active_timer_id().is_some_and(|id| {
                     store
@@ -384,7 +372,7 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                         })
                     })
                 });
-                format!(".{micros:06}").into()
+                store.format_subsec_suffix(micros).into()
             },
             move || {
                 let now = store.clock_now.get();
@@ -402,11 +390,15 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                                     .subsec_millis()
                                     .saturating_mul(1_000)
                                     .saturating_add(fine_us);
-                                format!("{}.{:06}", format_mm_ss(elapsed), micros)
+                                format!(
+                                    "{}{}",
+                                    format_mm_ss(elapsed),
+                                    store.format_subsec_suffix(micros)
+                                )
                             })
                         })
                     })
-                    .unwrap_or_else(|| "00:00.000000".to_owned())
+                    .unwrap_or_else(|| format!("00:00{}", store.format_subsec_suffix(0)))
                     .into()
             },
             move || {
@@ -422,7 +414,7 @@ fn multi_timer_panel(store: AppStore) -> impl IntoElement {
                                 } else {
                                     "Ready"
                                 };
-                                format!("{} · {state}", t.label())
+                                format!("{} | {state}", t.label())
                             })
                         })
                     })
@@ -630,28 +622,61 @@ fn timer_card(store: AppStore, id: TimerId) -> impl IntoElement {
                 .justify_between()
                 .gap(px(8.0))
                 .child(
-                    text(move || {
-                        let now = store.clock_now.get();
-                        store.multi_timers.with(|board| {
-                            board
-                                .get(id)
-                                .map(|t| t.format_readout(now))
-                                .unwrap_or_else(|| "00:00".to_owned())
-                        })
-                    })
-                    .text_size(crate::ui::fpx(34.0))
-                    .font_weight(FontWeight::BOLD)
-                    .tabular_nums()
-                    .text_color(move || {
-                        let p = theme.get().palette();
-                        let now = store.clock_now.get();
-                        let over = store.multi_timers.with(|board| {
-                            board
-                                .get(id)
-                                .is_some_and(|t| t.is_ringing(now) || !t.overtime(now).is_zero())
-                        });
-                        if over { p.danger } else { p.ink }
-                    }),
+                    view()
+                        .flex_row()
+                        .items_baseline()
+                        .gap(px(1.0))
+                        .child(
+                            text(move || {
+                                let now = store.clock_now.get();
+                                store.multi_timers.with(|board| {
+                                    board
+                                        .get(id)
+                                        .map(|t| t.format_readout(now))
+                                        .unwrap_or_else(|| "00:00".to_owned())
+                                })
+                            })
+                            .text_size(crate::ui::fpx(34.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || {
+                                let p = theme.get().palette();
+                                let now = store.clock_now.get();
+                                let over = store.multi_timers.with(|board| {
+                                    board.get(id).is_some_and(|t| {
+                                        t.is_ringing(now) || !t.overtime(now).is_zero()
+                                    })
+                                });
+                                if over { p.danger } else { p.ink }
+                            }),
+                        )
+                        .child(
+                            text(move || {
+                                let now = store.clock_now.get();
+                                let micros = store.multi_timers.with(|board| {
+                                    board.get(id).map_or(0, |t| {
+                                        let dur = if t.is_ringing(now) {
+                                            t.overtime(now)
+                                        } else {
+                                            t.remaining(now)
+                                        };
+                                        let fine_us = if t.is_running() {
+                                            store.focus_subsec_micros.get() % 1_000
+                                        } else {
+                                            0
+                                        };
+                                        dur.subsec_millis()
+                                            .saturating_mul(1_000)
+                                            .saturating_add(fine_us)
+                                    })
+                                });
+                                store.format_subsec_suffix(micros)
+                            })
+                            .text_size(crate::ui::fpx(34.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink_55),
+                        ),
                 )
                 .child(
                     text(move || {
@@ -775,7 +800,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                             let current =
                                                 r.current_index().saturating_add(1).min(total);
                                             format!(
-                                                "Step {current} of {total} · {}",
+                                                "Step {current} of {total} | {}",
                                                 routine_status_label(r.status())
                                             )
                                         })
@@ -819,7 +844,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                 store.routine_runner.with(|r| match r.current_step() {
                                     Some(step) => match (step.round_index, step.round_total) {
                                         (Some(idx), Some(total)) => {
-                                            format!("{} · Round {idx}/{total}", step.label)
+                                            format!("{} | Round {idx}/{total}", step.label)
                                         }
                                         _ => step.label.clone(),
                                     },
@@ -832,32 +857,69 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                             .text_color(move || theme.get().palette().ink),
                         )
                         .child(
-                            text(move || {
-                                let now = store.clock_now.get();
-                                store.routine_runner.with(|r| {
-                                    if r.status() == RoutineStatus::Completed {
-                                        return "00:00".to_owned();
-                                    }
-                                    let overtime = r.overtime_current_step(now);
-                                    if !overtime.is_zero() {
-                                        format!("+{}", format_mm_ss(overtime))
-                                    } else {
-                                        format_mm_ss(r.remaining_current_step(now))
-                                    }
-                                })
-                            })
-                            .text_size(crate::ui::fpx(44.0))
-                            .font_weight(FontWeight::BOLD)
-                            .tabular_nums()
-                            .text_color(move || {
-                                let p = theme.get().palette();
-                                let now = store.clock_now.get();
-                                let awaiting = store.routine_runner.with(|r| {
-                                    r.status() == RoutineStatus::AwaitingManualAdvance
-                                        || !r.overtime_current_step(now).is_zero()
-                                });
-                                if awaiting { p.danger } else { p.ink }
-                            }),
+                            view()
+                                .flex_row()
+                                .items_baseline()
+                                .gap(px(2.0))
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        store.routine_runner.with(|r| {
+                                            if r.status() == RoutineStatus::Completed {
+                                                return "00:00".to_owned();
+                                            }
+                                            let overtime = r.overtime_current_step(now);
+                                            if !overtime.is_zero() {
+                                                format!("+{}", format_mm_ss(overtime))
+                                            } else {
+                                                format_mm_ss(r.remaining_current_step(now))
+                                            }
+                                        })
+                                    })
+                                    .text_size(crate::ui::fpx(44.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        let now = store.clock_now.get();
+                                        let awaiting = store.routine_runner.with(|r| {
+                                            r.status() == RoutineStatus::AwaitingManualAdvance
+                                                || !r.overtime_current_step(now).is_zero()
+                                        });
+                                        if awaiting { p.danger } else { p.ink }
+                                    }),
+                                )
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        let micros = store.routine_runner.with(|r| {
+                                            if r.status() == RoutineStatus::Completed {
+                                                return 0;
+                                            }
+                                            let dur = {
+                                                let overtime = r.overtime_current_step(now);
+                                                if !overtime.is_zero() {
+                                                    overtime
+                                                } else {
+                                                    r.remaining_current_step(now)
+                                                }
+                                            };
+                                            let fine_us = if r.status() == RoutineStatus::Running {
+                                                store.focus_subsec_micros.get() % 1_000
+                                            } else {
+                                                0
+                                            };
+                                            dur.subsec_millis()
+                                                .saturating_mul(1_000)
+                                                .saturating_add(fine_us)
+                                        });
+                                        store.format_subsec_suffix(micros)
+                                    })
+                                    .text_size(crate::ui::fpx(44.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink_55),
+                                ),
                         )
                         .child(ec_progress_bar(
                             theme,
@@ -1009,7 +1071,7 @@ fn routines_panel(store: AppStore, loaded_chain: Signal<Option<RoutineChain>>) -
                                 _ => step.label,
                             };
                             let meta = format!(
-                                "{} · {}",
+                                "{} | {}",
                                 advance_mode_label(step.advance_mode),
                                 cue_kind_label(step.cue_kind)
                             );
@@ -1175,14 +1237,58 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                         .gap(px(6.0))
                         .py(px(8.0))
                         .child(
-                            text(move || {
-                                let now = store.clock_now.get();
-                                store.stopwatch.with(|sw| sw.format_mm_ss_cc(now))
-                            })
-                            .text_size(crate::ui::fpx(56.0))
-                            .font_weight(FontWeight::BOLD)
-                            .tabular_nums()
-                            .text_color(move || theme.get().palette().ink),
+                            view()
+                                .flex_row()
+                                .items_baseline()
+                                .justify_center()
+                                .child(
+                                    text(move || {
+                                        let now = store.clock_now.get();
+                                        let digits = store.microsecond_digits.get().min(6);
+                                        store.stopwatch.with(|sw| match digits {
+                                            0 => format_mm_ss(sw.elapsed(now)),
+                                            1 => {
+                                                let elap = sw.elapsed(now);
+                                                format!(
+                                                    "{}.{}",
+                                                    format_mm_ss(elap),
+                                                    elap.subsec_millis() / 100
+                                                )
+                                            }
+                                            _ => sw.format_mm_ss_cc(now),
+                                        })
+                                    })
+                                    .text_size(crate::ui::fpx(56.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(
+                                    text(move || {
+                                        let digits = store.microsecond_digits.get().min(6);
+                                        if digits <= 2 {
+                                            return String::new();
+                                        }
+                                        let now = store.clock_now.get();
+                                        let tail_4 = store.stopwatch.with(|sw| {
+                                            let elap = sw.elapsed(now);
+                                            let rem_ms = elap.subsec_millis() % 10;
+                                            let fine_us = if sw.is_running() {
+                                                store.focus_subsec_micros.get() % 1_000
+                                            } else {
+                                                0
+                                            };
+                                            rem_ms.saturating_mul(1_000).saturating_add(fine_us)
+                                        });
+                                        let extra = usize::from(digits - 2).min(4);
+                                        let full = format!("{tail_4:04}");
+                                        full[..extra].to_owned()
+                                    })
+                                    .text_size(crate::ui::fpx(56.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().ink_55),
+                                ),
                         )
                         .child(
                             text(move || {
@@ -1387,7 +1493,7 @@ fn stopwatch_panel(store: AppStore) -> impl IntoElement {
                                     }
                                 });
                                 let title = match lap.label {
-                                    Some(ref custom) => format!("Lap {:02} · {custom}", lap.number),
+                                    Some(ref custom) => format!("Lap {:02} | {custom}", lap.number),
                                     None => format!("Lap {:02}", lap.number),
                                 };
                                 let split_text = format_mm_ss_cc(lap.split_duration());

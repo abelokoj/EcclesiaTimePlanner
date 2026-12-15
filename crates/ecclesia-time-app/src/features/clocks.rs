@@ -430,7 +430,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                     .map(|r| {
                         let offset = format_utc_offset(r.utc_offset_seconds);
                         format!(
-                            "{offset} · {} · {:04}-{:02}-{:02}",
+                            "{offset} | {} | {:04}-{:02}-{:02}",
                             r.abbreviation, r.local.year, r.local.month, r.local.day
                         )
                     })
@@ -475,7 +475,7 @@ fn world_city_card(store: AppStore, pin: WorldCityPin) -> impl IntoElement {
                                 let days = (info.seconds_until / 86_400).max(0);
                                 let sign = if info.delta_minutes >= 0 { "+" } else { "" };
                                 format!(
-                                    "DST · {dir} ({sign}{}m) in {days}d · {:04}-{:02}-{:02} {}",
+                                    "DST | {dir} ({sign}{}m) in {days}d | {:04}-{:02}-{:02} {}",
                                     info.delta_minutes,
                                     info.local_after.year,
                                     info.local_after.month,
@@ -1163,7 +1163,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                                 .justify_between()
                                 .gap(px(8.0))
                                 .child(
-                                    text(format!("{bed_str} · {} cycles", s.cycles))
+                                    text(format!("{bed_str} | {} cycles", s.cycles))
                                         .text_size(crate::ui::fpx(16.0))
                                         .font_weight(FontWeight::BOLD)
                                         .tabular_nums()
@@ -1172,7 +1172,7 @@ fn sleep_cycle_advisor_card(store: AppStore) -> impl IntoElement {
                                 .child(ec_badge(theme, tone, quality)),
                         )
                         .child(
-                            text(format!("{hours}h {mins:02}m sleep · {day_note}"))
+                            text(format!("{hours}h {mins:02}m sleep | {day_note}"))
                                 .text_size(crate::ui::fpx(12.0))
                                 .tabular_nums()
                                 .text_color(move || theme.get().palette().ink_55),
@@ -1463,7 +1463,7 @@ fn mission_tester_card(
             MissionOutcome::Dismissed => {
                 mission_feedback.set(Some(MissionFeedback {
                     dismissed: true,
-                    message: "Mission verified — alarm dismissed cleanly.".to_owned(),
+                    message: "Mission verified: alarm dismissed cleanly.".to_owned(),
                 }));
             }
             MissionOutcome::Rejected { reason } => {
@@ -1541,7 +1541,7 @@ fn mission_tester_card(
                                 mission_answer.set(String::new());
                                 mission_feedback.set(None);
                                 active_mission.set(Some(ActiveMissionSession {
-                                    alarm_label: "Practice · Math Medium".to_owned(),
+                                    alarm_label: "Practice | Math Medium".to_owned(),
                                     mission: practice,
                                     challenge,
                                 }));
@@ -1621,7 +1621,7 @@ fn mission_tester_card(
                                         .map(|s| (s.alarm_label.clone(), s.mission.clone()))
                                         .unwrap_or_else(|| {
                                             (
-                                                "Math · Medium".to_owned(),
+                                                "Math | Medium".to_owned(),
                                                 DismissalMission::Math {
                                                     difficulty: MathDifficulty::Medium,
                                                 },
@@ -2196,25 +2196,25 @@ fn desk_clock_subtitle(store: AppStore, tz_index: usize) -> String {
         return convert_instant(now, "UTC")
             .map(|r| {
                 format!(
-                    "Coordinated Universal Time · {:04}-{:02}-{:02} · UTC+00:00",
+                    "Coordinated Universal Time | {:04}-{:02}-{:02} | UTC+00:00",
                     r.local.year, r.local.month, r.local.day
                 )
             })
-            .unwrap_or_else(|_| "Coordinated Universal Time · UTC+00:00".to_owned());
+            .unwrap_or_else(|_| "Coordinated Universal Time | UTC+00:00".to_owned());
     }
     let city = store
         .world_cities
         .with(|list| list.get(tz_index - 1).cloned());
     match city.and_then(|c| convert_instant(now, &c.tz_id).ok().map(|r| (c.city, r))) {
         Some((name, r)) => format!(
-            "{name} · {:04}-{:02}-{:02} · {} ({})",
+            "{name} | {:04}-{:02}-{:02} | {} ({})",
             r.local.year,
             r.local.month,
             r.local.day,
             format_utc_offset(r.utc_offset_seconds),
             r.abbreviation,
         ),
-        None => "Coordinated Universal Time · UTC+00:00".to_owned(),
+        None => "Coordinated Universal Time | UTC+00:00".to_owned(),
     }
 }
 
@@ -2227,13 +2227,13 @@ fn format_mission_badge(mission: &DismissalMission) -> String {
                 MathDifficulty::Medium => "Medium",
                 MathDifficulty::Hard => "Hard",
             };
-            format!("Math · {tier}")
+            format!("Math | {tier}")
         }
         DismissalMission::MemoryGrid { grid_size, .. } => {
-            format!("Memory Grid · {grid_size}×{grid_size}")
+            format!("Memory Grid | {grid_size}×{grid_size}")
         }
         DismissalMission::TypingAffirmation { .. } => "Affirmation".to_owned(),
-        DismissalMission::ShakePhone { target_shakes } => format!("Shake · {target_shakes}×"),
+        DismissalMission::ShakePhone { target_shakes } => format!("Shake | {target_shakes}×"),
         DismissalMission::QrBarcode { .. } => "QR / Barcode".to_owned(),
         _ => "Mission".to_owned(),
     }

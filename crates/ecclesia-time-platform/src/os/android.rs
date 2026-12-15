@@ -232,7 +232,7 @@ pub fn build_progress_style_live_update(
 
     let clock = payload.formatted_clock(now);
     let title = payload.display_title(privacy, vault_lock_state).to_owned();
-    let sub_text = format!("{} · {}", payload.mode_label, clock);
+    let sub_text = format!("{} | {}", payload.mode_label, clock);
 
     AndroidProgressStyleUpdate {
         channel_id: "ecclesia_live_focus".to_owned(),
@@ -287,7 +287,7 @@ pub fn build_segmented_progress_update(
     let progress = ((u64::from(max_progress) * per_mille) / 1_000) as u32;
     let clock = payload.formatted_clock(now);
     let title = payload.display_title(privacy, vault_lock_state).to_owned();
-    let sub_text = format!("{} · {}", payload.mode_label, clock);
+    let sub_text = format!("{} | {}", payload.mode_label, clock);
 
     Ok(AndroidProgressStyleUpdate {
         channel_id: "ecclesia_live_focus".to_owned(),

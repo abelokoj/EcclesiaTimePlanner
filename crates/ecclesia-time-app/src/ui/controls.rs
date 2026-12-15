@@ -1,6 +1,6 @@
 //! Styled UI primitives for Ecclesia Time Planner (`DESIGN.md`).
 //!
-//! Every feature screen composes exclusively from this module — never raw
+//! Every feature screen composes exclusively from this module: never raw
 //! `nsh_base` controls or raw hex colors.
 
 use ecclesia_time_core::Priority;

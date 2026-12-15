@@ -186,15 +186,36 @@ fn settings_wiring_12h_clock_strict_offline_ui_scale_font_size_icon_and_auto_loc
     app.wait_for_gone("Swiss Chronometers (5)", Duration::from_secs(2))?;
     app.wait_for("Swiss Chronometer")?;
 
-    // Schedule & Clocks: switch to 12-Hour clock format and Sunday week start via dropdowns.
+    // Schedule & Clocks: switch to 12-Hour clock format, verify Clock Dial Style, Dial Progress Trail Connector (Options 1/2/3),
+    // Microsecond Precision Digits (default 2, range 0..6), Hour & Minute Hands, and Sunday week start.
     app.press("label:Settings section Schedule & Clocks")?;
     app.press("label:Clock Display Format")?;
     app.press("12-Hour (2:30 PM)")?;
+    app.press("Sweep Second Hand")?;
+    app.press("60-Tick Ring")?;
+    app.press("label:Dial Progress Trail Connector")?;
+    app.press("Comet Glow + Pin Endstop")?;
+    app.wait_for("Comet Glow + Pin Endstop")?;
+    app.press("label:Dial Progress Trail Connector")?;
+    app.press("Sculpted Track Channel")?;
+    app.wait_for("Sculpted Track Channel")?;
+    app.press("label:Dial Progress Trail Connector")?;
+    app.press("Solid Trail + Dashed Runway")?;
+    app.wait_for("Solid Trail + Dashed Runway")?;
+    app.press("label:Decrease Microsecond Precision Digits")?;
+    app.wait_for("1")?;
+    app.press("label:Increase Microsecond Precision Digits")?;
+    app.wait_for("2")?;
+    app.press("Hour & Minute Hands")?;
+    app.press("Off")?;
     app.press("label:First Day of Week")?;
     app.press("Sunday")?;
 
-    // Privacy & Security: enable Strict Offline Mode and set 5 min auto-lock (auto-lock starts OFF / Never by default).
+    // Privacy & Security: verify Vault Lock defaults to Disabled (Off), enable Strict Offline Mode,
+    // and set 5 min auto-lock (which enables Vault Lock automatically).
     app.press("label:Settings section Privacy & Security")?;
+    app.wait_for("Disabled (Off)")?;
+    app.press("Enabled (On)")?;
     app.press("Strict Offline")?;
     app.type_text("label:Auto-Lock Vault Timeout", "5")?;
     app.press("Close")?;
@@ -334,12 +355,21 @@ fn every_keyboard_shortcut_works_end_to_end() -> Result<(), String> {
     app.press_key("escape")?;
     app.wait_for_gone("Timer Complete", gone_timeout)?;
 
-    // 5. Ctrl/Cmd+Shift+L locks the vault curtain, blocks mod+k / mod+, / mod+2 while locked,
-    //    and unlocks cleanly on toggle.
+    // 5. Vault Lock is disabled by default: mod+shift+l is a no-op until turned On in Settings.
     app.press_key("mod+shift+o")?;
     app.wait_for("Week at a glance")?;
     app.press_key("mod+1")?;
     app.wait_for("Today's Slate")?;
+    app.press_key("mod+shift+l")?;
+    app.wait_for_gone("Ecclesia Vault Locked", gone_timeout)?;
+
+    // Enable Vault Lock in Settings -> Privacy & Security, then verify mod+shift+l locks & unlocks cleanly.
+    app.press_key("mod+,")?;
+    app.wait_for("Appearance & Icon")?;
+    app.press("label:Settings section Privacy & Security")?;
+    app.press("Enabled (On)")?;
+    app.press("Close")?;
+
     app.press_key("mod+shift+l")?;
     app.wait_for("Ecclesia Vault Locked")?;
     app.press_key("mod+k")?;
@@ -439,10 +469,10 @@ fn work_time_suite_w1_w4_analytics_local_tz_stopwatch_and_tango_icons() -> Resul
 
     // 7. Activity Timeline & Focus Quality (strictly OFF by default -> opt-in -> sample -> convert).
     app.press("label:Activity & Focus")?;
-    app.wait_for("Watcher OFF · Privacy First")?;
+    app.wait_for("Watcher OFF | Privacy First")?;
     app.wait_for("On-Device Focus Quality & Anti-Burnout Score")?;
     app.press("Enable Activity Watcher")?;
-    app.wait_for("Watcher ON · 100% Local Encrypted")?;
+    app.wait_for("Watcher ON | 100% Local Encrypted")?;
     app.press("Record Activity Sample")?;
     app.wait_for("Convert to Time Entry")?;
     app.press("Convert to Time Entry >> nth=0")?;
@@ -491,16 +521,54 @@ fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
     app.wait_for("Week at a glance")?;
     app.wait_for("Rung Focus Studio")?;
 
-    // 1. Overview Hero Dark Live Shift Tracker: Punch In -> Switch task -> Stop
+    // 1. Overview Hero Dark Live Shift Tracker: Punch In -> Concurrent Multi-Task Logging (Sync w/ Main Start + Own Counter) -> Stop All
     app.press("Punch In")?;
     app.wait_for("Tracking now")?;
     app.fast_forward(Duration::from_secs(3 * 60))?;
+
+    // Add concurrent item synced with main shift start
+    app.type_text(
+        "text:Add concurrent task/item to this running log...",
+        "Design System Audit",
+    )?;
+    app.press("+ Add Concurrent")?;
+    app.wait_for("Design System Audit")?;
+    app.wait_for("Synced w/ Main")?;
+
+    // Add second concurrent item with its own independent counter
+    app.press("Own Counter")?;
+    app.type_text(
+        "text:Add concurrent task/item to this running log...",
+        "Security Docs Review",
+    )?;
+    app.press("+ Add Concurrent")?;
+    app.wait_for("Security Docs Review")?;
+    app.wait_for("Concurrent Running Logs (2)")?;
+
+    // Log first parallel item individually, then Stop All remaining shifts
+    app.press("Log Item >> nth=0")?;
+    app.wait_for("Concurrent Running Logs (1)")?;
+    app.press("Stop All")?;
+    app.wait_for("Ready to track")?;
+
+    // Re-verify single-shift Switch task -> Stop flow
+    app.press("Punch In")?;
+    app.wait_for("Tracking now")?;
     app.press("Switch task")?;
     app.wait_for("Tracking now")?;
     app.press("Stop")?;
     app.wait_for("Ready to track")?;
 
-    // 2. Top Global Bar controls: quick 12h/24h toggle + Rung Light/Dark theme rocker
+    // 2. Top Global Bar controls: left sidebar collapse/expand, quick 12h/24h toggle + Light/Dark theme rocker
+    app.press("label:Toggle Left Sidebar")?;
+    app.wait_for_gone("PLANNER", Duration::from_secs(2))?;
+    app.press("label:Toggle Left Sidebar")?;
+    app.wait_for("PLANNER")?;
+    app.press_key("mod+b")?;
+    app.wait_for_gone("PLANNER", Duration::from_secs(2))?;
+    app.press_key("mod+b")?;
+    app.wait_for("PLANNER")?;
+
     app.press("label:Quick Toggle Clock Format")?;
     app.wait_for("text:12h")?;
     app.wait_for("text:/8a|9a/")?;
@@ -510,12 +578,10 @@ fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
     app.press("label:Quick Toggle Light Dark Theme")?;
     app.press("label:Quick Toggle Light Dark Theme")?;
 
-    // 3. Tier 1 Narrow Icon Rail -> Focus -> Rung 3D 60-Tick Dial, Microseconds, Sweep Second Hand & Step Cues CRUD
+    // 3. Tier 1 Narrow Icon Rail -> Focus -> Clean Rung 3D 60-Tick Dial (default 2-digit microseconds + Option 1 trail) & Step Cues CRUD
     app.press("label:Rail Focus")?;
     app.wait_for("Horological Focus Dial")?;
-    app.wait_for(".000000")?;
-    app.press("Sweep Second Hand")?;
-    app.press("60-Tick Ring")?;
+    app.wait_for(".00")?;
     app.wait_for("Rung Step Cues")?;
     app.wait_for("2 cues")?;
     app.wait_for("STEP #1")?;
@@ -528,12 +594,23 @@ fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
     app.press("label:Remove Step 3")?;
     app.wait_for("2 cues")?;
 
-    // 3b. Timers section also features the 3D Rung Rotary Timer + Sweep Second Hand + Microseconds
+    // 3b. Timers section also features the clean 3D Rung Rotary Timer + default Option 1 Trail + 2-digit Microseconds
     app.press("label:Timers")?;
     app.wait_for("Rung 3D Rotary Timer")?;
-    app.wait_for(".000000")?;
-    app.press("Sweep Second Hand")?;
-    app.press("60-Tick Ring")?;
+    app.wait_for("Solid Trail + Dashed Runway")?;
+    app.wait_for(".00")?;
+
+    // 3c. Reminders & Event Countdowns workspace (`mod+shift+r`): live "Time left to <event>" + create event
+    app.press_key("mod+shift+r")?;
+    app.wait_for("Reminders & Event Countdowns")?;
+    app.wait_for("Time left to Weekly Architecture & Sync Review")?;
+    app.type_text(
+        "text:Event name (e.g. Board Review, Flight to London)...",
+        "Launch Gala",
+    )?;
+    app.press("+ Add Reminder")?;
+    app.wait_for("Time left to Launch Gala")?;
+    app.press("Mark Done")?;
 
     // 4. Keyboard shortcut mod+shift+o returns straight to Overview Command Center
     app.press_key("mod+shift+o")?;
@@ -552,7 +629,7 @@ fn tasks_microsoft_todo_folders_lists_and_subtasks_crud() -> Result<(), String> 
 
     // 1. Default Microsoft To Do smart folders work cleanly
     app.press("label:Folder Today")?;
-    app.wait_for("My Day slate · tasks planned for today")?;
+    app.wait_for("My Day slate | tasks planned for today")?;
     app.press("label:Folder Important")?;
     app.wait_for("Priority P1 commitments requiring focus")?;
     app.press("label:Folder Planned")?;
@@ -570,13 +647,16 @@ fn tasks_microsoft_todo_folders_lists_and_subtasks_crud() -> Result<(), String> 
     app.press("+ New List")?;
     app.wait_for("label:List Sunday Prep")?;
 
-    // 3. Add a task inside the new List and manage its Subtasks/Steps
+    // 3. Add a task with an explicit deadline inside the new List and manage its Subtasks/Steps
     app.type_text(
         "text:Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
         "Prepare worship slides !p1 ~30m",
     )?;
+    app.type_text("text:Deadline (YYYY-MM-DD)", "2026-12-20")?;
+    app.wait_for("Deadline: 2026-12-20")?;
     app.press("Add Task")?;
     app.wait_for("Prepare worship slides")?;
+    app.wait_for("Due 2026-12-20")?;
 
     app.type_text("text:Add a subtask / step...", "Finalize scripture slides")?;
     app.press("Add Step")?;
