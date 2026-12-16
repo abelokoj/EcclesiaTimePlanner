@@ -9,10 +9,10 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{
-    AppStore, DialogKind, ReminderItem, ReminderType, RemindersTab, day_diff_iso, day_of_month,
-    day_on_or_after, days_from_iso, format_date_clock, format_iso_date, format_long_date,
-    format_month_year, format_short_date, format_time_of_day, monday_of_iso, parse_hm,
-    parse_iso_date, reminder_alert_instant_ms, reminder_detail, reminder_display_title,
+    AppStore, ConfirmAction, DialogKind, ReminderItem, ReminderType, RemindersTab, day_diff_iso,
+    day_of_month, day_on_or_after, days_from_iso, format_date_clock, format_iso_date,
+    format_long_date, format_month_year, format_short_date, format_time_of_day, monday_of_iso,
+    parse_hm, parse_iso_date, reminder_alert_instant_ms, reminder_detail, reminder_display_title,
     reminder_is_done, reminder_next_day, reminder_occurrence_ms, reminders_for_day,
     time_to_reminder, weekday_short,
 };
@@ -394,13 +394,42 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     .text_color(move || theme.get().palette().muted)
     .into_element();
 
-    let header_actions = primary_button(theme, Some(IconKind::Plus), "New reminder", move || {
-        let default_date = store.reminders_date_filter.get_untracked();
-        store.open_dialog(DialogKind::Reminder {
-            reminder_id: None,
-            default_date,
-        });
-    });
+    let header_actions = view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(when(
+            move || store.reminders.with(|list| !list.is_empty()),
+            move || {
+                subtle_button(
+                    theme,
+                    Some(IconKind::Trash2),
+                    "Clear reminders",
+                    false,
+                    move || {
+                        store.open_dialog(DialogKind::Confirm {
+                            title: "Clear all reminders?".to_owned(),
+                            message: "All preinstalled and custom reminders will be removed. You can undo right after."
+                                .to_owned(),
+                            ok_label: "Clear all reminders".to_owned(),
+                            action: ConfirmAction::ClearReminders,
+                        });
+                    },
+                )
+            },
+        ))
+        .child(primary_button(
+            theme,
+            Some(IconKind::Plus),
+            "New reminder",
+            move || {
+                let default_date = store.reminders_date_filter.get_untracked();
+                store.open_dialog(DialogKind::Reminder {
+                    reminder_id: None,
+                    default_date,
+                });
+            },
+        ));
 
     // Type filter chips row
     let type_filter_bar = {

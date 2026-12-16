@@ -6,16 +6,19 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{
-    AppStore, DialogKind, NavSection, TaskItem, add_days_iso, day_of_month, day_project_dots,
+    AppStore, DialogKind, NavSection, TaskItem, add_days_iso, day_of_month, day_project_badges,
     format_clock_ms, format_duration_min, format_long_date_with_year, format_short_date,
     format_time_of_day, min_now_at, monday_of_iso, week_days_iso, weekday_long, weekday_short,
 };
 use crate::ui::{
     controls::{
-        checkbox_circle, count_pill, dark_pill_button, dot_badge, empty_state, icon_button,
-        page_header, panel_card, primary_button, section_head, subtle_button,
+        checkbox_circle, count_pill, dark_pill_button, empty_state, icon_button, page_header,
+        panel_card, primary_button, section_head, subtle_button,
     },
-    icons::{IconKind, icon, icon_with_tick, play_icon_filled, tickmark_glyph},
+    icons::{
+        IconKind, icon, icon_with_tick, play_icon_filled, project_icon, project_icon_tinted,
+        tickmark_glyph,
+    },
     theme::{radius, rgb_alpha},
 };
 
@@ -181,29 +184,30 @@ fn week_strip(store: AppStore) -> impl IntoElement {
         for d in dates {
             let is_chosen = d == selected;
             let is_today = d == today;
-            let dots = day_project_dots(store, &d);
+            let badges = day_project_badges(store, &d);
             let label = format_long_date_with_year(&d);
             let wd = weekday_short(&d);
             let dom = day_of_month(&d).to_string();
             let click_day = d.clone();
 
             let mut dots_row = view()
-                .h(px(6.0))
+                .h(px(12.0))
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(3.0));
-            for tone in dots {
-                dots_row =
-                    dots_row.child(view().w(px(5.0)).h(px(5.0)).rounded(px(radius::PILL)).bg(
-                        move || {
-                            if is_chosen {
-                                theme.get().palette().on.opacity(0.84)
-                            } else {
-                                tone.tone()
-                            }
-                        },
-                    ));
+                .gap(px(4.0));
+            for (proj_icon_name, tone) in badges {
+                dots_row = dots_row.child(project_icon_tinted(
+                    &proj_icon_name,
+                    move || {
+                        if is_chosen {
+                            theme.get().palette().on.opacity(0.92)
+                        } else {
+                            tone.tone()
+                        }
+                    },
+                    10.5,
+                ));
             }
 
             row = row.child(
@@ -459,15 +463,15 @@ fn timeline_slot(
         title_el = title_el.line_through();
     }
 
-    let mut track = view().w(px(25.0)).flex_shrink(0.0).relative();
+    let mut track = view().w(px(28.0)).flex_shrink(0.0).relative();
     if !(is_first && is_last) {
         let mut line = view()
             .absolute()
-            .left(px(6.0))
+            .left(px(9.0))
             .w(px(1.0))
             .bg(move || theme.get().palette().line);
         if is_first {
-            line = line.top(px(20.0)).bottom(px(0.0));
+            line = line.top(px(22.0)).bottom(px(0.0));
         } else if is_last {
             line = line
                 .top(px(if pad_top { -13.0 } else { 0.0 }))
@@ -480,14 +484,14 @@ fn timeline_slot(
         track = track.child(line);
     }
 
-    // Colored dot on track
+    // Small project icon node on track
     track = track.child(
         view()
             .absolute()
-            .top(px(16.0))
+            .top(px(13.0))
             .left(px(0.0))
-            .w(px(13.0))
-            .h(px(13.0))
+            .w(px(19.0))
+            .h(px(19.0))
             .rounded(px(radius::PILL))
             .items_center()
             .justify_center()
@@ -495,16 +499,14 @@ fn timeline_slot(
                 let p = theme.get().palette();
                 if is_now { p.tint } else { p.panel }
             })
-            .child(
-                view()
-                    .w(px(9.0))
-                    .h(px(9.0))
-                    .rounded(px(radius::PILL))
-                    .bg(move || {
-                        let p = theme.get().palette();
-                        if is_now { p.accent } else { tone.tone() }
-                    }),
-            ),
+            .child(project_icon_tinted(
+                &proj.icon,
+                move || {
+                    let p = theme.get().palette();
+                    if is_now { p.accent } else { tone.tone() }
+                },
+                12.5,
+            )),
     );
 
     let mut card = view()
@@ -1430,7 +1432,7 @@ pub(crate) fn task_row(
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .child(dot_badge(tone, 7.0))
+                        .child(project_icon(&proj.icon, tone, 13.0))
                         .child(
                             text(format!("{}{}", proj.title, meta_suffix))
                                 .text_size(px(12.0))

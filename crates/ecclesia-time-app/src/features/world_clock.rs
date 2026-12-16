@@ -283,7 +283,6 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
     let query = signal(String::new());
     let query_limit = signal(12_usize);
-    let finder_open = signal(false);
     let atlas_size = signal((780.0_f32, 340.0_f32));
     let drag_anchor: Signal<Option<(f32, f32, f32, f32)>> = signal(None);
 
@@ -340,14 +339,16 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .text_size(px(13.5))
                 .text_color(move || theme.get().palette().ink)
                 .value(move || query.get())
-                .on_focus(move || finder_open.set(true))
                 .on_change(move |raw: &str| {
                     query.set(raw.to_owned());
                     query_limit.set(12);
-                    finder_open.set(true);
                 })
                 .on_submit(move |raw: &str| {
-                    let res = search_world_cities(raw, 1);
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
+                    let res = search_world_cities(trimmed, 1);
                     if let Some(first) = res.items.into_iter().next() {
                         store.add_world_city(WorldCity {
                             id: first.id,
@@ -358,30 +359,30 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             lon: first.lon,
                         });
                         query.set(String::new());
-                        finder_open.set(false);
+                        query_limit.set(12);
                     }
                 }),
         )
         .child(when(
-            move || !query.with(String::is_empty) || finder_open.get(),
+            move || !query.with(String::is_empty),
             move || {
                 icon_button(
                     theme,
                     IconKind::X,
                     14.0,
-                    "Close city search",
+                    "Clear city search",
                     false,
                     move || {
                         query.set(String::new());
-                        finder_open.set(false);
+                        query_limit.set(12);
                     },
                 )
             },
         ));
 
-    // Offline city search results dropdown card (rendered directly above atlas when open or querying)
+    // Offline city search results dropdown card (rendered only while actively searching)
     let search_results = when(
-        move || finder_open.get() || !query.with(String::is_empty),
+        move || !query.with(|q| q.trim().is_empty()),
         move || {
             panel_card(theme)
                 .w_full()
@@ -443,7 +444,10 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
 
                     let mut list = view().w_full().gap(px(2.0));
                     for rec in hits {
-                        let already = pinned.iter().any(|c| c.id == rec.id || c.zone == rec.zone);
+                        let already = pinned.iter().any(|c| {
+                            c.id == rec.id
+                                || (c.zone == rec.zone && c.name.eq_ignore_ascii_case(&rec.name))
+                        });
                         let local_time = format_zone_time(&rec.zone, now, h24).0;
                         let city_name = rec.name.clone();
                         let city_region = rec.region.clone();
@@ -468,7 +472,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .on_press(move || {
                                     store.add_world_city(city_to_add.clone());
                                     query.set(String::new());
-                                    finder_open.set(false);
+                                    query_limit.set(12);
                                 })
                                 .w_full()
                                 .px(px(12.0))

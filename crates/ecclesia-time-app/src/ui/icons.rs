@@ -303,9 +303,8 @@ pub(crate) fn play_icon_filled(size_px: f32, color: impl Fn() -> Hsla + 'static)
     .flex_shrink(0.0)
 }
 
-/// Compact solid project silhouette icon matching prototype `projectIcon()` (viewBox `0 0 24 24`, `evenodd`).
-pub(crate) fn project_icon(icon_name: &str, tone: ProjectTone, size_px: f32) -> CanvasView {
-    let path_data: &'static str = match icon_name {
+fn project_icon_path(icon_name: &str) -> &'static str {
+    match icon_name {
         "FlaskConical" => {
             "M8.2 1.8h7.6a1.15 1.15 0 0 1 0 2.3H15v5.1l6.3 9.6c1 1.55-.13 3.4-2 3.4H4.7c-1.87 0-3-1.85-2-3.4L9 9.2V4.1h-.8a1.15 1.15 0 0 1 0-2.3ZM11.1 4.1v5.55L8.7 13.4c2.4-1.2 4.4 1.4 6.9.35l-2.7-4.1V4.1Z"
         }
@@ -321,19 +320,33 @@ pub(crate) fn project_icon(icon_name: &str, tone: ProjectTone, size_px: f32) -> 
         _ => {
             "M1.5 6a2.8 2.8 0 0 1 2.8-2.8h4.4c.8 0 1.5.3 2 .9l2 2.1h7A2.8 2.8 0 0 1 22.5 9v9.2a2.8 2.8 0 0 1-2.8 2.8H4.3a2.8 2.8 0 0 1-2.8-2.8Z"
         }
-    };
-    let fill = tone.tone();
+    }
+}
+
+/// Compact solid project silhouette icon tinted dynamically via `color` (viewBox `0 0 24 24`, `evenodd`).
+pub(crate) fn project_icon_tinted(
+    icon_name: &str,
+    color: impl Fn() -> Hsla + 'static,
+    size_px: f32,
+) -> CanvasView {
+    let path_data = project_icon_path(icon_name);
     canvas(move || {
         let s = size_px / 24.0;
         let path = svg_path(path_data);
         Painter::new()
             .scale(s, s)
-            .fill_color(fill)
+            .fill_color(color())
             .fill_path(&path, FillRule::EvenOdd)
     })
     .w(px(size_px))
     .h(px(size_px))
     .flex_shrink(0.0)
+}
+
+/// Compact solid project silhouette icon matching prototype `projectIcon()` (viewBox `0 0 24 24`, `evenodd`).
+pub(crate) fn project_icon(icon_name: &str, tone: ProjectTone, size_px: f32) -> CanvasView {
+    let fill = tone.tone();
+    project_icon_tinted(icon_name, move || fill, size_px)
 }
 
 fn stroke_circle(p: Painter, cx: f32, cy: f32, r: f32) -> Painter {

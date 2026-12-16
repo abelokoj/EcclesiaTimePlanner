@@ -102,7 +102,7 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     app.press("Export CSV")?;
     app.wait_for("text:/Exported .* weekly entries as CSV to clipboard/")?;
 
-    // 4. Tasks workspace: NLP quick-add, status filters, and sidebar project filter.
+    // 4. Tasks workspace: NLP quick-add, status filters, Date/Time picker + AM/PM dialog, Clear tasks + Undo, and sidebar project filter.
     app.press("label:Tasks")?;
     app.wait_for("Add a task, e.g. Review draft tomorrow at 2pm for 45m")?;
     app.type_text(
@@ -110,6 +110,29 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
         "Verify v3 milestones tomorrow at 2pm for 45m",
     )?;
     app.press("Add")?;
+    app.wait_for("Verify v3 milestones")?;
+
+    // Open New task dialog -> exercise interactive Date Picker + AM/PM toggle + Time Picker.
+    app.press("New task")?;
+    app.wait_for("Start time")?;
+    app.type_text("text:Task name", "Afternoon planning session")?;
+    app.press("role:dialog >> label:Open date picker")?;
+    app.press("role:dialog >> label:Pick date 2026-12-17")?;
+    app.press("role:dialog >> label:Select PM")?;
+    app.press("role:dialog >> label:Open time picker")?;
+    app.press("role:dialog >> label:Hour 3")?;
+    app.press("role:dialog >> label:Minute 15")?;
+    app.press("role:dialog >> label:Close time picker")?;
+    app.wait_for("text:/Scheduled from 3:15 PM/")?;
+    app.press("Add task")?;
+    app.wait_for("Afternoon planning session")?;
+
+    // Clear all tasks with confirmation and verify Undo restores them cleanly.
+    app.press("Clear tasks")?;
+    app.wait_for("Clear all tasks?")?;
+    app.press("Clear all tasks")?;
+    app.wait_for("All tasks cleared")?;
+    app.press("Undo")?;
     app.wait_for("Verify v3 milestones")?;
 
     app.press("label:Today >> nth=1")?;
@@ -278,14 +301,33 @@ fn timers_countdown_stopwatch_laps_and_world_clock_offline_atlas() -> Result<(),
     app.press("label:Toggle day and night shading")?;
     app.press("label:Toggle day and night shading")?;
 
-    // Offline city search over bundled 81,943-city Part 0 atlas (with comma narrowing) and add Dublin.
+    // Offline city search: empty / whitespace input must NOT show the browse list;
+    // results appear only while typing a real query and disappear immediately once a city is selected.
+    app.wait_for_gone("Shanghai", gone_timeout)?;
+    app.type_text("label:Search and add a city", "   ")?;
+    app.wait_for_gone("Shanghai", gone_timeout)?;
     app.type_text("label:Search and add a city", "Dublin, Ireland")?;
-    app.wait_for("text:/cities offline/")?;
-    app.wait_for("Download 5.1M more places")?;
+    app.wait_for("text:/smaller towns optional/")?;
     app.press("label:Add Dublin, Leinster, Ireland")?;
     app.wait_for("label:Remove Dublin")?;
+    app.wait_for_gone("label:Add Dublin, Leinster, Ireland", gone_timeout)?;
+    app.wait_for_gone("text:/smaller towns optional/", gone_timeout)?;
 
-    // Remove Dublin cleanly.
+    // Adding a second city in the same IANA timezone (Boston alongside New York, both America/New_York)
+    // must add it cleanly to the bottom shelf rather than silently rejecting it by timezone.
+    app.type_text("label:Search and add a city", "Boston, Massachusetts")?;
+    app.press("label:Add Boston, Massachusetts, United States")?;
+    app.wait_for("label:Remove Boston")?;
+    app.wait_for("label:Remove New York")?;
+    app.wait_for_gone(
+        "label:Add Boston, Massachusetts, United States",
+        gone_timeout,
+    )?;
+    app.wait_for_gone("text:/smaller towns optional/", gone_timeout)?;
+
+    // Remove Boston and Dublin cleanly.
+    app.press("label:Remove Boston")?;
+    app.wait_for_gone("label:Remove Boston", gone_timeout)?;
     app.press("label:Remove Dublin")?;
     app.wait_for_gone("label:Remove Dublin", gone_timeout)?;
     Ok(())
@@ -360,6 +402,14 @@ fn reminders_six_types_spotlight_mini_calendar_add_complete_and_skip() -> Result
     app.press("label:Upcoming")?;
     app.press("label:Skip this occurrence of Stretch break")?;
     app.wait_for("Occurrence skipped")?;
+
+    // Clear all reminders with confirmation and verify Undo restores them.
+    app.press("Clear reminders")?;
+    app.wait_for("Clear all reminders?")?;
+    app.press("Clear all reminders")?;
+    app.wait_for("All reminders cleared")?;
+    app.press("Undo")?;
+    app.wait_for("Maya's birthday")?;
     Ok(())
 }
 

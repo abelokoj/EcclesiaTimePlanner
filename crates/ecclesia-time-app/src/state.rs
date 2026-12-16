@@ -826,6 +826,11 @@ pub(crate) enum ConfirmAction {
     FinishFocusSession { can_complete_task: bool },
     ChangeFocusMode(u8),
     ClearSampleData,
+    ClearTasks,
+    ClearReminders,
+    ClearHabits,
+    ClearLogs,
+    ClearTimers,
     RestoreDemoData,
 }
 
@@ -2045,13 +2050,23 @@ impl AppStore {
         self.save_workspace();
     }
 
-    /// Adds a city to the World Clock shelf if not already pinned.
+    /// Returns `true` when two [`WorldCity`] entries represent the same city
+    /// (matching ID, or matching city name and IANA timezone for seeded cities).
+    #[must_use]
+    pub(crate) fn same_world_city(a: &WorldCity, b: &WorldCity) -> bool {
+        a.id == b.id || (a.zone == b.zone && a.name.eq_ignore_ascii_case(&b.name))
+    }
+
+    /// Adds a city to the World Clock shelf if that exact city is not already pinned.
     pub(crate) fn add_world_city(&self, city: WorldCity) {
-        let exists = self
-            .world_cities
-            .with_untracked(|list| list.iter().any(|c| c.id == city.id || c.zone == city.zone));
-        if exists {
-            self.map_active_city.set(Some(city.id));
+        let existing_id = self.world_cities.with_untracked(|list| {
+            list.iter()
+                .find(|c| Self::same_world_city(c, &city))
+                .map(|c| c.id.clone())
+        });
+        if let Some(id) = existing_id {
+            self.map_active_city.set(Some(id));
+            self.notify("City already added", false);
             return;
         }
         let cid = city.id.clone();
@@ -2255,6 +2270,48 @@ impl AppStore {
         self.notify("Sample data cleared", true);
     }
 
+    /// Clears all tasks (and linked task reminders' task references) with Undo support.
+    pub(crate) fn clear_tasks(&self) {
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.tasks.set(Vec::new());
+        self.focus.update(|f| f.task_id.clear());
+        self.save_workspace();
+        self.notify("All tasks cleared", true);
+    }
+
+    /// Clears all reminders with Undo support.
+    pub(crate) fn clear_reminders(&self) {
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.reminders.set(Vec::new());
+        self.save_workspace();
+        self.notify("All reminders cleared", true);
+    }
+
+    /// Clears all habits with Undo support.
+    pub(crate) fn clear_habits(&self) {
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.habits.set(Vec::new());
+        self.save_workspace();
+        self.notify("All habits cleared", true);
+    }
+
+    /// Clears all time logs and active running counters with Undo support.
+    pub(crate) fn clear_logs(&self) {
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.logs.set(Vec::new());
+        self.running.set(Vec::new());
+        self.save_workspace();
+        self.notify("All time logs cleared", true);
+    }
+
+    /// Clears all countdown timers with Undo support.
+    pub(crate) fn clear_timers(&self) {
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.timers.set(Vec::new());
+        self.save_workspace();
+        self.notify("All timers cleared", true);
+    }
+
     /// Restores the full v3 demo dataset.
     pub(crate) fn restore_demo_data(&self) {
         let now = self.now_ms.get_untracked();
@@ -2313,6 +2370,11 @@ impl AppStore {
                 self.set_focus_mode(mode);
             }
             ConfirmAction::ClearSampleData => self.clear_sample_data(),
+            ConfirmAction::ClearTasks => self.clear_tasks(),
+            ConfirmAction::ClearReminders => self.clear_reminders(),
+            ConfirmAction::ClearHabits => self.clear_habits(),
+            ConfirmAction::ClearLogs => self.clear_logs(),
+            ConfirmAction::ClearTimers => self.clear_timers(),
             ConfirmAction::RestoreDemoData => self.restore_demo_data(),
         }
     }
@@ -4018,20 +4080,21 @@ pub(crate) fn reminders_for_day(
     list
 }
 
-/// Returns up to 3 unique project tones for scheduled tasks on `day_iso`.
+/// Returns up to 3 unique `(icon_name, tone)` badges for scheduled projects on `day_iso`.
 #[must_use]
-pub(crate) fn day_project_dots(store: AppStore, day_iso: &str) -> Vec<ProjectTone> {
+pub(crate) fn day_project_badges(store: AppStore, day_iso: &str) -> Vec<(String, ProjectTone)> {
     let mut seen = BTreeSet::new();
-    let mut tones = Vec::new();
+    let mut badges = Vec::new();
     for task in store.planned_tasks(day_iso) {
         if seen.insert(task.project_id.clone()) {
-            tones.push(store.project_by_id(&task.project_id).tone);
-            if tones.len() == 3 {
+            let proj = store.project_by_id(&task.project_id);
+            badges.push((proj.icon, proj.tone));
+            if badges.len() == 3 {
                 break;
             }
         }
     }
-    tones
+    badges
 }
 
 #[cfg(test)]

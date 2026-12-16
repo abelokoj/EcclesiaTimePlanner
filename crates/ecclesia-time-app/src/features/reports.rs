@@ -8,8 +8,8 @@ use crate::state::{
     week_days_iso, weekday_short,
 };
 use crate::ui::{
-    controls::{dot_badge, icon_button, page_header, panel_card, subtle_button},
-    icons::IconKind,
+    controls::{icon_button, page_header, panel_card, subtle_button},
+    icons::{IconKind, project_icon},
 };
 
 /// Renders the v3 Reports workspace screen.
@@ -226,7 +226,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(9.0))
-                                .child(dot_badge(tone, 8.0))
+                                .child(project_icon(&proj.icon, tone, 15.0))
                                 .child(
                                     text(proj.title)
                                         .text_size(px(14.0))

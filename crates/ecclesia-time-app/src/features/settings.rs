@@ -818,7 +818,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                     move || {
                         store.open_dialog(DialogKind::Confirm {
                             title: "Replace this workspace?".to_owned(),
-                            message: "Current tasks, timers, and logs will be cleared."
+                            message: "All preinstalled and current tasks, reminders, habits, timers, and logs will be cleared."
                                 .to_owned(),
                             ok_label: "Continue".to_owned(),
                             action: ConfirmAction::ClearSampleData,
@@ -840,6 +840,99 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                         });
                     },
                 )),
+        )
+        .child(
+            view()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    text("Clear individual sections")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().muted),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(subtle_button(
+                            theme,
+                            Some(IconKind::Trash2),
+                            "Clear tasks",
+                            true,
+                            move || {
+                                store.open_dialog(DialogKind::Confirm {
+                                    title: "Clear all tasks?".to_owned(),
+                                    message: "All tasks will be removed. You can undo right after."
+                                        .to_owned(),
+                                    ok_label: "Clear tasks".to_owned(),
+                                    action: ConfirmAction::ClearTasks,
+                                });
+                            },
+                        ))
+                        .child(subtle_button(
+                            theme,
+                            Some(IconKind::Trash2),
+                            "Clear reminders",
+                            true,
+                            move || {
+                                store.open_dialog(DialogKind::Confirm {
+                                    title: "Clear all reminders?".to_owned(),
+                                    message: "All reminders will be removed. You can undo right after."
+                                        .to_owned(),
+                                    ok_label: "Clear reminders".to_owned(),
+                                    action: ConfirmAction::ClearReminders,
+                                });
+                            },
+                        ))
+                        .child(subtle_button(
+                            theme,
+                            Some(IconKind::Trash2),
+                            "Clear habits",
+                            true,
+                            move || {
+                                store.open_dialog(DialogKind::Confirm {
+                                    title: "Clear all habits?".to_owned(),
+                                    message: "All habits and streaks will be removed. You can undo right after."
+                                        .to_owned(),
+                                    ok_label: "Clear habits".to_owned(),
+                                    action: ConfirmAction::ClearHabits,
+                                });
+                            },
+                        ))
+                        .child(subtle_button(
+                            theme,
+                            Some(IconKind::Trash2),
+                            "Clear time logs",
+                            true,
+                            move || {
+                                store.open_dialog(DialogKind::Confirm {
+                                    title: "Clear all time logs?".to_owned(),
+                                    message: "All logged time entries and running counters will be removed. You can undo right after."
+                                        .to_owned(),
+                                    ok_label: "Clear time logs".to_owned(),
+                                    action: ConfirmAction::ClearLogs,
+                                });
+                            },
+                        ))
+                        .child(subtle_button(
+                            theme,
+                            Some(IconKind::Trash2),
+                            "Clear timers",
+                            true,
+                            move || {
+                                store.open_dialog(DialogKind::Confirm {
+                                    title: "Clear all timers?".to_owned(),
+                                    message: "All countdown timers will be removed. You can undo right after."
+                                        .to_owned(),
+                                    ok_label: "Clear timers".to_owned(),
+                                    action: ConfirmAction::ClearTimers,
+                                });
+                            },
+                        )),
+                ),
         )
         .child(
             text("No cloud sync or telemetry runs automatically. Keep the planner open for in-app reminder alerts. Time log exports are plain CSV files.")

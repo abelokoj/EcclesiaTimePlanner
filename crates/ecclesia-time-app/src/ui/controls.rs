@@ -267,7 +267,7 @@ where
     row
 }
 
-/// Circular completion checkbox (`20x20px`) rendering the user's active [`TickmarkStyle`].
+/// Two-line-spanning circular completion checkbox (`36x36px`) rendering the active [`TickmarkStyle`].
 pub(crate) fn checkbox_circle(
     theme: Signal<ThemeId>,
     tick_style: Signal<TickmarkStyle>,
@@ -282,13 +282,13 @@ pub(crate) fn checkbox_circle(
         .selected(checked)
         .cursor(Cursor::Pointer)
         .on_press(on_toggle)
-        .w(px(21.0))
-        .h(px(21.0))
+        .w(px(36.0))
+        .h(px(36.0))
         .flex_shrink(0.0)
         .items_center()
         .justify_center()
         .rounded(px(radius::PILL))
-        .border_1()
+        .border(px(1.5))
         .border_color(move || {
             let p = theme.get().palette();
             if checked() {
@@ -312,7 +312,7 @@ pub(crate) fn checkbox_circle(
             })
         })
         .child(when(checked, move || {
-            tickmark_glyph(move || tick_style.get(), 13.0, white)
+            tickmark_glyph(move || tick_style.get(), 21.0, white)
         }))
 }
 

@@ -19,17 +19,18 @@ use crate::features::command_palette;
 use crate::persistence::{export_encrypted_copy, import_encrypted_copy};
 use crate::state::{
     AppStore, ConfirmAction, DialogKind, FocusSound, NoticeRule, NoticeUnit, ReminderItem,
-    ReminderType, RepeatRule, add_days_iso, day_diff_iso, format_date_clock, format_hm,
-    format_long_date, format_short_date, format_time_of_day, local_hm_at, month_days, month_name,
-    notification_defaults, parse_hm, parse_iso_date, reminder_alert_instant_ms, reminder_next_day,
-    resolve_custom_notice_date, time_to_reminder, today_iso_at,
+    ReminderType, RepeatRule, add_days_iso, day_diff_iso, day_of_month, format_date_clock,
+    format_hm, format_long_date, format_month_year, format_short_date, format_time_of_day,
+    local_hm_at, monday_of_iso, month_days, month_name, notification_defaults, parse_hm,
+    parse_iso_date, reminder_alert_instant_ms, reminder_next_day, resolve_custom_notice_date,
+    time_to_reminder, today_iso_at,
 };
 use crate::ui::{
     controls::{
         count_pill, dot_badge, icon_button, numeric_input, primary_button, segmented_control,
         subtle_button, text_input,
     },
-    icons::{IconKind, icon},
+    icons::{IconKind, icon, project_icon},
     theme::{ProjectTone, ThemeId, radius},
 };
 
@@ -199,7 +200,7 @@ fn project_picker_chips(store: AppStore, selected: Signal<String>) -> impl IntoE
                         p.base
                     }
                 })
-                .child(dot_badge(proj.tone, 8.0))
+                .child(project_icon(&proj.icon, proj.tone, 14.0))
                 .child(
                     text(proj.title)
                         .text_size(px(12.5))
@@ -240,6 +241,724 @@ fn masked_input(
         .border_1()
         .border_color(move || theme.get().palette().line)
         .focus(move |s| s.border_color(move || theme.get().palette().accent))
+}
+
+fn shift_month_anchor(iso: &str, delta_months: i32) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    let total = d.year * 12 + (i32::from(d.month) - 1) + delta_months;
+    let y = total.div_euclid(12);
+    let m = (total.rem_euclid(12) + 1) as u8;
+    format!("{y:04}-{m:02}-01")
+}
+
+fn format_12h_input(min: u16) -> String {
+    let wrapped = min % 1440;
+    let h24 = wrapped / 60;
+    let m = wrapped % 60;
+    let h12 = match h24 % 12 {
+        0 => 12,
+        v => v,
+    };
+    let suffix = if wrapped < 720 { "AM" } else { "PM" };
+    format!("{h12}:{m:02} {suffix}")
+}
+
+fn apply_meridiem(time_sig: Signal<String>, want_pm: bool) -> u16 {
+    let next_min = match parse_hm(&time_sig.get_untracked()) {
+        Some(cur) => {
+            let h12 = (cur / 60) % 12;
+            let m = cur % 60;
+            let h24 = if want_pm { h12 + 12 } else { h12 };
+            h24 * 60 + m
+        }
+        None => {
+            if want_pm {
+                13 * 60
+            } else {
+                9 * 60
+            }
+        }
+    };
+    time_sig.set(format_12h_input(next_min));
+    next_min
+}
+
+fn picker_toggle_button(
+    theme: Signal<ThemeId>,
+    kind: IconKind,
+    label: &'static str,
+    open_sig: Signal<bool>,
+    other_open: Option<Signal<bool>>,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(label)
+        .selected(move || open_sig.get())
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
+            let next = !open_sig.get_untracked();
+            open_sig.set(next);
+            if next && let Some(other) = other_open {
+                other.set(false);
+            }
+        })
+        .w(px(38.0))
+        .h(px(40.0))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(move || {
+            let p = theme.get().palette();
+            if open_sig.get() { p.accent } else { p.line }
+        })
+        .bg(move || {
+            let p = theme.get().palette();
+            if open_sig.get() { p.tint } else { p.base }
+        })
+        .hover(move |s| s.bg(move || theme.get().palette().well))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(icon(kind, 16.0, move || {
+            let p = theme.get().palette();
+            if open_sig.get() { p.accent } else { p.muted }
+        }))
+}
+
+fn date_input_with_toggle(
+    theme: Signal<ThemeId>,
+    date_sig: Signal<String>,
+    open_sig: Signal<bool>,
+    other_open: Option<Signal<bool>>,
+    on_submit: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(view().flex_1().min_w(px(0.0)).child(text_input(
+            theme,
+            "YYYY-MM-DD",
+            date_sig,
+            on_submit,
+        )))
+        .child(picker_toggle_button(
+            theme,
+            IconKind::CalendarDays,
+            "Open date picker",
+            open_sig,
+            other_open,
+        ))
+}
+
+fn date_picker_panel(
+    theme: Signal<ThemeId>,
+    date_sig: Signal<String>,
+    today_iso: String,
+    open_sig: Signal<bool>,
+) -> impl IntoElement {
+    let anchor_seed = parse_iso_date(&date_sig.get_untracked())
+        .map(|d| format!("{:04}-{:02}-01", d.year, d.month))
+        .unwrap_or_else(|| {
+            parse_iso_date(&today_iso).map_or_else(
+                || today_iso.clone(),
+                |d| format!("{:04}-{:02}-01", d.year, d.month),
+            )
+        });
+    let view_month_sig = signal(anchor_seed);
+
+    when(
+        move || open_sig.get(),
+        move || {
+            let today_btn_iso = today_iso.clone();
+            let today_grid_iso = today_iso.clone();
+
+            let header = view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(icon_button(
+                    theme,
+                    IconKind::ChevronLeft,
+                    15.0,
+                    "Previous month",
+                    false,
+                    move || {
+                        let cur = view_month_sig.get_untracked();
+                        view_month_sig.set(shift_month_anchor(&cur, -1));
+                    },
+                ))
+                .child(
+                    view().flex_1().items_center().child(
+                        text(move || format_month_year(&view_month_sig.get()))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().ink),
+                    ),
+                )
+                .child(
+                    button()
+                        .accessibility_label("Pick today")
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            date_sig.set(today_btn_iso.clone());
+                            if let Some(d) = parse_iso_date(&today_btn_iso) {
+                                view_month_sig.set(format!("{:04}-{:02}-01", d.year, d.month));
+                            }
+                            open_sig.set(false);
+                        })
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(radius::CHIP))
+                        .bg(move || theme.get().palette().well)
+                        .hover(move |s| s.bg(move || theme.get().palette().tint))
+                        .child(
+                            text("Today")
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme.get().palette().accent),
+                        ),
+                )
+                .child(icon_button(
+                    theme,
+                    IconKind::ChevronRight,
+                    15.0,
+                    "Next month",
+                    false,
+                    move || {
+                        let cur = view_month_sig.get_untracked();
+                        view_month_sig.set(shift_month_anchor(&cur, 1));
+                    },
+                ));
+
+            let mut dow_row = view().w_full().flex_row().gap(px(2.0));
+            for wd in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+                dow_row = dow_row.child(
+                    view().flex_1().items_center().py(px(2.0)).child(
+                        text(wd)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().muted),
+                    ),
+                );
+            }
+
+            let grid = dynamic(move || {
+                let anchor = view_month_sig.get();
+                let anchor_month = parse_iso_date(&anchor).map(|d| (d.year, d.month));
+                let grid_start = monday_of_iso(&anchor);
+                let selected_day = date_sig.get();
+                let today_cell = today_grid_iso.clone();
+
+                let mut weeks = view().w_full().gap(px(2.0));
+                for wk in 0..6_i64 {
+                    let mut row = view().w_full().flex_row().gap(px(2.0));
+                    for col in 0..7_i64 {
+                        let cell_iso = add_days_iso(&grid_start, wk * 7 + col);
+                        let in_month =
+                            parse_iso_date(&cell_iso).map(|d| (d.year, d.month)) == anchor_month;
+                        let is_selected = cell_iso == selected_day;
+                        let is_today = cell_iso == today_cell;
+                        let day_label = day_of_month(&cell_iso).to_string();
+                        let aria_label = format!("Pick date {cell_iso}");
+                        let pick_iso = cell_iso.clone();
+
+                        row = row.child(
+                            button()
+                                .accessibility_label(aria_label)
+                                .selected(move || is_selected)
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || {
+                                    date_sig.set(pick_iso.clone());
+                                    if let Some(d) = parse_iso_date(&pick_iso) {
+                                        view_month_sig
+                                            .set(format!("{:04}-{:02}-01", d.year, d.month));
+                                    }
+                                    open_sig.set(false);
+                                })
+                                .flex_1()
+                                .h(px(30.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_selected {
+                                        p.accent
+                                    } else if is_today {
+                                        p.accent.opacity(0.6)
+                                    } else {
+                                        p.panel.opacity(0.0)
+                                    }
+                                })
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    if is_selected {
+                                        p.accent
+                                    } else if is_today {
+                                        p.tint
+                                    } else {
+                                        p.panel.opacity(0.0)
+                                    }
+                                })
+                                .hover(move |s| {
+                                    s.bg(move || {
+                                        let p = theme.get().palette();
+                                        if is_selected { p.accent } else { p.well }
+                                    })
+                                })
+                                .child(
+                                    text(day_label)
+                                        .text_size(px(12.0))
+                                        .font_weight(if is_selected || is_today {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_selected {
+                                                p.on
+                                            } else if is_today {
+                                                p.accent
+                                            } else if in_month {
+                                                p.ink
+                                            } else {
+                                                p.muted.opacity(0.45)
+                                            }
+                                        }),
+                                ),
+                        );
+                    }
+                    weeks = weeks.child(row);
+                }
+                weeks
+            });
+
+            view()
+                .w_full()
+                .p(px(10.0))
+                .gap(px(6.0))
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .bg(move || theme.get().palette().panel)
+                .child(header)
+                .child(dow_row)
+                .child(grid)
+        },
+    )
+}
+
+fn am_pm_toggle_with_hook(
+    theme: Signal<ThemeId>,
+    time_sig: Signal<String>,
+    compact: bool,
+    on_pick: impl Fn(u16) + Copy + 'static,
+) -> impl IntoElement {
+    let height = if compact { 34.0 } else { 40.0 };
+    let font_sz = if compact { 11.0 } else { 12.0 };
+    let btn_w = if compact { 31.0 } else { 36.0 };
+
+    let is_am = move || parse_hm(&time_sig.get()).is_some_and(|m| m < 720);
+    let is_pm = move || parse_hm(&time_sig.get()).is_some_and(|m| m >= 720);
+
+    view()
+        .h(px(height))
+        .p(px(2.0))
+        .flex_shrink(0.0)
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .rounded(px(if compact { 8.0 } else { radius::CONTROL }))
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .bg(move || theme.get().palette().well)
+        .child(
+            button()
+                .accessibility_label("Select AM")
+                .selected(is_am)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    let m = apply_meridiem(time_sig, false);
+                    on_pick(m);
+                })
+                .w(px(btn_w))
+                .h_full()
+                .items_center()
+                .justify_center()
+                .rounded(px(if compact { 6.0 } else { 7.0 }))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_am() {
+                        p.accent
+                    } else {
+                        p.well.opacity(0.0)
+                    }
+                })
+                .child(
+                    text("AM")
+                        .text_size(px(font_sz))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_am() { p.on } else { p.muted }
+                        }),
+                ),
+        )
+        .child(
+            button()
+                .accessibility_label("Select PM")
+                .selected(is_pm)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    let m = apply_meridiem(time_sig, true);
+                    on_pick(m);
+                })
+                .w(px(btn_w))
+                .h_full()
+                .items_center()
+                .justify_center()
+                .rounded(px(if compact { 6.0 } else { 7.0 }))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_pm() {
+                        p.accent
+                    } else {
+                        p.well.opacity(0.0)
+                    }
+                })
+                .child(
+                    text("PM")
+                        .text_size(px(font_sz))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_pm() { p.on } else { p.muted }
+                        }),
+                ),
+        )
+}
+
+fn time_input_with_toggle(
+    theme: Signal<ThemeId>,
+    placeholder: &'static str,
+    time_sig: Signal<String>,
+    open_sig: Signal<bool>,
+    other_open: Option<Signal<bool>>,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(view().flex_1().min_w(px(0.0)).child(text_input(
+            theme,
+            placeholder,
+            time_sig,
+            |_| {},
+        )))
+        .child(am_pm_toggle_with_hook(theme, time_sig, false, |_| {}))
+        .child(picker_toggle_button(
+            theme,
+            IconKind::Clock3,
+            "Open time picker",
+            open_sig,
+            other_open,
+        ))
+}
+
+fn time_picker_panel(
+    theme: Signal<ThemeId>,
+    time_sig: Signal<String>,
+    allow_empty: bool,
+    open_sig: Signal<bool>,
+) -> impl IntoElement {
+    when(
+        move || open_sig.get(),
+        move || {
+            let current_parts = move || -> (u16, u16, bool, bool) {
+                match parse_hm(&time_sig.get()) {
+                    Some(m) => {
+                        let h24 = m / 60;
+                        let min = m % 60;
+                        let h12 = match h24 % 12 {
+                            0 => 12,
+                            v => v,
+                        };
+                        (h12, min, h24 >= 12, true)
+                    }
+                    None => (9, 0, false, false),
+                }
+            };
+
+            let set_parts = move |h12: u16, min: u16, is_pm: bool| {
+                let h24 = match (h12, is_pm) {
+                    (12, false) => 0,
+                    (12, true) => 12,
+                    (h, false) => h,
+                    (h, true) => h + 12,
+                };
+                time_sig.set(format_12h_input(h24 * 60 + (min % 60)));
+            };
+
+            let header = view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    text(move || {
+                        parse_hm(&time_sig.get())
+                            .map_or_else(|| "Select time".to_owned(), format_12h_input)
+                    })
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            button()
+                                .accessibility_label("Minus 1 minute")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || {
+                                    let cur = parse_hm(&time_sig.get_untracked()).unwrap_or(9 * 60);
+                                    let next = (cur + 1439) % 1440;
+                                    time_sig.set(format_12h_input(next));
+                                })
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(move || theme.get().palette().well)
+                                .hover(move |s| s.bg(move || theme.get().palette().tint))
+                                .child(
+                                    text("-1m")
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme.get().palette().text),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .accessibility_label("Plus 1 minute")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || {
+                                    let cur = parse_hm(&time_sig.get_untracked()).unwrap_or(9 * 60);
+                                    let next = (cur + 1) % 1440;
+                                    time_sig.set(format_12h_input(next));
+                                })
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(move || theme.get().palette().well)
+                                .hover(move |s| s.bg(move || theme.get().palette().tint))
+                                .child(
+                                    text("+1m")
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme.get().palette().text),
+                                ),
+                        ),
+                );
+
+            let mut hour_rows = view().w_full().gap(px(4.0));
+            for chunk in [[12_u16, 1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11]] {
+                let mut row = view().w_full().flex_row().gap(px(4.0));
+                for h in chunk {
+                    let is_sel = move || {
+                        let (cur_h, _, _, has_val) = current_parts();
+                        has_val && cur_h == h
+                    };
+                    row = row.child(
+                        button()
+                            .accessibility_label(format!("Hour {h}"))
+                            .selected(is_sel)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || {
+                                let (_, cur_m, cur_pm, _) = current_parts();
+                                set_parts(h, cur_m, cur_pm);
+                            })
+                            .flex_1()
+                            .h(px(28.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(move || {
+                                let p = theme.get().palette();
+                                if is_sel() { p.accent } else { p.line }
+                            })
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if is_sel() { p.accent } else { p.base }
+                            })
+                            .hover(move |s| {
+                                s.bg(move || {
+                                    let p = theme.get().palette();
+                                    if is_sel() { p.accent } else { p.well }
+                                })
+                            })
+                            .child(
+                                text(h.to_string())
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        if is_sel() { p.on } else { p.text }
+                                    }),
+                            ),
+                    );
+                }
+                hour_rows = hour_rows.child(row);
+            }
+
+            let mut min_rows = view().w_full().gap(px(4.0));
+            for chunk in [[0_u16, 5, 10, 15, 20, 25], [30, 35, 40, 45, 50, 55]] {
+                let mut row = view().w_full().flex_row().gap(px(4.0));
+                for m in chunk {
+                    let is_sel = move || {
+                        let (_, cur_m, _, has_val) = current_parts();
+                        has_val && cur_m == m
+                    };
+                    row = row.child(
+                        button()
+                            .accessibility_label(format!("Minute {m:02}"))
+                            .selected(is_sel)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || {
+                                let (cur_h, _, cur_pm, _) = current_parts();
+                                set_parts(cur_h, m, cur_pm);
+                            })
+                            .flex_1()
+                            .h(px(28.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(move || {
+                                let p = theme.get().palette();
+                                if is_sel() { p.accent } else { p.line }
+                            })
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if is_sel() { p.accent } else { p.base }
+                            })
+                            .hover(move |s| {
+                                s.bg(move || {
+                                    let p = theme.get().palette();
+                                    if is_sel() { p.accent } else { p.well }
+                                })
+                            })
+                            .child(
+                                text(format!(":{m:02}"))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        if is_sel() { p.on } else { p.text }
+                                    }),
+                            ),
+                    );
+                }
+                min_rows = min_rows.child(row);
+            }
+
+            let mut footer = view()
+                .w_full()
+                .pt(px(4.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0));
+            if allow_empty {
+                footer = footer.child(
+                    button()
+                        .accessibility_label("Clear start time")
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            time_sig.set(String::new());
+                            open_sig.set(false);
+                        })
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .hover(move |s| s.bg(move || theme.get().palette().well))
+                        .child(
+                            text("Clear")
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                );
+            } else {
+                footer = footer.child(view().flex_1());
+            }
+            footer = footer.child(
+                button()
+                    .accessibility_label("Close time picker")
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || open_sig.set(false))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(move || theme.get().palette().tint)
+                    .child(
+                        text("Done")
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().accent),
+                    ),
+            );
+
+            view()
+                .w_full()
+                .p(px(10.0))
+                .gap(px(8.0))
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .bg(move || theme.get().palette().panel)
+                .child(header)
+                .child(
+                    view()
+                        .w_full()
+                        .gap(px(4.0))
+                        .child(
+                            text("Hour")
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().muted),
+                        )
+                        .child(hour_rows),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .gap(px(4.0))
+                        .child(
+                            text("Minute")
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().muted),
+                        )
+                        .child(min_rows),
+                )
+                .child(footer)
+        },
+    )
 }
 
 fn render_task_dialog(
@@ -293,8 +1012,12 @@ fn render_task_dialog(
         },
         |t| t.project_id.clone(),
     ));
+    let h24_init = store.settings.with_untracked(|s| s.h24);
     let day_sig = signal(resolved_day);
-    let start_sig = signal(resolved_start.map_or_else(String::new, format_hm));
+    let start_sig =
+        signal(resolved_start.map_or_else(String::new, |m| format_time_of_day(Some(m), h24_init)));
+    let date_picker_open = signal(false);
+    let time_picker_open = signal(false);
     let len_sig = signal(resolved_len.to_string());
     let note_sig = signal(
         existing
@@ -328,7 +1051,7 @@ fn render_task_dialog(
             None
         } else {
             let Some(m) = parse_hm(&start_raw) else {
-                err_sig.set("Use HH:MM format for start time.".to_owned());
+                err_sig.set("Use HH:MM or H:MM AM/PM for start time.".to_owned());
                 return;
             };
             if u32::from(m) + u32::from(len_val) > 1440 {
@@ -356,7 +1079,7 @@ fn render_task_dialog(
             return "Leave the time blank to keep this in Tasks.".to_owned();
         }
         let Some(start) = parse_hm(&start_raw) else {
-            return "Enter start time as HH:MM (for example 09:30).".to_owned();
+            return "Enter start time as HH:MM or H:MM AM/PM (for example 9:30 AM).".to_owned();
         };
         let len = len_sig.get().trim().parse::<u16>().unwrap_or(30).max(1);
         let end = u32::from(start) + u32::from(len);
@@ -459,24 +1182,43 @@ fn render_task_dialog(
         .child(field_group(
             theme,
             "Date",
-            text_input(theme, "YYYY-MM-DD", day_sig, |_| {}),
+            date_input_with_toggle(
+                theme,
+                day_sig,
+                date_picker_open,
+                Some(time_picker_open),
+                |_| {},
+            ),
+        ))
+        .child(date_picker_panel(
+            theme,
+            day_sig,
+            store.today.get_untracked(),
+            date_picker_open,
         ))
         .child(
             view()
                 .w_full()
                 .flex_row()
                 .gap(px(12.0))
-                .child(view().flex_1().child(field_group(
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
                     theme,
                     "Start time",
-                    text_input(theme, "HH:MM (optional)", start_sig, |_| {}),
+                    time_input_with_toggle(
+                        theme,
+                        "9:00 AM (optional)",
+                        start_sig,
+                        time_picker_open,
+                        Some(date_picker_open),
+                    ),
                 )))
-                .child(view().flex_1().child(field_group(
+                .child(view().w(px(96.0)).flex_shrink(0.0).child(field_group(
                     theme,
                     "Minutes",
                     text_input(theme, "30", len_sig, |_| {}),
                 ))),
         )
+        .child(time_picker_panel(theme, start_sig, true, time_picker_open))
         .child(preview_text)
         .child(field_group(
             theme,
@@ -808,11 +1550,17 @@ fn render_time_entry_dialog(
         || init_project.unwrap_or_else(|| "work".to_owned()),
         |l| l.project_id.clone(),
     ));
+    let h24_init = store.settings.with_untracked(|s| s.h24);
     let day_sig = signal(existing.as_ref().map_or_else(
         || init_day.unwrap_or_else(|| store.selected_day.get_untracked()),
         |l| l.day.clone(),
     ));
-    let start_sig = signal(format_hm(existing.as_ref().map_or(540, |l| l.start_min)));
+    let start_sig = signal(format_time_of_day(
+        Some(existing.as_ref().map_or(540, |l| l.start_min)),
+        h24_init,
+    ));
+    let date_picker_open = signal(false);
+    let time_picker_open = signal(false);
     let mins_sig = signal(
         existing
             .as_ref()
@@ -834,7 +1582,7 @@ fn render_time_entry_dialog(
             return;
         }
         let Some(start) = parse_hm(&start_sig.get_untracked()) else {
-            err_sig.set("Use HH:MM format for start time.".to_owned());
+            err_sig.set("Use HH:MM or H:MM AM/PM for start time.".to_owned());
             return;
         };
         let Ok(mins) = mins_sig.get_untracked().trim().parse::<u16>() else {
@@ -879,24 +1627,43 @@ fn render_time_entry_dialog(
         .child(field_group(
             theme,
             "Date",
-            text_input(theme, "YYYY-MM-DD", day_sig, |_| {}),
+            date_input_with_toggle(
+                theme,
+                day_sig,
+                date_picker_open,
+                Some(time_picker_open),
+                |_| {},
+            ),
+        ))
+        .child(date_picker_panel(
+            theme,
+            day_sig,
+            store.today.get_untracked(),
+            date_picker_open,
         ))
         .child(
             view()
                 .w_full()
                 .flex_row()
                 .gap(px(12.0))
-                .child(view().flex_1().child(field_group(
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
                     theme,
                     "Start time",
-                    text_input(theme, "09:00", start_sig, |_| {}),
+                    time_input_with_toggle(
+                        theme,
+                        "9:00 AM",
+                        start_sig,
+                        time_picker_open,
+                        Some(date_picker_open),
+                    ),
                 )))
-                .child(view().flex_1().child(field_group(
+                .child(view().w(px(96.0)).flex_shrink(0.0).child(field_group(
                     theme,
                     "Minutes",
                     text_input(theme, "30", mins_sig, |_| {}),
                 ))),
         )
+        .child(time_picker_panel(theme, start_sig, false, time_picker_open))
         .child(error_banner(theme, err_sig))
         .child(action_footer(store, del_btn, "Save entry", submit));
 
@@ -1211,9 +1978,16 @@ fn render_reminder_dialog(
         .unwrap_or_else(|| add_days_iso(&today_iso_at(now), 1));
     let init_kind = existing.as_ref().map_or(ReminderType::Reminder, |r| r.kind);
     let init_date = existing.as_ref().map_or(fallback_date, |r| r.date.clone());
-    let init_time = existing
-        .as_ref()
-        .map_or_else(|| "09:00".to_owned(), |r| r.time_hm.clone());
+    let h24_init = store.settings.with_untracked(|s| s.h24);
+    let init_time = existing.as_ref().map_or_else(
+        || format_time_of_day(Some(540), h24_init),
+        |r| {
+            parse_hm(&r.time_hm).map_or_else(
+                || r.time_hm.clone(),
+                |m| format_time_of_day(Some(m), h24_init),
+            )
+        },
+    );
     let init_month = parse_iso_date(&init_date).map_or(1_u8, |d| d.month);
     let init_md = parse_iso_date(&init_date).map_or(1_u8, |d| d.day);
 
@@ -1225,6 +1999,8 @@ fn render_reminder_dialog(
     );
     let date_sig = signal(init_date);
     let time_sig = signal(init_time);
+    let rem_date_picker_open = signal(false);
+    let rem_time_picker_open = signal(false);
     let month_sig = signal(init_month);
     let md_sig = signal(init_md.to_string());
     let year_sig = signal(
@@ -1520,32 +2296,59 @@ fn render_reminder_dialog(
                 );
             }
 
-            let mut col = view().w_full().gap(px(10.0)).child(
-                view()
-                    .w_full()
-                    .flex_row()
-                    .gap(px(10.0))
-                    .child(view().flex_1().child(field_group(
-                        theme,
-                        if kind == ReminderType::Task {
-                            "Due date"
-                        } else {
-                            "Date"
-                        },
-                        text_input(theme, "YYYY-MM-DD", date_sig, |_| {}),
-                    )))
-                    .child(view().flex_1().child(field_group(
-                        theme,
-                        if kind == ReminderType::Task {
-                            "Due time"
-                        } else if kind == ReminderType::Event {
-                            "Start time"
-                        } else {
-                            "Time"
-                        },
-                        text_input(theme, "09:00", time_sig, |_| {}),
-                    ))),
-            );
+            let mut col = view()
+                .w_full()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .child(view().w(px(172.0)).flex_shrink(0.0).child(field_group(
+                            theme,
+                            if kind == ReminderType::Task {
+                                "Due date"
+                            } else {
+                                "Date"
+                            },
+                            date_input_with_toggle(
+                                theme,
+                                date_sig,
+                                rem_date_picker_open,
+                                Some(rem_time_picker_open),
+                                |_| {},
+                            ),
+                        )))
+                        .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                            theme,
+                            if kind == ReminderType::Task {
+                                "Due time"
+                            } else if kind == ReminderType::Event {
+                                "Start time"
+                            } else {
+                                "Time"
+                            },
+                            time_input_with_toggle(
+                                theme,
+                                "9:00 AM",
+                                time_sig,
+                                rem_time_picker_open,
+                                Some(rem_date_picker_open),
+                            ),
+                        ))),
+                )
+                .child(date_picker_panel(
+                    theme,
+                    date_sig,
+                    store.today.get_untracked(),
+                    rem_date_picker_open,
+                ))
+                .child(time_picker_panel(
+                    theme,
+                    time_sig,
+                    false,
+                    rem_time_picker_open,
+                ));
             if kind == ReminderType::Event {
                 col = col
                     .child(field_group(
@@ -1919,7 +2722,8 @@ fn render_reminder_dialog(
                             )
                             .child(
                                 view()
-                                    .w(px(108.0))
+                                    .w(px(164.0))
+                                    .flex_shrink(0.0)
                                     .gap(px(3.0))
                                     .child(
                                         text("Time")
@@ -1927,7 +2731,27 @@ fn render_reminder_dialog(
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(move || theme.get().palette().muted),
                                     )
-                                    .child(custom_time_input),
+                                    .child(
+                                        view()
+                                            .w_full()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                view()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .child(custom_time_input),
+                                            )
+                                            .child(am_pm_toggle_with_hook(
+                                                theme,
+                                                time_text,
+                                                true,
+                                                move |min| {
+                                                    rule_sig.update(|r| r.time_hm = format_hm(min));
+                                                },
+                                            )),
+                                    ),
                             )
                     },
                 );
@@ -2297,6 +3121,7 @@ fn render_pick_focus_task_dialog(store: AppStore) -> AnyElement {
 fn render_go_to_date_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
     let date_sig = signal(store.selected_day.get_untracked());
+    let picker_open = signal(false);
     let err_sig = signal(String::new());
 
     let submit = move || {
@@ -2322,7 +3147,13 @@ fn render_go_to_date_dialog(store: AppStore) -> AnyElement {
         .child(field_group(
             theme,
             "Date",
-            text_input(theme, "YYYY-MM-DD", date_sig, move |_| submit()),
+            date_input_with_toggle(theme, date_sig, picker_open, None, move |_| submit()),
+        ))
+        .child(date_picker_panel(
+            theme,
+            date_sig,
+            store.today.get_untracked(),
+            picker_open,
         ))
         .child(error_banner(theme, err_sig))
         .child(action_footer(store, Some(today_btn), "Go", submit));

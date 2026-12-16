@@ -5,7 +5,7 @@ use nsh_base::input;
 use nsh_core::prelude::*;
 
 use crate::features::today::task_row;
-use crate::state::{AppStore, DialogKind, TaskFilter, TaskItem, format_long_date};
+use crate::state::{AppStore, ConfirmAction, DialogKind, TaskFilter, TaskItem, format_long_date};
 use crate::ui::{
     controls::{
         empty_state, page_header, panel_card, primary_button, segmented_control, subtle_button,
@@ -72,15 +72,33 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     .text_color(move || theme.get().palette().muted)
     .into_element();
 
-    let new_task_btn = primary_button(theme, Some(IconKind::Plus), "New task", move || {
-        store.open_dialog(DialogKind::Task {
-            task_id: None,
-            day: store.selected_day.get_untracked(),
-            start_min: None,
-            len_min: 30,
-            schedule_mode: false,
-        });
-    });
+    let header_actions = view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(when(
+            move || store.tasks.with(|list| !list.is_empty()),
+            move || {
+                subtle_button(theme, Some(IconKind::Trash2), "Clear tasks", false, move || {
+                    store.open_dialog(DialogKind::Confirm {
+                        title: "Clear all tasks?".to_owned(),
+                        message: "All preinstalled and custom tasks will be removed. You can undo right after."
+                            .to_owned(),
+                        ok_label: "Clear all tasks".to_owned(),
+                        action: ConfirmAction::ClearTasks,
+                    });
+                })
+            },
+        ))
+        .child(primary_button(theme, Some(IconKind::Plus), "New task", move || {
+            store.open_dialog(DialogKind::Task {
+                task_id: None,
+                day: store.selected_day.get_untracked(),
+                start_min: None,
+                len_min: 30,
+                schedule_mode: false,
+            });
+        }));
 
     let submit_quick = move || {
         let raw = quick_text.get_untracked();
@@ -99,7 +117,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
             theme,
             heading_title,
             Some(heading_sub),
-            new_task_btn,
+            header_actions,
         ))
         // Tools row: segmented status filter + All projects reset button
         .child(
