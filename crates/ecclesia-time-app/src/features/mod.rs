@@ -1,15 +1,15 @@
-//! Application feature screens covering all workspaces, Settings, and Command Palette.
+//! Feature workspaces and modal dialogs for Ecclesia Time Planner v3.
 
-pub(crate) mod analytics;
-pub(crate) mod clocks;
+pub(crate) mod calendar;
 pub(crate) mod command_palette;
+pub(crate) mod dialogs;
 pub(crate) mod focus;
 pub(crate) mod habits;
-pub(crate) mod overview;
 pub(crate) mod reminders;
+pub(crate) mod reports;
 pub(crate) mod settings;
 pub(crate) mod tasks;
+pub(crate) mod time_log;
 pub(crate) mod timers;
 pub(crate) mod today;
-pub(crate) mod vault_sync;
-pub(crate) mod work_time;
+pub(crate) mod world_clock;

@@ -1,9 +1,11 @@
-//! Pure Rust NSH v0.7.2 application root for Ecclesia Time Planner.
+//! Pure Rust NSH 0.9 application root for Ecclesia Time Planner v3.
 
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
 mod audio_playback;
+mod data;
 mod features;
 mod persistence;
 mod shell;
@@ -19,7 +21,15 @@ fn native(registry: &mut Registry) {
 /// Root component mounted across Windows, macOS, Linux, Android, and iOS.
 #[component]
 pub fn App() -> impl IntoElement {
+    let mut title_bar = TitleBarOptions::default();
+    title_bar.style = TitleBarStyle::Hidden;
+    title_bar.height = Some(px(40.0));
+    let mut attrs = WindowAttributes::default();
+    attrs.title_bar = Some(title_bar);
+
     app_window()
         .id("main")
+        .title("Ecclesia Time Planner")
+        .attributes(attrs)
         .content(move || view().flex_1().p_safe_area().child(shell::shell()))
 }

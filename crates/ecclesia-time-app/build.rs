@@ -1,4 +1,4 @@
-//! Embeds the default Braun Swiss Chronometer app icon
+//! Embeds the default World Clock (Numbered) app icon
 //! (`packaging/windows/ecclesia-time-planner.ico`) into the Windows executable
 //! as `RT_GROUP_ICON` 1 so Windows Explorer, Start Menu / Taskbar shortcuts,
 //! and NSH's native window class (`LoadIconW(.., 1)`) display it automatically.

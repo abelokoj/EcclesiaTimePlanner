@@ -1,1770 +1,4129 @@
-//! Central reactive application store (`AppStore`) wiring every Ecclesia domain
-//! crate into the Pure Rust NSH v0.7.2 interface.
+//! Central reactive v3 application store (`AppStore`), seed data, date/time
+//! helpers, NLP quick-task parser, and reminder recurrence/notification engine.
 
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
-use ecclesia_audio::{BrainwaveBand, NoiseKind, SoundscapePreset};
-use ecclesia_clocks::{
-    FocusPreset, FocusSessionLog, FocusTimer, GardenSpecies,
-    alarm::{AlarmSpec, DismissalMission, MathDifficulty, TimeOfDay, WeekdaySet},
-    milestone::{CalendarDate, DayCountMode, Milestone},
-    multi_timer::{MultiTimerBoard, TimerColor, TimerPresetLibrary},
-    routine::{AdvanceMode, CueKind, RoutineChain, RoutineRunner, RoutineStep},
-    stopwatch::Stopwatch,
-};
-use ecclesia_crypto::{RecoveryMnemonic, VaultKeyring, WordCount};
-use ecclesia_sync::BackendKind;
+use ecclesia_audio::ChimePreset;
+use ecclesia_crypto::{RecoveryMnemonic, WordCount};
 use ecclesia_temporal::{
-    AbsoluteInstant, CivilDate, convert_instant, instant_to_local, system_timezone_id,
-};
-use ecclesia_time_core::{
-    ActiveWorkShift, ActivityCategoryKind, ActivityCrumb, ActivityPrivacyPolicy, ActivityRule,
-    Area, BudgetKind, ChecklistItem, Client, CurrencyCode, DayBucket, EnergyLevel, ExpenseEntry,
-    Habit, HabitKind, HabitSchedule, HabitTracker, LeaveAllowance, LeaveEntry, LeaveKind, NaiveDay,
-    Priority, Project, ProjectBillingConfig, ProjectMode, RichTask, RoundingRule, TagModifier,
-    TagModifierRule, TaskGraph, TaskStatus, TimeBlock, TimeLogEntry, TimeLogSource, WorkFavorite,
-    WorkSchedule, resolve_effective_rate_cents,
+    AbsoluteInstant, CivilDate, CivilTime, Weekday, convert_instant, days_in_month,
+    instant_to_local, resolve_floating, system_timezone_id,
 };
 use ecclesia_time_platform::{
-    AppIconId, NotificationPrivacy, load_saved_app_icon, local_app_data_dir,
+    AppIconId, apply_app_icon, load_saved_app_icon, save_app_icon_choice,
 };
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::audio_playback::play_chime_preset;
+use crate::data::world_cities::{
+    ExtendedAtlasStatus, available_place_count, download_part1_atlas, install_part1_from_file,
+    is_part1_loaded, part1_installed_path, remove_part1_atlas,
+};
+use crate::data::{FocusSceneId, SceneLoopScope, format_loop_interval, next_loop_interval};
 use crate::persistence::{
-    DEFAULT_IDLE_THRESHOLD_MINUTES, WorkspaceSnapshot, clear_workspace_snapshot,
-    is_ephemeral_test_process, load_workspace_snapshot, save_workspace_snapshot,
+    V3_SCHEMA_VERSION, V3WorkspaceSnapshot, clear_workspace_snapshot, is_ephemeral_test_process,
+    load_workspace_snapshot, save_workspace_snapshot,
 };
-use crate::ui::{
-    DEFAULT_FONT_PX, DEFAULT_SIDEBAR_ICON_SIZE_PX, DEFAULT_UI_SCALE_PCT, MAX_FONT_PX,
-    MAX_SIDEBAR_ICON_SIZE_PX, MAX_UI_SCALE_PCT, MIN_FONT_PX, MIN_SIDEBAR_ICON_SIZE_PX,
-    MIN_UI_SCALE_PCT, TickmarkShape, set_current_font_px, set_current_tickmark_shape,
-    theme::ThemeId,
-};
+use crate::ui::icons::{IconKind, TickmarkStyle, set_current_tickmark_style};
+use crate::ui::theme::{ProjectTone, ThemeId};
 
-/// Top-level workspace navigation sections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// All 11 top-level v3 navigation sections matching the prototype sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum NavSection {
-    /// v2 Command Center: Dark Hero Live Shift Tracker, Weekly Goal Arc, Week-at-a-Glance Gantt & KPIs.
     #[default]
-    Overview,
-    /// Today's Morning/Afternoon/Evening slate + 24h Visual Day Timeline + NLP Quick-Add.
     Today,
-    /// Full GTD Tasks workspace (Available, Eisenhower 2x2, Kanban, Perspectives, Weekly Review).
     Tasks,
-    /// Dedicated Work-Time & Shift Tracker (Clock In/Out, Timesheet Grid, Overtime, Billing, Activity).
-    WorkTime,
-    /// Deep Focus studio: Pomodoro/Flowtime dial, Focus Garden, Ambient Soundscape Mixer.
-    Focus,
-    /// Multi-Timer Grid & Chained Routines / HIIT.
-    Timers,
-    /// Alarms, 6 Wake-Up Dismissal Missions, Sleep Cycle Advisor & Nag Cascade.
-    Alarms,
-    /// Event Reminders with exact scheduled date/time and live "Time left to <event>" countdowns.
-    Reminders,
-    /// Centisecond Precision Stopwatch & Lap Analytics.
-    Stopwatch,
-    /// Offline IANA World Clock, 24h Overlap Scrubber, Desk Clock & Milestones.
-    WorldClock,
-    /// Streakpaper-grade Habits & Fixed-Period Challenges.
+    Calendar,
     Habits,
-    /// Local Time Analytics & CSV/JSON/Markdown Reports.
-    Analytics,
-    /// Zero-Knowledge Vault, ECSP v1 Multi-Backend Sync & Network/Crypto Inspector.
-    VaultSync,
+    Focus,
+    TimeLog,
+    Timers,
+    WorldClock,
+    Reminders,
+    Reports,
+    Settings,
 }
 
 impl NavSection {
-    /// Planner workspaces displayed in the primary sidebar group.
+    /// Returns all 11 navigation sections in sidebar order.
     #[must_use]
-    pub(crate) const fn planner_sections() -> [Self; 7] {
+    pub(crate) const fn all() -> [Self; 11] {
         [
-            Self::Overview,
             Self::Today,
             Self::Tasks,
-            Self::WorkTime,
-            Self::Focus,
+            Self::Calendar,
             Self::Habits,
-            Self::Analytics,
-        ]
-    }
-
-    /// Direct Clock & Time workspaces displayed in the secondary sidebar group
-    /// (matching Windows Clock's first-class sidebar access: Timers, Alarm, Reminders, Stopwatch, World Clock).
-    #[must_use]
-    pub(crate) const fn clock_sections() -> [Self; 5] {
-        [
-            Self::Timers,
-            Self::Alarms,
-            Self::Reminders,
-            Self::Stopwatch,
-            Self::WorldClock,
-        ]
-    }
-
-    /// All navigation sections in Command Palette traversal order.
-    #[must_use]
-    pub(crate) const fn all() -> [Self; 13] {
-        [
-            Self::Overview,
-            Self::Today,
-            Self::Tasks,
-            Self::WorkTime,
             Self::Focus,
+            Self::TimeLog,
             Self::Timers,
-            Self::Alarms,
-            Self::Reminders,
-            Self::Stopwatch,
             Self::WorldClock,
-            Self::Habits,
-            Self::Analytics,
-            Self::VaultSync,
+            Self::Reminders,
+            Self::Reports,
+            Self::Settings,
         ]
     }
 
-    /// Display label.
+    /// Four primary planner views in the top sidebar section.
+    #[must_use]
+    pub(crate) const fn planner_items() -> [Self; 4] {
+        [Self::Today, Self::Tasks, Self::Calendar, Self::Habits]
+    }
+
+    /// Six time tool views under the `TIME TOOLS` sidebar heading.
+    #[must_use]
+    pub(crate) const fn time_tool_items() -> [Self; 6] {
+        [
+            Self::Focus,
+            Self::TimeLog,
+            Self::Timers,
+            Self::WorldClock,
+            Self::Reminders,
+            Self::Reports,
+        ]
+    }
+
+    /// Display label matching prototype `nav`.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview",
             Self::Today => "Today",
             Self::Tasks => "Tasks",
-            Self::WorkTime => "Work Time",
-            Self::Focus => "Focus",
-            Self::Timers => "Timers",
-            Self::Alarms => "Alarm",
-            Self::Reminders => "Reminders",
-            Self::Stopwatch => "Stopwatch",
-            Self::WorldClock => "World Clock",
+            Self::Calendar => "Calendar",
             Self::Habits => "Habits",
-            Self::Analytics => "Analytics",
-            Self::VaultSync => "Vault & Sync",
+            Self::Focus => "Focus",
+            Self::TimeLog => "Time log",
+            Self::Timers => "Timers",
+            Self::WorldClock => "World clock",
+            Self::Reminders => "Reminders",
+            Self::Reports => "Reports",
+            Self::Settings => "Settings",
+        }
+    }
+
+    /// Lucide icon matching prototype `nav`.
+    #[must_use]
+    pub(crate) const fn icon(self) -> IconKind {
+        match self {
+            Self::Today => IconKind::Sun,
+            Self::Tasks => IconKind::ListChecks,
+            Self::Calendar => IconKind::CalendarDays,
+            Self::Habits => IconKind::Sprout,
+            Self::Focus => IconKind::Scan,
+            Self::TimeLog => IconKind::ChartNoAxesGantt,
+            Self::Timers => IconKind::Timer,
+            Self::WorldClock => IconKind::Globe2,
+            Self::Reminders => IconKind::BellRing,
+            Self::Reports => IconKind::ChartColumn,
+            Self::Settings => IconKind::Settings2,
         }
     }
 }
 
-/// Configured encrypted sync target shown in the Vault & Sync workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SyncTargetCard {
-    /// Backend type.
-    pub(crate) kind: BackendKind,
-    /// Human-friendly label.
+/// Workspace project category shown in the sidebar rail and task badges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProjectItem {
+    pub(crate) id: String,
     pub(crate) title: String,
-    /// Detail line describing security/protocol mode.
-    pub(crate) subtitle: String,
-    /// Whether this target is attached for simultaneous multi-backend sync.
-    pub(crate) attached: bool,
-    /// Number of encrypted sync cycles completed in this session.
-    pub(crate) synced_cycles: u32,
+    pub(crate) tone: ProjectTone,
+    pub(crate) icon: String,
 }
 
-/// Pinned World Clock city entry.
+/// Single planner task or scheduled time block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct WorldCityPin {
-    /// Display city name.
-    pub(crate) city: String,
-    /// IANA timezone identifier.
-    pub(crate) tz_id: String,
+pub(crate) struct TaskItem {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) project_id: String,
+    pub(crate) day: String,
+    pub(crate) start_min: Option<u16>,
+    pub(crate) len_min: u16,
+    pub(crate) done: bool,
+    #[serde(default)]
+    pub(crate) icon: String,
+    #[serde(default)]
+    pub(crate) note: String,
 }
 
-/// Global live alert displayed at the top of the shell when an alarm fires or a timer finishes.
+/// Daily habit with checked ISO date history (`YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HabitItem {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) checks: Vec<String>,
+}
+
+impl HabitItem {
+    /// Returns `true` if this habit was completed on `day_iso`.
+    #[must_use]
+    pub(crate) fn is_checked(&self, day_iso: &str) -> bool {
+        self.checks.iter().any(|d| d == day_iso)
+    }
+
+    /// Computes the consecutive daily streak ending on `today_iso` (or yesterday).
+    #[must_use]
+    pub(crate) fn streak(&self, today_iso: &str) -> u32 {
+        let mut count = 0_u32;
+        let mut cursor = if self.is_checked(today_iso) {
+            today_iso.to_owned()
+        } else {
+            add_days_iso(today_iso, -1)
+        };
+        while self.is_checked(&cursor) {
+            count = count.saturating_add(1);
+            cursor = add_days_iso(&cursor, -1);
+        }
+        count
+    }
+}
+
+/// Ambient focus background sound option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum FocusSound {
+    #[default]
+    Off,
+    BrownNoise,
+    WhiteNoise,
+}
+
+impl FocusSound {
+    /// All selectable focus sound options.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 3] {
+        [Self::Off, Self::BrownNoise, Self::WhiteNoise]
+    }
+
+    /// Display label matching prototype `focusSound`.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::BrownNoise => "Brown noise",
+            Self::WhiteNoise => "White noise",
+        }
+    }
+}
+
+/// Reactive Focus timer state (`mode`: `0` = Focus, `1` = Short break, `2` = Long break).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FocusState {
+    pub(crate) mode: u8,
+    pub(crate) task_id: String,
+    pub(crate) length_secs: u64,
+    pub(crate) left_ms: i64,
+    pub(crate) running_since_ms: Option<i64>,
+    #[serde(skip)]
+    pub(crate) full_focus: bool,
+    #[serde(default)]
+    pub(crate) sound: FocusSound,
+}
+
+impl Default for FocusState {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            task_id: String::new(),
+            length_secs: 1_500,
+            left_ms: 1_500_000,
+            running_since_ms: None,
+            full_focus: false,
+            sound: FocusSound::Off,
+        }
+    }
+}
+
+impl FocusState {
+    /// Returns the mode caption (`Focus`, `Short break`, `Long break`).
+    #[must_use]
+    pub(crate) const fn mode_label(&self) -> &'static str {
+        match self.mode {
+            1 => "Short break",
+            2 => "Long break",
+            _ => "Focus",
+        }
+    }
+
+    /// Returns remaining milliseconds at `now_ms`.
+    #[must_use]
+    pub(crate) fn remaining_ms(&self, now_ms: i64) -> i64 {
+        let delta = self
+            .running_since_ms
+            .map_or(0, |since| now_ms.saturating_sub(since).max(0));
+        self.left_ms.saturating_sub(delta).max(0)
+    }
+
+    /// Returns elapsed milliseconds at `now_ms`.
+    #[must_use]
+    pub(crate) fn elapsed_ms(&self, now_ms: i64) -> i64 {
+        let total = (self.length_secs as i64).saturating_mul(1_000);
+        total.saturating_sub(self.remaining_ms(now_ms)).max(0)
+    }
+
+    /// Returns `true` while actively ticking.
+    #[must_use]
+    pub(crate) const fn is_running(&self) -> bool {
+        self.running_since_ms.is_some()
+    }
+
+    /// Returns `true` if started or partially consumed.
+    #[must_use]
+    pub(crate) fn is_used(&self) -> bool {
+        self.running_since_ms.is_some()
+            || self.left_ms < (self.length_secs as i64).saturating_mul(1_000)
+    }
+
+    /// Returns normalized elapsed progress in `0.0..=1.0`.
+    #[must_use]
+    pub(crate) fn progress(&self, now_ms: i64) -> f32 {
+        let total = (self.length_secs as f64) * 1000.0;
+        if total <= 0.0 {
+            return 1.0;
+        }
+        (1.0 - (self.remaining_ms(now_ms) as f64) / total).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Active concurrent time-log counter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RunningCounter {
+    pub(crate) task_id: String,
+    pub(crate) title: String,
+    pub(crate) project_id: String,
+    pub(crate) bank_ms: i64,
+    pub(crate) running_since_ms: Option<i64>,
+    pub(crate) started_ms: i64,
+}
+
+impl RunningCounter {
+    /// Returns total elapsed milliseconds at `now_ms`.
+    #[must_use]
+    pub(crate) fn elapsed_ms(&self, now_ms: i64) -> i64 {
+        let delta = self
+            .running_since_ms
+            .map_or(0, |since| now_ms.saturating_sub(since).max(0));
+        self.bank_ms.saturating_add(delta).max(0)
+    }
+
+    /// Returns `true` if actively counting up.
+    #[must_use]
+    pub(crate) const fn is_running(&self) -> bool {
+        self.running_since_ms.is_some()
+    }
+}
+
+/// Saved historical time log entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TimeLogItem {
+    pub(crate) id: String,
+    pub(crate) day: String,
+    pub(crate) project_id: String,
+    pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) task_id: String,
+    pub(crate) start_min: u16,
+    pub(crate) duration_ms: i64,
+}
+
+/// Independent countdown timer card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CountdownTimer {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) length_secs: u64,
+    pub(crate) left_ms: i64,
+    pub(crate) running_since_ms: Option<i64>,
+}
+
+impl CountdownTimer {
+    /// Returns remaining milliseconds at `now_ms`.
+    #[must_use]
+    pub(crate) fn remaining_ms(&self, now_ms: i64) -> i64 {
+        let delta = self
+            .running_since_ms
+            .map_or(0, |since| now_ms.saturating_sub(since).max(0));
+        self.left_ms.saturating_sub(delta).max(0)
+    }
+
+    /// Returns `true` while counting down.
+    #[must_use]
+    pub(crate) const fn is_running(&self) -> bool {
+        self.running_since_ms.is_some()
+    }
+}
+
+/// Centisecond stopwatch state with lap history.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct StopwatchState {
+    pub(crate) bank_ms: i64,
+    pub(crate) running_since_ms: Option<i64>,
+    pub(crate) laps: Vec<i64>,
+}
+
+impl StopwatchState {
+    /// Returns total elapsed milliseconds at `now_ms`.
+    #[must_use]
+    pub(crate) fn elapsed_ms(&self, now_ms: i64) -> i64 {
+        let delta = self
+            .running_since_ms
+            .map_or(0, |since| now_ms.saturating_sub(since).max(0));
+        self.bank_ms.saturating_add(delta).max(0)
+    }
+
+    /// Returns `true` while ticking.
+    #[must_use]
+    pub(crate) const fn is_running(&self) -> bool {
+        self.running_since_ms.is_some()
+    }
+}
+
+/// Pinned World Clock city with geographic coordinates for the offline atlas map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WorldCity {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) region: String,
+    pub(crate) zone: String,
+    pub(crate) lat: f32,
+    pub(crate) lon: f32,
+}
+
+/// Six reminder categories matching v3 prototype `reminderTypes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum ReminderType {
+    #[default]
+    Reminder,
+    Alarm,
+    Event,
+    Birthday,
+    Task,
+    Anniversary,
+}
+
+impl ReminderType {
+    /// All six reminder types in picker order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 6] {
+        [
+            Self::Reminder,
+            Self::Alarm,
+            Self::Event,
+            Self::Birthday,
+            Self::Task,
+            Self::Anniversary,
+        ]
+    }
+
+    /// Human-readable display label.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Reminder => "Reminder",
+            Self::Alarm => "Alarm",
+            Self::Event => "Event",
+            Self::Birthday => "Birthday",
+            Self::Task => "Task",
+            Self::Anniversary => "Anniversary",
+        }
+    }
+
+    /// Matching Lucide icon.
+    #[must_use]
+    pub(crate) const fn icon(self) -> IconKind {
+        match self {
+            Self::Reminder => IconKind::Bell,
+            Self::Alarm => IconKind::AlarmClock,
+            Self::Event => IconKind::CalendarDays,
+            Self::Birthday => IconKind::Cake,
+            Self::Task => IconKind::ListTodo,
+            Self::Anniversary => IconKind::Heart,
+        }
+    }
+
+    /// Matching v3 semantic color tone.
+    #[must_use]
+    pub(crate) const fn tone(self) -> ProjectTone {
+        match self {
+            Self::Reminder => ProjectTone::Sky,
+            Self::Alarm => ProjectTone::Clay,
+            Self::Event => ProjectTone::Iris,
+            Self::Birthday => ProjectTone::Rose,
+            Self::Task => ProjectTone::Sea,
+            Self::Anniversary => ProjectTone::Gold,
+        }
+    }
+
+    /// Field label prompt used inside the New/Edit Reminder dialog.
+    #[must_use]
+    pub(crate) const fn title_prompt(self) -> &'static str {
+        match self {
+            Self::Reminder => "Remind me about",
+            Self::Alarm => "Alarm label",
+            Self::Event => "Event name",
+            Self::Birthday => "Whose birthday?",
+            Self::Task => "Task name",
+            Self::Anniversary => "Anniversary name",
+        }
+    }
+
+    /// Returns `true` for annual date milestones (`Birthday` and `Anniversary`).
+    #[must_use]
+    pub(crate) const fn is_annual(self) -> bool {
+        matches!(self, Self::Birthday | Self::Anniversary)
+    }
+}
+
+/// Recurrence cadence for reminders and alarms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum RepeatRule {
+    #[default]
+    Once,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl RepeatRule {
+    /// All six repeat cadences.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 6] {
+        [
+            Self::Once,
+            Self::Daily,
+            Self::Weekdays,
+            Self::Weekly,
+            Self::Monthly,
+            Self::Yearly,
+        ]
+    }
+
+    /// Display label matching prototype `repeatLabels`.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Once => "Does not repeat",
+            Self::Daily => "Every day",
+            Self::Weekdays => "Weekdays",
+            Self::Weekly => "Every week",
+            Self::Monthly => "Every month",
+            Self::Yearly => "Every year",
+        }
+    }
+
+    /// Returns `true` when this rule repeats beyond its anchor date.
+    #[must_use]
+    pub(crate) const fn repeats(self) -> bool {
+        !matches!(self, Self::Once)
+    }
+}
+
+/// Notification lead/offset unit for [`NoticeRule`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum NoticeUnit {
+    #[default]
+    At,
+    On,
+    Minutes,
+    Hours,
+    Days,
+    Weeks,
+    After,
+    Custom,
+}
+
+/// Single notification trigger attached to a [`ReminderItem`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NoticeRule {
+    pub(crate) unit: NoticeUnit,
+    pub(crate) amount: u32,
+    pub(crate) time_hm: String,
+    #[serde(default)]
+    pub(crate) custom_date: Option<String>,
+}
+
+impl NoticeRule {
+    /// Fires at the exact scheduled time (`At`).
+    #[must_use]
+    pub(crate) fn at() -> Self {
+        Self {
+            unit: NoticeUnit::At,
+            amount: 0,
+            time_hm: "09:00".to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires on the day of an annual milestone at `time_hm`.
+    #[must_use]
+    pub(crate) fn on(time_hm: &str) -> Self {
+        Self {
+            unit: NoticeUnit::On,
+            amount: 0,
+            time_hm: time_hm.to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires `n` minutes before.
+    #[must_use]
+    pub(crate) fn before_minutes(n: u32) -> Self {
+        Self {
+            unit: NoticeUnit::Minutes,
+            amount: n,
+            time_hm: "09:00".to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires `n` hours before.
+    #[must_use]
+    pub(crate) fn before_hours(n: u32) -> Self {
+        Self {
+            unit: NoticeUnit::Hours,
+            amount: n,
+            time_hm: "09:00".to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires `n` days before at `time_hm`.
+    #[must_use]
+    pub(crate) fn before_days(n: u32, time_hm: &str) -> Self {
+        Self {
+            unit: NoticeUnit::Days,
+            amount: n,
+            time_hm: time_hm.to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires `n` weeks before at `time_hm`.
+    #[must_use]
+    pub(crate) fn before_weeks(n: u32, time_hm: &str) -> Self {
+        Self {
+            unit: NoticeUnit::Weeks,
+            amount: n,
+            time_hm: time_hm.to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires `n` minutes after.
+    #[must_use]
+    pub(crate) fn after_minutes(n: u32) -> Self {
+        Self {
+            unit: NoticeUnit::After,
+            amount: n,
+            time_hm: "09:00".to_owned(),
+            custom_date: None,
+        }
+    }
+
+    /// Fires on a manually chosen calendar date (`YYYY-MM-DD`) and local time (`HH:MM`).
+    #[must_use]
+    pub(crate) fn custom(date_iso: impl Into<String>, time_hm: impl Into<String>) -> Self {
+        Self {
+            unit: NoticeUnit::Custom,
+            amount: 0,
+            time_hm: time_hm.into(),
+            custom_date: Some(date_iso.into()),
+        }
+    }
+
+    /// Human-readable description matching prototype `ruleText`.
+    #[must_use]
+    pub(crate) fn label(&self, kind: ReminderType) -> String {
+        match self.unit {
+            NoticeUnit::Custom => "Custom date & time".to_owned(),
+            NoticeUnit::On => "On the day".to_owned(),
+            NoticeUnit::At => match kind {
+                ReminderType::Alarm => "At alarm time",
+                ReminderType::Event => "At the start",
+                ReminderType::Task => "At the deadline",
+                _ => "At the set time",
+            }
+            .to_owned(),
+            NoticeUnit::Minutes => format!(
+                "{} minute{} before",
+                self.amount,
+                if self.amount == 1 { "" } else { "s" }
+            ),
+            NoticeUnit::Hours => format!(
+                "{} hour{} before",
+                self.amount,
+                if self.amount == 1 { "" } else { "s" }
+            ),
+            NoticeUnit::Days => format!(
+                "{} day{} before",
+                self.amount,
+                if self.amount == 1 { "" } else { "s" }
+            ),
+            NoticeUnit::Weeks => format!(
+                "{} week{} before",
+                self.amount,
+                if self.amount == 1 { "" } else { "s" }
+            ),
+            NoticeUnit::After => format!(
+                "{} minute{} after",
+                self.amount,
+                if self.amount == 1 { "" } else { "s" }
+            ),
+        }
+    }
+}
+
+/// Default notification schedule for a newly created reminder type.
+#[must_use]
+pub(crate) fn notification_defaults(kind: ReminderType) -> Vec<NoticeRule> {
+    match kind {
+        ReminderType::Birthday => {
+            vec![NoticeRule::before_days(7, "09:00"), NoticeRule::on("09:00")]
+        }
+        ReminderType::Anniversary => {
+            vec![NoticeRule::before_days(1, "09:00"), NoticeRule::on("09:00")]
+        }
+        ReminderType::Event => vec![NoticeRule::before_minutes(30), NoticeRule::at()],
+        ReminderType::Task => vec![NoticeRule::before_hours(1), NoticeRule::at()],
+        ReminderType::Reminder | ReminderType::Alarm => vec![NoticeRule::at()],
+    }
+}
+
+/// Scheduled reminder, alarm, event, birthday, task deadline, or anniversary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReminderItem {
+    pub(crate) id: String,
+    pub(crate) kind: ReminderType,
+    pub(crate) title: String,
+    pub(crate) date: String,
+    pub(crate) time_hm: String,
+    #[serde(default)]
+    pub(crate) duration_min: Option<u16>,
+    #[serde(default)]
+    pub(crate) location: String,
+    #[serde(default)]
+    pub(crate) year: Option<i32>,
+    #[serde(default)]
+    pub(crate) repeat: RepeatRule,
+    #[serde(default)]
+    pub(crate) rules: Vec<NoticeRule>,
+    #[serde(default)]
+    pub(crate) done: bool,
+    #[serde(default)]
+    pub(crate) task_id: Option<String>,
+    #[serde(default)]
+    pub(crate) skips: Vec<String>,
+    #[serde(default)]
+    pub(crate) snooze_at_ms: Option<i64>,
+    #[serde(default)]
+    pub(crate) snooze_day: Option<String>,
+    #[serde(default)]
+    pub(crate) cursor_ms: i64,
+}
+
+/// Workspace preferences persisted inside the encrypted vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Settings {
+    #[serde(default)]
+    pub(crate) theme: ThemeId,
+    #[serde(default)]
+    pub(crate) tickmark_style: TickmarkStyle,
+    #[serde(default)]
+    pub(crate) app_icon: AppIconId,
+    #[serde(default)]
+    pub(crate) focus_scene: FocusSceneId,
+    #[serde(default)]
+    pub(crate) scene_loop_secs: u16,
+    #[serde(default)]
+    pub(crate) scene_loop_scope: SceneLoopScope,
+    #[serde(default)]
+    pub(crate) h24: bool,
+    #[serde(default = "default_true")]
+    pub(crate) sound_enabled: bool,
+    #[serde(default = "default_focus_minutes")]
+    pub(crate) focus_minutes: u16,
+    #[serde(default = "default_weekly_goal")]
+    pub(crate) weekly_goal_hours: u16,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_focus_minutes() -> u16 {
+    25
+}
+
+const fn default_weekly_goal() -> u16 {
+    30
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeId::Paper,
+            tickmark_style: TickmarkStyle::Original,
+            app_icon: AppIconId::default(),
+            focus_scene: FocusSceneId::default(),
+            scene_loop_secs: 0,
+            scene_loop_scope: SceneLoopScope::All,
+            h24: false,
+            sound_enabled: true,
+            focus_minutes: 25,
+            weekly_goal_hours: 30,
+        }
+    }
+}
+
+/// Filter tabs inside Tasks view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum TaskFilter {
+    #[default]
+    All,
+    Today,
+    Unscheduled,
+    Done,
+}
+
+/// Mode toggle inside Calendar view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum CalendarMode {
+    #[default]
+    Week,
+    Month,
+}
+
+/// Sub-tab inside Time log view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum LogTab {
+    #[default]
+    Entries,
+    Timesheet,
+}
+
+/// Sub-tab inside Timers view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum TimersTab {
+    #[default]
+    Countdowns,
+    Stopwatch,
+}
+
+/// Filter tab inside Reminders view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum RemindersTab {
+    #[default]
+    Upcoming,
+    Completed,
+}
+
+/// Action deferred behind a confirmation modal dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ActiveClockAlert {
-    /// An enabled wall-clock alarm reached its scheduled local minute.
-    Alarm {
-        alarm_id: u64,
-        label: String,
-        hour: u8,
-        minute: u8,
+pub(crate) enum ConfirmAction {
+    SwitchFocusTask(String),
+    FinishFocusSession { can_complete_task: bool },
+    ChangeFocusMode(u8),
+    ClearSampleData,
+    RestoreDemoData,
+}
+
+/// Modal dialogs rendered in the centered shell overlay host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DialogKind {
+    Task {
+        task_id: Option<String>,
+        day: String,
+        start_min: Option<u16>,
+        len_min: u16,
+        schedule_mode: bool,
     },
-    /// A countdown timer on the Multi-Timer board finished and is ringing.
-    Timer { timer_id: u64, label: String },
-    /// A scheduled event reminder reached its alert trigger time.
+    Project,
+    Habit {
+        habit_id: Option<String>,
+    },
+    TrackTime {
+        preselect_task_id: Option<String>,
+    },
+    TimeEntry {
+        log_id: Option<String>,
+        project_id: Option<String>,
+        day: Option<String>,
+    },
+    Timer,
     Reminder {
-        reminder_id: u64,
-        event_name: String,
+        reminder_id: Option<String>,
+        default_date: Option<String>,
     },
+    FocusDuration,
+    DefaultFocusMinutes,
+    WeeklyGoal,
+    PickFocusTask,
+    GoToDate,
+    AmbientSound,
+    SearchPalette,
+    Confirm {
+        title: String,
+        message: String,
+        ok_label: String,
+        action: ConfirmAction,
+    },
+    RingingAlert {
+        title: String,
+        subtitle: String,
+        detail: String,
+        countdown: String,
+        reminder_id: Option<String>,
+        reminder_day: Option<String>,
+        icon: IconKind,
+        tone: Option<ProjectTone>,
+    },
+    ExportEncrypted,
+    ImportEncrypted,
 }
 
-/// Scheduled event reminder persisted inside the encrypted local vault.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct EventReminder {
-    /// Unique identifier.
-    pub(crate) id: u64,
-    /// Human-readable name of the event (e.g. `"Board Architecture Review"`).
-    pub(crate) event_name: String,
-    /// Optional notes, agenda, or location.
-    #[serde(default)]
-    pub(crate) notes: String,
-    /// Exact UTC epoch milliseconds when the event takes place.
-    pub(crate) scheduled_utc_ms: i64,
-    /// Optional pre-event alert lead time in minutes (`0` = alert at event time).
-    #[serde(default)]
-    pub(crate) lead_alert_minutes: u16,
-    /// Category label (`General`, `Meeting`, `Deadline`, `Travel`, `Personal`).
-    #[serde(default)]
-    pub(crate) category: String,
-    /// Whether the user has acknowledged / completed this reminder.
-    #[serde(default)]
-    pub(crate) acknowledged: bool,
-    /// Optional snooze override timestamp in UTC milliseconds.
-    #[serde(default)]
-    pub(crate) snoozed_until_utc_ms: Option<i64>,
-    /// UTC epoch milliseconds when the reminder was recorded (for countdown progress bar).
-    #[serde(default)]
-    pub(crate) created_utc_ms: i64,
-}
-
-impl EventReminder {
-    /// Returns the UTC millisecond timestamp at which the alert should trigger.
-    #[must_use]
-    pub(crate) fn effective_alert_utc_ms(&self) -> i64 {
-        if let Some(snooze_ms) = self.snoozed_until_utc_ms {
-            return snooze_ms;
-        }
-        let lead_ms = i64::from(self.lead_alert_minutes).saturating_mul(60_000);
-        self.scheduled_utc_ms.saturating_sub(lead_ms)
-    }
-}
-
-/// Trigger anchor mode for a Rung tactile intermediate countdown step cue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) enum RungStepAnchor {
-    /// Fires `minutes` after the countdown begins.
-    AfterStart,
-    /// Fires `minutes` remaining before the countdown ends.
-    BeforeEnd,
-}
-
-impl RungStepAnchor {
-    /// Uppercase badge label matching the Rung rotary dial step cards.
-    #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::AfterStart => "AFTER START",
-            Self::BeforeEnd => "BEFORE END",
-        }
-    }
-}
-
-/// Visual dial style for the Rung Focus Chronometer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub(crate) enum FocusDialVariant {
-    /// Signature Rung 60-tick illuminated ring with raised tactile center cap.
-    #[default]
-    TickRing,
-    /// Swiss horological variant with a live vermilion sweep second hand & counterweight.
-    SweepHand,
-}
-
-impl FocusDialVariant {
-    /// Human-readable toggle label.
-    #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::TickRing => "60-Tick Ring",
-            Self::SweepHand => "Sweep Second Hand",
-        }
-    }
-}
-
-/// Curved-arc connector trail style shown on the 3D Rung Focus & Timer dial
-/// from `0` to the moving red tracker dot and on to the target red endstop button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub(crate) enum DialTrailStyle {
-    /// Option 1 (Default): Solid glowing vermilion trail + dashed runway to ringed endstop.
-    #[default]
-    SolidTrail,
-    /// Option 2: Tapered comet-fade trail + hairline guide to radial pinned endstop.
-    CometGlow,
-    /// Option 3: Recessed 3D track groove filling smoothly behind a raised tracker knob.
-    SculptedChannel,
-}
-
-impl DialTrailStyle {
-    /// Human-readable label for Settings -> Schedule & Clocks.
-    #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::SolidTrail => "Solid Trail + Dashed Runway",
-            Self::CometGlow => "Comet Glow + Pin Endstop",
-            Self::SculptedChannel => "Sculpted Track Channel",
-        }
-    }
-}
-
-/// Intermediate step cue placed on the Rung 60-tick Focus rotary dial.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RungStepCue {
-    /// Unique cue identifier.
-    pub(crate) id: u64,
-    /// Offset in minutes (`1..=59`).
-    pub(crate) minutes: u16,
-    /// Whether `minutes` is measured after start or before end.
-    pub(crate) anchor: RungStepAnchor,
-}
-
-/// Active OS idle-time recovery prompt raised when a running work shift or focus timer
-/// crosses the configured idle threshold.
+/// Bottom floating snackbar notification state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingIdleRecovery {
-    /// UTC milliseconds when OS inactivity began.
-    pub(crate) idle_start_utc_ms: i64,
-    /// UTC milliseconds when the recovery prompt was captured.
-    pub(crate) detected_at_utc_ms: i64,
-    /// Whole idle minutes detected.
-    pub(crate) idle_minutes: u32,
-    /// Label of the running timer (`"Work Shift"` or `"Focus Session"`).
-    pub(crate) target_label: String,
-    /// `true` if recovering an [`ActiveWorkShift`], `false` for a running [`FocusTimer`].
-    pub(crate) is_work_shift: bool,
+pub(crate) struct ToastState {
+    pub(crate) message: String,
+    pub(crate) can_undo: bool,
+    pub(crate) expires_at_ms: i64,
 }
 
-/// Reactive state container shared across all screens of Ecclesia Time Planner.
+/// Result of parsing a natural-language quick task string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedQuickTask {
+    pub(crate) title: String,
+    pub(crate) day: String,
+    pub(crate) start_min: Option<u16>,
+    pub(crate) len_min: u16,
+    pub(crate) project_id: String,
+}
+
+/// Central `Clone + Copy` reactive application store shared across the shell and all views.
 #[derive(Clone, Copy)]
 pub(crate) struct AppStore {
-    /// Active runtime theme (8 editorial/horological palettes).
+    pub(crate) nav: Signal<NavSection>,
+    pub(crate) selected_day: Signal<String>,
+    pub(crate) today: Signal<String>,
+    pub(crate) now_ms: Signal<i64>,
+    pub(crate) sidebar_collapsed: Signal<bool>,
+    pub(crate) project_filter: Signal<Option<String>>,
+    pub(crate) task_filter: Signal<TaskFilter>,
+    pub(crate) calendar_mode: Signal<CalendarMode>,
+    pub(crate) log_tab: Signal<LogTab>,
+    pub(crate) timers_tab: Signal<TimersTab>,
+    pub(crate) reminders_tab: Signal<RemindersTab>,
+    pub(crate) reminders_type_filter: Signal<Option<ReminderType>>,
+    pub(crate) reminders_date_filter: Signal<Option<String>>,
+    pub(crate) reminders_cal_month: Signal<String>,
+    pub(crate) projects: Signal<Vec<ProjectItem>>,
+    pub(crate) tasks: Signal<Vec<TaskItem>>,
+    pub(crate) logs: Signal<Vec<TimeLogItem>>,
+    pub(crate) habits: Signal<Vec<HabitItem>>,
+    pub(crate) reminders: Signal<Vec<ReminderItem>>,
+    pub(crate) timers: Signal<Vec<CountdownTimer>>,
+    pub(crate) running: Signal<Vec<RunningCounter>>,
+    pub(crate) world_cities: Signal<Vec<WorldCity>>,
+    pub(crate) map_zoom: Signal<f32>,
+    pub(crate) map_pan: Signal<(f32, f32)>,
+    pub(crate) map_day_night: Signal<bool>,
+    pub(crate) map_active_city: Signal<Option<String>>,
+    pub(crate) focus: Signal<FocusState>,
+    pub(crate) stopwatch: Signal<StopwatchState>,
+    pub(crate) settings: Signal<Settings>,
     pub(crate) theme: Signal<ThemeId>,
-    /// Overall application UI scale percentage (`80..=140`, default `100%`).
-    pub(crate) ui_scale_pct: Signal<u16>,
-    /// Separate base app font size in logical points (`11..=22`, default `14 pt`).
-    pub(crate) font_size_px: Signal<u16>,
-    /// Sidebar & chrome navigation icon size in logical points (`14..=36`, default `24 px`, matching EcclesiaPDF).
-    pub(crate) sidebar_icon_size_px: Signal<u16>,
-    /// App-wide checkmark/checkbox container shape (`RoundedBox` or `Circular`).
-    pub(crate) tickmark_shape: Signal<TickmarkShape>,
-    /// Monotonic trigger incremented whenever any surface asks to open the Settings window.
-    pub(crate) settings_open_tick: Signal<u64>,
-    /// Selected desktop/mobile app icon preset (12 bundled horological & Tango icons, device-local).
-    pub(crate) app_icon: Signal<AppIconId>,
-    /// Honest platform status message returned after applying an app icon change.
-    pub(crate) app_icon_status: Signal<Option<String>>,
-    /// Active sidebar section.
-    pub(crate) section: Signal<NavSection>,
-    /// Whether the `Ctrl/Cmd+K` Command Palette & Time Math overlay is open.
-    pub(crate) command_open: Signal<bool>,
-    /// Current query inside the Command Palette.
-    pub(crate) command_query: Signal<String>,
-    /// Current wall-clock instant (tracks `Clock::manual()` cleanly in tests).
-    pub(crate) clock_now: Signal<AbsoluteInstant>,
-    /// Reference civil date for Today views (`2026-11-28`).
-    pub(crate) today: Signal<NaiveDay>,
-    /// NLP Quick-Add draft text on the Today view.
-    pub(crate) quick_add_text: Signal<String>,
-    /// Unified GTD task graph.
-    pub(crate) task_graph: Signal<TaskGraph>,
-    /// Today's 24-hour visual timeline blocks.
-    pub(crate) time_blocks: Signal<Vec<TimeBlock>>,
-    /// Daily work capacity budget in minutes.
-    pub(crate) daily_capacity_min: Signal<u32>,
-    /// Live drift-free Focus / Pomodoro / Flowtime timer.
-    pub(crate) focus_timer: Signal<FocusTimer>,
-    /// Pre-session intention draft.
-    pub(crate) focus_intention: Signal<String>,
-    /// Completed focus session logs (for Focus Garden & Analytics).
-    pub(crate) focus_logs: Signal<Vec<FocusSessionLog>>,
-    /// Selected ambient focus soundscape preset & active audio state.
-    pub(crate) soundscape_preset: Signal<SoundscapePreset>,
-    /// Whether ambient focus audio mixer is active.
-    pub(crate) soundscape_playing: Signal<bool>,
-    /// Active procedural noise channel kind.
-    pub(crate) active_noise: Signal<NoiseKind>,
-    /// Active binaural band.
-    pub(crate) active_band: Signal<BrainwaveBand>,
-    /// Multi-Timer concurrent countdown board.
-    pub(crate) multi_timers: Signal<MultiTimerBoard>,
-    /// Active chained Routine / HIIT runner.
-    pub(crate) routine_runner: Signal<RoutineRunner>,
-    /// Precision stopwatch with laps.
-    pub(crate) stopwatch: Signal<Stopwatch>,
-    /// Pinned World Clock cities.
-    pub(crate) world_cities: Signal<Vec<WorldCityPin>>,
-    /// Selected UTC hour (`0..=23`) on the World Time Buddy overlap scrubber.
-    pub(crate) scrubber_hour_utc: Signal<u8>,
-    /// Configured alarms.
-    pub(crate) alarms: Signal<Vec<AlarmSpec>>,
-    /// Scheduled event reminders with live countdowns (`Time left to <eventname>`).
-    pub(crate) reminders: Signal<Vec<EventReminder>>,
-    /// Milestones ("Days Until" / "Days Since").
-    pub(crate) milestones: Signal<Vec<Milestone>>,
-    /// Streakpaper-grade Habit Tracker.
-    pub(crate) habits: Signal<HabitTracker>,
-    /// Local time tracking log entries for Analytics.
-    pub(crate) time_logs: Signal<Vec<TimeLogEntry>>,
-    /// Notification lock-screen privacy level.
-    pub(crate) notification_privacy: Signal<NotificationPrivacy>,
-    /// Whether clock displays use 24-hour (`14:30`) rather than 12-hour (`2:30 PM`) format.
-    pub(crate) use_24h_clock: Signal<bool>,
-    /// Whether calendars and habit grids begin the week on Monday (`true`) or Sunday (`false`).
-    pub(crate) week_starts_monday: Signal<bool>,
-    /// Strict Offline Mode (`AGENTS.md` D9): prevents initializing any outbound network stacks.
-    pub(crate) strict_offline_mode: Signal<bool>,
-    /// Inactivity auto-lock timeout in minutes (`None` disables automatic vault locking).
-    pub(crate) auto_lock_minutes: Signal<Option<u16>>,
-    /// Whether synthesized focus/timer chimes are enabled.
-    pub(crate) chimes_enabled: Signal<bool>,
-    /// Reduced motion accessibility preference (`DESIGN.md` §4).
-    pub(crate) reduced_motion: Signal<bool>,
-    /// Whether Vault Lock (manual & inactivity lock curtain) is enabled (`false` by default).
-    pub(crate) vault_lock_enabled: Signal<bool>,
-    /// Whether the zero-knowledge vault screen lock curtain is engaged.
-    pub(crate) vault_locked: Signal<bool>,
-    /// Vault identity fingerprint hex (derived from real BIP-39 + HKDF-SHA256).
-    pub(crate) vault_id_short: Signal<String>,
-    /// Generated or active recovery phrase preview (hidden behind reveal toggle).
-    pub(crate) recovery_phrase_preview: Signal<String>,
-    /// Configured BYOS encrypted sync backends.
-    pub(crate) sync_targets: Signal<Vec<SyncTargetCard>>,
-    /// Zero-plaintext Network & Crypto Inspector audit lines.
-    pub(crate) sync_audit_lines: Signal<Vec<String>>,
-    /// Timestamp (`utc_ms`) of the most recent user interaction for auto-lock enforcement.
-    pub(crate) last_activity_ms: Signal<i64>,
-    /// Active global ringing alert banner (finished timer or triggered alarm).
-    pub(crate) active_alert: Signal<Option<ActiveClockAlert>>,
-    /// Per-weekday work schedule, overtime thresholds, carry-over, and auto-break deduction rule.
-    pub(crate) work_schedule: Signal<WorkSchedule>,
-    /// Currently running work shift (Punch In / Pause Break / Resume / Clock Out).
-    pub(crate) active_shift: Signal<Option<ActiveWorkShift>>,
-    /// Concurrent parallel work-time items running alongside `active_shift` (either synced to
-    /// the main shift's start timestamp or running their own independent counter).
-    pub(crate) parallel_shifts: Signal<Vec<ActiveWorkShift>>,
-    /// Pinned 1-click work-shift favorites.
-    pub(crate) work_favorites: Signal<Vec<WorkFavorite>>,
-    /// Planned or recorded PTO, sick, personal, comp-time, and public holiday entries.
-    pub(crate) leaves: Signal<Vec<LeaveEntry>>,
-    /// Annual PTO allowance & carry-over configuration.
-    pub(crate) leave_allowance: Signal<LeaveAllowance>,
-    /// Local encrypted billable clients list.
-    pub(crate) clients: Signal<Vec<Client>>,
-    /// Project billing rates, client links, and budgets/retainers.
-    pub(crate) project_billing: Signal<Vec<ProjectBillingConfig>>,
-    /// Tag rate/flat/duration modifier rules (`1.5x`, `+$50`, `-30m`).
-    pub(crate) tag_modifiers: Signal<Vec<TagModifierRule>>,
-    /// Non-time project/client expenses.
-    pub(crate) expenses: Signal<Vec<ExpenseEntry>>,
-    /// Workspace billing duration rounding rule.
-    pub(crate) rounding_rule: Signal<RoundingRule>,
-    /// Workspace display and billing currency.
-    pub(crate) currency: Signal<CurrencyCode>,
-    /// Opt-in local passive activity privacy policy (strictly OFF by default).
-    pub(crate) activity_policy: Signal<ActivityPrivacyPolicy>,
-    /// Deterministic local app/window categorization rules.
-    pub(crate) activity_rules: Signal<Vec<ActivityRule>>,
-    /// Local encrypted passive activity crumbs (pruned per `activity_policy.retention_days`).
-    pub(crate) activity_crumbs: Signal<Vec<ActivityCrumb>>,
-    /// Idle recovery prompt threshold in minutes (`5` by default).
-    pub(crate) idle_threshold_minutes: Signal<u16>,
-    /// Pending OS idle-time recovery banner state.
-    pub(crate) pending_idle_recovery: Signal<Option<PendingIdleRecovery>>,
-    /// Sequential intermediate step cues shown on the Rung 60-tick rotary Focus dial.
-    pub(crate) rung_steps: Signal<Vec<RungStepCue>>,
-    /// Active Rung Focus dial style (`TickRing` vs. `SweepHand` with live sweep second hand).
-    pub(crate) focus_dial_variant: Signal<FocusDialVariant>,
-    /// Curved-arc connector trail style (`SolidTrail` default, `CometGlow`, `SculptedChannel`).
-    pub(crate) dial_trail_style: Signal<DialTrailStyle>,
-    /// Whether stylish Braun/Swiss Hour & Minute hands are overlaid on the 3D Rung dial.
-    pub(crate) show_hour_minute_hands: Signal<bool>,
-    /// Number of fractional microsecond digits shown on live counters (`0..=6`, default `2`).
-    pub(crate) microsecond_digits: Signal<u8>,
-    /// Whether the left navigation sidebars are expanded (`true`) or collapsed to the left (`false`).
-    pub(crate) sidebar_open: Signal<bool>,
-    /// Live sub-millisecond microsecond sample (`0..=999_999`) for the Focus timer readout & sweep hand.
-    pub(crate) focus_subsec_micros: Signal<u32>,
-    /// Monotonic counter for allocating fresh task/block/timer IDs.
+    pub(crate) tickmark_style: Signal<TickmarkStyle>,
+    pub(crate) active_scene: Signal<FocusSceneId>,
+    pub(crate) scene_last_swap_ms: Signal<i64>,
+    pub(crate) dialog: Signal<Option<DialogKind>>,
+    pub(crate) toast: Signal<Option<ToastState>>,
+    pub(crate) undo_snapshot: Signal<Option<V3WorkspaceSnapshot>>,
+    pub(crate) recovery_phrase: Signal<String>,
     pub(crate) next_id: Signal<u64>,
+    pub(crate) app_icon_status: Signal<Option<String>>,
+    pub(crate) extended_atlas: Signal<ExtendedAtlasStatus>,
 }
 
-/// Reads the current engine clock as an [`AbsoluteInstant`] (obeys `Clock::manual()`).
-#[must_use]
-pub(crate) fn now_instant() -> AbsoluteInstant {
-    AbsoluteInstant::from_utc_ms(nsh_core::time::unix_ms() as i64)
-}
-
-/// Derives the local calendar day (`NaiveDay`) from `instant` using the host OS timezone.
-#[must_use]
-pub(crate) fn local_today(instant: AbsoluteInstant) -> NaiveDay {
-    let local = instant_to_local(instant);
-    NaiveDay::try_new(local.year, local.month, local.day)
-        .unwrap_or_else(|_| NaiveDay::try_new(2026, 11, 28).expect("2026-11-28 is valid"))
-}
-
-/// Returns the host OS local UTC offset in signed minutes at `instant`.
-#[must_use]
-pub(crate) fn local_tz_offset_minutes(instant: AbsoluteInstant) -> i32 {
-    let tz_id = system_timezone_id();
-    convert_instant(instant, &tz_id)
-        .map(|reading| reading.utc_offset_seconds / 60)
-        .unwrap_or(0)
-}
-
-/// Converts a [`NaiveDay`] to an [`ecclesia_temporal::CivilDate`].
-#[must_use]
-pub(crate) fn to_civil_date(day: NaiveDay) -> CivilDate {
-    CivilDate::try_new(day.year, day.month, day.day)
-        .unwrap_or_else(|_| CivilDate::try_new(2026, 11, 28).expect("2026-11-28 is valid"))
-}
+static ATLAS_DOWNLOAD_PROGRESS: Mutex<Option<ExtendedAtlasStatus>> = Mutex::new(None);
 
 impl AppStore {
-    /// Creates a new reactive [`AppStore`] populated with realistic, immediately
-    /// interactive data across every feature surface.
+    /// Initializes the store from encrypted `vault.ecbin` if available, or seeds fresh v3 demo data.
     #[must_use]
     pub(crate) fn create() -> Self {
-        let saved_prefs = PersistedPrefs::load();
-        let initial_theme = saved_prefs
-            .theme
-            .unwrap_or_else(|| if dark() { ThemeId::Ink } else { ThemeId::Paper });
-        let initial_scale = saved_prefs
-            .ui_scale_pct
-            .clamp(MIN_UI_SCALE_PCT, MAX_UI_SCALE_PCT);
-        let initial_font = saved_prefs.font_size_px.clamp(MIN_FONT_PX, MAX_FONT_PX);
-        set_current_font_px(initial_font);
+        let now = now_ms();
+        let today = today_iso_at(now);
+        let mut snap = load_workspace_snapshot().unwrap_or_else(|| seed_snapshot(&today, now));
 
-        let now = now_instant();
-        let today = local_today(now);
+        if !is_ephemeral_test_process() {
+            snap.settings.app_icon = load_saved_app_icon();
+        }
+        set_current_tickmark_style(snap.settings.tickmark_style);
 
-        let saved_workspace = load_workspace_snapshot();
+        let month_anchor = format!("{}-01", &today[..7]);
+        let theme = snap.settings.theme;
+        let tick = snap.settings.tickmark_style;
+        let initial_scene = snap.settings.focus_scene;
 
-        // Reuse persisted BIP-39 vault identity if present, otherwise generate a fresh 24-word one.
-        let recovery_phrase = saved_workspace
-            .as_ref()
-            .map(|s| s.recovery_phrase.clone())
-            .filter(|p| RecoveryMnemonic::parse(p).is_ok())
-            .unwrap_or_else(|| {
-                RecoveryMnemonic::generate(WordCount::Words24)
-                    .map(|m| m.phrase().to_owned())
-                    .unwrap_or_else(|_| {
-                        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-                            .to_owned()
-                    })
-            });
-        let vault_id_short = RecoveryMnemonic::parse(&recovery_phrase)
-            .and_then(|m| VaultKeyring::from_mnemonic(&m, None))
-            .map(|kr| {
-                let full = kr.vault_id().to_hex();
-                format!("{}…{}", &full[..8], &full[full.len() - 6..])
-            })
-            .unwrap_or_else(|_| "00000000…000000".to_owned());
-
-        let (
-            task_graph,
-            time_blocks,
-            world_cities,
-            alarms,
-            reminders,
-            milestones,
-            habits,
-            focus_logs,
-            time_logs,
-            attached_override,
-            next_id,
-            work_schedule,
-            active_shift,
-            parallel_shifts,
-            work_favorites,
-            leaves,
-            leave_allowance,
-            clients,
-            project_billing,
-            tag_modifiers,
-            expenses,
-            rounding_rule,
-            currency,
-            activity_policy,
-            activity_rules,
-            activity_crumbs,
-            idle_threshold_minutes,
-        ) = match saved_workspace {
-            Some(snap) => (
-                snap.task_graph,
-                snap.time_blocks,
-                snap.world_cities,
-                snap.alarms,
-                snap.reminders,
-                snap.milestones,
-                snap.habits,
-                snap.focus_logs,
-                snap.time_logs,
-                Some(snap.attached_backends),
-                snap.next_id.max(100),
-                snap.work_schedule,
-                snap.active_shift,
-                snap.parallel_shifts,
-                snap.work_favorites,
-                snap.leaves,
-                snap.leave_allowance,
-                snap.clients,
-                snap.project_billing,
-                snap.tag_modifiers,
-                snap.expenses,
-                snap.rounding_rule,
-                snap.currency,
-                snap.activity_policy,
-                snap.activity_rules,
-                snap.activity_crumbs,
-                snap.idle_threshold_minutes.clamp(1, 120),
-            ),
-            None => (
-                build_initial_task_graph(today),
-                build_initial_time_blocks(),
-                default_world_cities(),
-                build_initial_alarms(),
-                build_initial_reminders(now),
-                build_initial_milestones(),
-                build_initial_habits(today),
-                build_initial_focus_logs(now),
-                build_initial_time_logs(now),
-                None,
-                100,
-                WorkSchedule::default(),
-                None,
-                Vec::new(),
-                build_initial_work_favorites(),
-                build_initial_leaves(today),
-                LeaveAllowance {
-                    year: today.year,
-                    annual_pto_days: 20.0,
-                    carry_over_pto_days: 2.0,
-                },
-                build_initial_clients(),
-                build_initial_project_billing(),
-                build_initial_tag_modifiers(),
-                build_initial_expenses(today),
-                RoundingRule::default(),
-                CurrencyCode::Usd,
-                ActivityPrivacyPolicy::default(),
-                build_initial_activity_rules(),
-                Vec::new(),
-                DEFAULT_IDLE_THRESHOLD_MINUTES,
-            ),
-        };
-
-        let mut sync_targets = default_sync_targets();
-        if let Some(attached) = attached_override {
-            for target in &mut sync_targets {
-                target.attached = attached.contains(&target.kind);
+        let initial_atlas = if !is_ephemeral_test_process() && is_part1_loaded() {
+            ExtendedAtlasStatus::Installed {
+                path: part1_installed_path().unwrap_or_default(),
+                places: available_place_count(),
             }
-        }
-
-        set_current_tickmark_shape(saved_prefs.tickmark_shape);
-        Self {
-            theme: signal(initial_theme),
-            ui_scale_pct: signal(initial_scale),
-            font_size_px: signal(initial_font),
-            sidebar_icon_size_px: signal(
-                saved_prefs
-                    .sidebar_icon_size_px
-                    .clamp(MIN_SIDEBAR_ICON_SIZE_PX, MAX_SIDEBAR_ICON_SIZE_PX),
-            ),
-            tickmark_shape: signal(saved_prefs.tickmark_shape),
-            settings_open_tick: signal(0),
-            app_icon: signal(load_saved_app_icon()),
-            app_icon_status: signal(None),
-            section: signal(NavSection::Overview),
-            command_open: signal(false),
-            command_query: signal(String::new()),
-            clock_now: signal(now),
-            today: signal(today),
-            quick_add_text: signal(String::new()),
-            task_graph: signal(task_graph),
-            time_blocks: signal(time_blocks),
-            daily_capacity_min: signal(saved_prefs.daily_capacity_min.clamp(120, 720)),
-            focus_timer: signal(FocusTimer::new(FocusPreset::Pomodoro)),
-            focus_intention: signal(
-                "Ship zero-knowledge encrypted sync & horological UI".to_owned(),
-            ),
-            focus_logs: signal(focus_logs),
-            soundscape_preset: signal(SoundscapePreset::deep_focus()),
-            soundscape_playing: signal(false),
-            active_noise: signal(NoiseKind::Pink),
-            active_band: signal(BrainwaveBand::Alpha),
-            multi_timers: signal(build_initial_multi_timers()),
-            routine_runner: signal(build_initial_routine()),
-            stopwatch: signal(Stopwatch::new()),
-            world_cities: signal(world_cities),
-            scrubber_hour_utc: signal(14),
-            alarms: signal(alarms),
-            reminders: signal(reminders),
-            milestones: signal(milestones),
-            habits: signal(habits),
-            time_logs: signal(time_logs),
-            notification_privacy: signal(saved_prefs.notification_privacy),
-            use_24h_clock: signal(saved_prefs.use_24h_clock),
-            week_starts_monday: signal(saved_prefs.week_starts_monday),
-            strict_offline_mode: signal(saved_prefs.strict_offline_mode),
-            auto_lock_minutes: signal(saved_prefs.auto_lock_minutes),
-            chimes_enabled: signal(saved_prefs.chimes_enabled),
-            reduced_motion: signal(saved_prefs.reduced_motion),
-            vault_lock_enabled: signal(saved_prefs.vault_lock_enabled),
-            vault_locked: signal(false),
-            vault_id_short: signal(vault_id_short),
-            recovery_phrase_preview: signal(recovery_phrase),
-            sync_targets: signal(sync_targets),
-            sync_audit_lines: signal(vec![
-                "ECSP v1 | Zero-Knowledge Mode Active | 0 plaintext bytes on disk".to_owned(),
-                "PUT fast/a94f…c102.clock | 4,096 B (PADMÉ) | Ed25519 verified".to_owned(),
-                "PUT packs/7e/3b81…d920.pack | 4,096 B (PADMÉ) | AAD bound".to_owned(),
-            ]),
-            last_activity_ms: signal(now.utc_ms()),
-            active_alert: signal(None),
-            work_schedule: signal(work_schedule),
-            active_shift: signal(active_shift),
-            parallel_shifts: signal(parallel_shifts),
-            work_favorites: signal(work_favorites),
-            leaves: signal(leaves),
-            leave_allowance: signal(leave_allowance),
-            clients: signal(clients),
-            project_billing: signal(project_billing),
-            tag_modifiers: signal(tag_modifiers),
-            expenses: signal(expenses),
-            rounding_rule: signal(rounding_rule),
-            currency: signal(currency),
-            activity_policy: signal(activity_policy),
-            activity_rules: signal(activity_rules),
-            activity_crumbs: signal(activity_crumbs),
-            idle_threshold_minutes: signal(idle_threshold_minutes),
-            pending_idle_recovery: signal(None),
-            rung_steps: signal(vec![
-                RungStepCue {
-                    id: 1,
-                    minutes: 5,
-                    anchor: RungStepAnchor::AfterStart,
-                },
-                RungStepCue {
-                    id: 2,
-                    minutes: 2,
-                    anchor: RungStepAnchor::BeforeEnd,
-                },
-            ]),
-            focus_dial_variant: signal(saved_prefs.focus_dial_variant),
-            dial_trail_style: signal(saved_prefs.dial_trail_style),
-            show_hour_minute_hands: signal(saved_prefs.show_hour_minute_hands),
-            microsecond_digits: signal(saved_prefs.microsecond_digits.min(6)),
-            sidebar_open: signal(saved_prefs.sidebar_open),
-            focus_subsec_micros: signal(0),
-            next_id: signal(next_id),
-        }
-    }
-
-    /// Resolves `(billable, resolved_client_id, hourly_rate_cents)` for a project/client
-    /// combination using the W3 rate cascade (`ProjectBillingConfig -> Client -> None`).
-    #[must_use]
-    pub(crate) fn resolve_project_billable_rate(
-        &self,
-        project_id: Option<u64>,
-        client_id: Option<u64>,
-    ) -> (bool, Option<u64>, Option<u32>) {
-        let proj_cfg = project_id.and_then(|pid| {
-            self.project_billing
-                .with_untracked(|list| list.iter().find(|cfg| cfg.project_id == pid).cloned())
-        });
-        let resolved_client_id = client_id.or_else(|| proj_cfg.as_ref().and_then(|p| p.client_id));
-        let client = resolved_client_id.and_then(|cid| {
-            self.clients
-                .with_untracked(|list| list.iter().find(|c| c.id == cid).cloned())
-        });
-        let probe = TimeLogEntry {
-            project_id,
-            client_id: resolved_client_id,
-            ..TimeLogEntry::default()
-        };
-        let rate =
-            resolve_effective_rate_cents(&probe, None, proj_cfg.as_ref(), client.as_ref(), None);
-        let default_billable = proj_cfg
-            .as_ref()
-            .map_or(rate.is_some(), |cfg| cfg.default_billable);
-        (default_billable, resolved_client_id, rate)
-    }
-
-    /// Adds a concurrent parallel task/item to the currently running work shift.
-    ///
-    /// When `sync_with_main_start` is `true` and a main shift is active, the new item inherits
-    /// the main shift's exact `started_utc_ms`; otherwise it starts its own independent counter
-    /// at `now`.
-    pub(crate) fn add_parallel_shift(
-        &self,
-        label: String,
-        project_id: Option<u64>,
-        client_id: Option<u64>,
-        billable: bool,
-        rate_cents: Option<u32>,
-        sync_with_main_start: bool,
-    ) {
-        let now = now_instant();
-        self.clock_now.set(now);
-        let start_ms = if sync_with_main_start {
-            self.active_shift
-                .with_untracked(|s| s.as_ref().map(|m| m.started_utc_ms))
-                .unwrap_or_else(|| now.utc_ms())
         } else {
-            now.utc_ms()
+            ExtendedAtlasStatus::NotInstalled
         };
-        let mut item = ActiveWorkShift::punch_in(start_ms, None, project_id, client_id);
-        item.billable = billable;
-        item.billable_cents_per_hour = rate_cents;
-        item.notes = label;
-        self.parallel_shifts.update(|list| list.push(item));
+
+        Self {
+            nav: signal(NavSection::Today),
+            selected_day: signal(today.clone()),
+            today: signal(today),
+            now_ms: signal(now),
+            sidebar_collapsed: signal(false),
+            project_filter: signal(None),
+            task_filter: signal(TaskFilter::All),
+            calendar_mode: signal(CalendarMode::Week),
+            log_tab: signal(LogTab::Entries),
+            timers_tab: signal(TimersTab::Countdowns),
+            reminders_tab: signal(RemindersTab::Upcoming),
+            reminders_type_filter: signal(None),
+            reminders_date_filter: signal(None),
+            reminders_cal_month: signal(month_anchor),
+            projects: signal(snap.projects),
+            tasks: signal(snap.tasks),
+            logs: signal(snap.logs),
+            habits: signal(snap.habits),
+            reminders: signal(snap.reminders),
+            timers: signal(snap.timers),
+            running: signal(snap.running),
+            world_cities: signal(snap.world_cities),
+            map_zoom: signal(1.0),
+            map_pan: signal((0.0, 0.0)),
+            map_day_night: signal(true),
+            map_active_city: signal(None),
+            focus: signal(snap.focus),
+            stopwatch: signal(snap.stopwatch),
+            settings: signal(snap.settings),
+            theme: signal(theme),
+            tickmark_style: signal(tick),
+            active_scene: signal(initial_scene),
+            scene_last_swap_ms: signal(now),
+            dialog: signal(None),
+            toast: signal(None),
+            undo_snapshot: signal(None),
+            recovery_phrase: signal(snap.recovery_phrase),
+            next_id: signal(snap.next_id),
+            app_icon_status: signal(None),
+            extended_atlas: signal(initial_atlas),
+        }
     }
 
-    /// Clocks out a single parallel shift at `idx`, logging its completed [`TimeLogEntry`].
-    pub(crate) fn clock_out_parallel_shift(&self, idx: usize) -> bool {
-        let now = now_instant();
-        self.clock_now.set(now);
-        let mut removed = None;
-        self.parallel_shifts.update(|list| {
-            if idx < list.len() {
-                removed = Some(list.remove(idx));
-            }
-        });
-        let Some(shift) = removed else {
-            return false;
-        };
-        let entry_id = self.alloc_id();
-        let rule = self.work_schedule.with_untracked(|s| s.break_deduction);
-        if let Ok(entry) = shift.clock_out(now.utc_ms(), entry_id, Some(&rule)) {
-            self.time_logs.update(|logs| logs.push(entry));
-        }
-        true
-    }
-
-    /// Clocks out the main active shift AND every running parallel shift into `time_logs`.
-    pub(crate) fn clock_out_all_shifts(&self) -> usize {
-        let now = now_instant();
-        self.clock_now.set(now);
-        let rule = self.work_schedule.with_untracked(|s| s.break_deduction);
-        let mut logged = 0_usize;
-        if let Some(main) = self.active_shift.get_untracked() {
-            let entry_id = self.alloc_id();
-            if let Ok(entry) = main.clock_out(now.utc_ms(), entry_id, Some(&rule)) {
-                self.time_logs.update(|logs| logs.push(entry));
-                logged += 1;
-            }
-            self.active_shift.set(None);
-        }
-        let parallels = self.parallel_shifts.get_untracked();
-        if !parallels.is_empty() {
-            self.parallel_shifts.set(Vec::new());
-            for shift in parallels {
-                let entry_id = self.alloc_id();
-                if let Ok(entry) = shift.clock_out(now.utc_ms(), entry_id, Some(&rule)) {
-                    self.time_logs.update(|logs| logs.push(entry));
-                    logged += 1;
-                }
-            }
-        }
-        logged
-    }
-
-    /// Formats `total_micros` (`0..=999_999`) according to the user's `microsecond_digits` setting
-    /// (`0..=6`; returns empty string when set to `0`).
+    /// Allocates a unique string identifier with `prefix`.
     #[must_use]
-    pub(crate) fn format_subsec_suffix(&self, total_micros: u32) -> String {
-        let digits = usize::from(self.microsecond_digits.get().min(6));
-        if digits == 0 {
-            return String::new();
-        }
-        let full = format!("{:06}", total_micros.min(999_999));
-        format!(".{}", &full[..digits])
-    }
-
-    /// Formats the configurable microsecond suffix (`.000000`, or empty when `0` digits) for an active shift.
-    #[must_use]
-    pub(crate) fn shift_micros_suffix(&self, shift: &ActiveWorkShift, now_ms: i64) -> String {
-        if shift.is_paused() {
-            return self.format_subsec_suffix(0);
-        }
-        let gross_ms = now_ms.saturating_sub(shift.started_utc_ms).max(0);
-        let subsec_ms = u32::try_from(gross_ms % 1_000).unwrap_or(0);
-        let fine_us = self.focus_subsec_micros.get() % 1_000;
-        let micros = subsec_ms.saturating_mul(1_000).saturating_add(fine_us);
-        self.format_subsec_suffix(micros)
-    }
-
-    /// Marks recent user interaction so inactivity auto-lock timers reset cleanly.
-    pub(crate) fn touch_activity(&self) {
-        self.last_activity_ms.set(now_instant().utc_ms());
-    }
-
-    /// Encrypts and persists all workspace data atomically to `vault.ecbin`.
-    pub(crate) fn save_workspace(&self) {
-        let attached_backends = self.sync_targets.with_untracked(|targets| {
-            targets
-                .iter()
-                .filter(|t| t.attached)
-                .map(|t| t.kind)
-                .collect()
+    pub(crate) fn alloc_id(&self, prefix: &str) -> String {
+        let mut id_num = 1_u64;
+        self.next_id.update(|n| {
+            *n = n.saturating_add(1);
+            id_num = *n;
         });
-        let snapshot = WorkspaceSnapshot {
-            schema_version: 2,
-            recovery_phrase: self.recovery_phrase_preview.get_untracked(),
-            task_graph: self.task_graph.get_untracked(),
-            time_blocks: self.time_blocks.get_untracked(),
-            world_cities: self.world_cities.get_untracked(),
-            alarms: self.alarms.get_untracked(),
-            reminders: self.reminders.get_untracked(),
-            milestones: self.milestones.get_untracked(),
+        format!("{prefix}-{id_num}")
+    }
+
+    /// Captures a serializable [`V3WorkspaceSnapshot`] of current state.
+    #[must_use]
+    pub(crate) fn snapshot(&self) -> V3WorkspaceSnapshot {
+        V3WorkspaceSnapshot {
+            schema_version: V3_SCHEMA_VERSION,
+            recovery_phrase: self.recovery_phrase.get_untracked(),
+            projects: self.projects.get_untracked(),
+            tasks: self.tasks.get_untracked(),
+            logs: self.logs.get_untracked(),
             habits: self.habits.get_untracked(),
-            focus_logs: self.focus_logs.get_untracked(),
-            time_logs: self.time_logs.get_untracked(),
-            attached_backends,
+            reminders: self.reminders.get_untracked(),
+            timers: self.timers.get_untracked(),
+            running: self.running.get_untracked(),
+            world_cities: self.world_cities.get_untracked(),
+            focus: self.focus.get_untracked(),
+            stopwatch: self.stopwatch.get_untracked(),
+            settings: self.settings.get_untracked(),
             next_id: self.next_id.get_untracked(),
-            work_schedule: self.work_schedule.get_untracked(),
-            active_shift: self.active_shift.get_untracked(),
-            parallel_shifts: self.parallel_shifts.get_untracked(),
-            work_favorites: self.work_favorites.get_untracked(),
-            leaves: self.leaves.get_untracked(),
-            leave_allowance: self.leave_allowance.get_untracked(),
-            clients: self.clients.get_untracked(),
-            project_billing: self.project_billing.get_untracked(),
-            tag_modifiers: self.tag_modifiers.get_untracked(),
-            expenses: self.expenses.get_untracked(),
-            rounding_rule: self.rounding_rule.get_untracked(),
-            currency: self.currency.get_untracked(),
-            activity_policy: self.activity_policy.get_untracked(),
-            activity_rules: self.activity_rules.get_untracked(),
-            activity_crumbs: self.activity_crumbs.get_untracked(),
-            idle_threshold_minutes: self.idle_threshold_minutes.get_untracked(),
-        };
-        save_workspace_snapshot(&snapshot);
+        }
     }
 
-    /// Clears persisted vault snapshot and restores fresh sample workspace data for today.
-    pub(crate) fn reset_workspace_to_demo(&self) {
-        clear_workspace_snapshot();
-        let now = now_instant();
-        let today = local_today(now);
-        self.today.set(today);
-        self.task_graph.set(build_initial_task_graph(today));
-        self.time_blocks.set(build_initial_time_blocks());
-        self.world_cities.set(default_world_cities());
-        self.alarms.set(build_initial_alarms());
-        self.reminders.set(build_initial_reminders(now));
-        self.milestones.set(build_initial_milestones());
-        self.habits.set(build_initial_habits(today));
-        self.focus_logs.set(build_initial_focus_logs(now));
-        self.time_logs.set(build_initial_time_logs(now));
-        self.multi_timers.set(build_initial_multi_timers());
-        self.routine_runner.set(build_initial_routine());
-        self.stopwatch.set(Stopwatch::new());
-        self.sync_targets.set(default_sync_targets());
-        self.work_schedule.set(WorkSchedule::default());
-        self.active_shift.set(None);
-        self.parallel_shifts.set(Vec::new());
-        self.work_favorites.set(build_initial_work_favorites());
-        self.leaves.set(build_initial_leaves(today));
-        self.leave_allowance.set(LeaveAllowance {
-            year: today.year,
-            annual_pto_days: 20.0,
-            carry_over_pto_days: 2.0,
-        });
-        self.clients.set(build_initial_clients());
-        self.project_billing.set(build_initial_project_billing());
-        self.tag_modifiers.set(build_initial_tag_modifiers());
-        self.expenses.set(build_initial_expenses(today));
-        self.rounding_rule.set(RoundingRule::default());
-        self.currency.set(CurrencyCode::Usd);
-        self.activity_policy.set(ActivityPrivacyPolicy::default());
-        self.activity_rules.set(build_initial_activity_rules());
-        self.activity_crumbs.set(Vec::new());
-        self.idle_threshold_minutes
-            .set(DEFAULT_IDLE_THRESHOLD_MINUTES);
-        self.pending_idle_recovery.set(None);
-        self.next_id.set(100);
+    /// Replaces workspace state with `snap` (used by Undo, Restore Demo, and Import Encrypted Copy).
+    pub(crate) fn restore_snapshot(&self, snap: V3WorkspaceSnapshot) {
+        set_current_tickmark_style(snap.settings.tickmark_style);
+        self.theme.set(snap.settings.theme);
+        self.tickmark_style.set(snap.settings.tickmark_style);
+        self.active_scene.set(snap.settings.focus_scene);
+        self.scene_last_swap_ms.set(self.now_ms.get_untracked());
+        self.settings.set(snap.settings);
+        self.projects.set(snap.projects);
+        self.tasks.set(snap.tasks);
+        self.logs.set(snap.logs);
+        self.habits.set(snap.habits);
+        self.reminders.set(snap.reminders);
+        self.timers.set(snap.timers);
+        self.running.set(snap.running);
+        self.world_cities.set(snap.world_cities);
+        self.focus.set(snap.focus);
+        self.stopwatch.set(snap.stopwatch);
+        self.recovery_phrase.set(snap.recovery_phrase);
+        self.next_id.set(snap.next_id);
         self.save_workspace();
     }
 
-    /// Requests opening (or focusing) the dedicated EcclesiaPDF-style Settings window.
-    pub(crate) fn open_settings(&self) {
-        self.settings_open_tick
-            .update(|tick| *tick = tick.saturating_add(1));
+    /// Persists the current state into encrypted `vault.ecbin` (no-op in ephemeral test processes).
+    pub(crate) fn save_workspace(&self) {
+        save_workspace_snapshot(&self.snapshot());
     }
 
-    /// Saves non-sensitive UI & schedule preferences immediately to local `settings.json`.
-    pub(crate) fn persist_settings(&self) {
-        let prefs = PersistedPrefs {
-            theme: Some(self.theme.get_untracked()),
-            ui_scale_pct: self.ui_scale_pct.get_untracked(),
-            font_size_px: self.font_size_px.get_untracked(),
-            sidebar_icon_size_px: self.sidebar_icon_size_px.get_untracked(),
-            tickmark_shape: self.tickmark_shape.get_untracked(),
-            daily_capacity_min: self.daily_capacity_min.get_untracked(),
-            use_24h_clock: self.use_24h_clock.get_untracked(),
-            week_starts_monday: self.week_starts_monday.get_untracked(),
-            notification_privacy: self.notification_privacy.get_untracked(),
-            strict_offline_mode: self.strict_offline_mode.get_untracked(),
-            vault_lock_enabled: self.vault_lock_enabled.get_untracked(),
-            auto_lock_minutes: self.auto_lock_minutes.get_untracked(),
-            chimes_enabled: self.chimes_enabled.get_untracked(),
-            reduced_motion: self.reduced_motion.get_untracked(),
-            focus_dial_variant: self.focus_dial_variant.get_untracked(),
-            dial_trail_style: self.dial_trail_style.get_untracked(),
-            show_hour_minute_hands: self.show_hour_minute_hands.get_untracked(),
-            microsecond_digits: self.microsecond_digits.get_untracked().min(6),
-            sidebar_open: self.sidebar_open.get_untracked(),
-        };
-        prefs.save();
-    }
-
-    /// Allocates the next monotonic entity ID.
-    pub(crate) fn alloc_id(&self) -> u64 {
-        let mut allocated = 0_u64;
-        self.next_id.update(|id| {
-            allocated = *id;
-            *id = id.saturating_add(1);
-        });
-        allocated
-    }
-}
-
-/// Non-sensitive device-local preferences persisted immediately to `settings.json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-struct PersistedPrefs {
-    theme: Option<ThemeId>,
-    ui_scale_pct: u16,
-    font_size_px: u16,
-    sidebar_icon_size_px: u16,
-    tickmark_shape: TickmarkShape,
-    daily_capacity_min: u32,
-    use_24h_clock: bool,
-    week_starts_monday: bool,
-    notification_privacy: NotificationPrivacy,
-    strict_offline_mode: bool,
-    vault_lock_enabled: bool,
-    auto_lock_minutes: Option<u16>,
-    chimes_enabled: bool,
-    reduced_motion: bool,
-    focus_dial_variant: FocusDialVariant,
-    dial_trail_style: DialTrailStyle,
-    show_hour_minute_hands: bool,
-    microsecond_digits: u8,
-    sidebar_open: bool,
-}
-
-impl Default for PersistedPrefs {
-    fn default() -> Self {
-        Self {
-            theme: None,
-            ui_scale_pct: DEFAULT_UI_SCALE_PCT,
-            font_size_px: DEFAULT_FONT_PX,
-            sidebar_icon_size_px: DEFAULT_SIDEBAR_ICON_SIZE_PX,
-            tickmark_shape: TickmarkShape::default(),
-            daily_capacity_min: 360,
-            use_24h_clock: true,
-            week_starts_monday: true,
-            notification_privacy: NotificationPrivacy::RedactedWhenLocked,
-            strict_offline_mode: false,
-            vault_lock_enabled: false,
-            auto_lock_minutes: None,
-            chimes_enabled: true,
-            reduced_motion: false,
-            focus_dial_variant: FocusDialVariant::default(),
-            dial_trail_style: DialTrailStyle::default(),
-            show_hour_minute_hands: false,
-            microsecond_digits: 2,
-            sidebar_open: true,
+    /// Navigates to `section`, clearing project filter and immersive focus (matching prototype `go()`).
+    pub(crate) fn go(&self, section: NavSection) {
+        let prev = self.nav.get_untracked();
+        if section == NavSection::TimeLog && prev != NavSection::TimeLog {
+            self.log_tab.set(LogTab::Entries);
+            self.selected_day.set(self.today.get_untracked());
         }
+        if section == NavSection::Today {
+            self.selected_day.set(self.today.get_untracked());
+        }
+        self.focus.update(|f| f.full_focus = false);
+        self.project_filter.set(None);
+        self.task_filter.set(TaskFilter::All);
+        self.nav.set(section);
     }
-}
 
-impl PersistedPrefs {
-    fn path() -> Option<std::path::PathBuf> {
+    /// Switches to Tasks filtered by a specific project id (or clears the filter).
+    pub(crate) fn filter_project(&self, project_id: Option<String>) {
+        self.focus.update(|f| f.full_focus = false);
+        self.project_filter.set(project_id);
+        self.task_filter.set(TaskFilter::All);
+        self.nav.set(NavSection::Tasks);
+    }
+
+    /// Applies a new active [`ThemeId`].
+    pub(crate) fn set_theme(&self, theme: ThemeId) {
+        self.theme.set(theme);
+        self.settings.update(|s| s.theme = theme);
+        self.save_workspace();
+    }
+
+    /// Toggles between the active theme and its light/dark counterpart.
+    pub(crate) fn toggle_light_dark(&self) {
+        let next = self.theme.get_untracked().toggled_counterpart();
+        self.set_theme(next);
+    }
+
+    /// Applies one of the six v3 [`TickmarkStyle`] variants across the entire app.
+    pub(crate) fn set_tickmark_style(&self, style: TickmarkStyle) {
+        set_current_tickmark_style(style);
+        self.tickmark_style.set(style);
+        self.settings.update(|s| s.tickmark_style = style);
+        self.save_workspace();
+    }
+
+    /// Switches the bundled application icon live via `ecclesia-time-platform`.
+    pub(crate) fn set_app_icon(&self, icon: AppIconId) {
+        self.settings.update(|s| s.app_icon = icon);
         if is_ephemeral_test_process() {
-            return None;
+            self.app_icon_status
+                .set(Some(format!("Selected {}", icon.label())));
+        } else {
+            let _ = save_app_icon_choice(icon);
+            match apply_app_icon(icon) {
+                Ok(report) => self
+                    .app_icon_status
+                    .set(Some(report.note.message().to_owned())),
+                Err(err) => self.app_icon_status.set(Some(err.to_string())),
+            }
         }
-        local_app_data_dir().map(|dir| dir.join("settings.json"))
+        self.save_workspace();
     }
 
-    fn load() -> Self {
-        let Some(path) = Self::path() else {
-            return Self::default();
+    /// Selects the active Focus / Home scene and saves it as the preferred scene.
+    pub(crate) fn set_focus_scene(&self, scene: FocusSceneId) {
+        self.settings.update(|s| s.focus_scene = scene);
+        self.active_scene.set(scene);
+        self.scene_last_swap_ms.set(self.now_ms.get_untracked());
+        self.save_workspace();
+    }
+
+    /// Sets the automatic Home/Today scene slideshow loop interval in seconds (`0` = Off).
+    pub(crate) fn set_scene_loop_secs(&self, secs: u16) {
+        self.settings.update(|s| s.scene_loop_secs = secs);
+        self.scene_last_swap_ms.set(self.now_ms.get_untracked());
+        self.save_workspace();
+    }
+
+    /// Quick-cycles the scene slideshow loop interval (`Off -> 5s -> 10s -> 15s -> 30s -> 1m -> 5m -> Off`).
+    pub(crate) fn cycle_scene_loop_secs(&self) {
+        let cur = self.settings.with_untracked(|s| s.scene_loop_secs);
+        let next = next_loop_interval(cur);
+        self.set_scene_loop_secs(next);
+        let msg = if next == 0 {
+            "Scene loop paused".to_owned()
+        } else {
+            format!("Scene loop every {}", format_loop_interval(next))
         };
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-            .unwrap_or_default()
+        self.notify(msg, false);
     }
 
-    fn save(&self) {
-        let Some(path) = Self::path() else {
+    /// Sets which category pool the automatic scene loop cycles through.
+    pub(crate) fn set_scene_loop_scope(&self, scope: SceneLoopScope) {
+        self.settings.update(|s| s.scene_loop_scope = scope);
+        let cur = self.active_scene.get_untracked();
+        if !scope.scenes().contains(&cur)
+            && let Some(&first) = scope.scenes().first()
+        {
+            self.active_scene.set(first);
+            self.settings.update(|s| s.focus_scene = first);
+        }
+        self.scene_last_swap_ms.set(self.now_ms.get_untracked());
+        self.save_workspace();
+    }
+
+    /// Manually steps to the next or previous scene in the active loop category.
+    pub(crate) fn step_scene(&self, forward: bool) {
+        let scope = self.settings.with_untracked(|s| s.scene_loop_scope);
+        let next = self
+            .active_scene
+            .get_untracked()
+            .step_in_scope(scope, forward);
+        self.active_scene.set(next);
+        self.settings.update(|s| s.focus_scene = next);
+        self.scene_last_swap_ms.set(self.now_ms.get_untracked());
+        self.save_workspace();
+    }
+
+    /// Sets 12-hour vs 24-hour clock display.
+    pub(crate) fn set_h24(&self, h24: bool) {
+        self.settings.update(|s| s.h24 = h24);
+        self.save_workspace();
+    }
+
+    /// Toggles alert chime playback on or off.
+    pub(crate) fn toggle_sound(&self) {
+        let enabled = !self.settings.with_untracked(|s| s.sound_enabled);
+        self.settings.update(|s| s.sound_enabled = enabled);
+        if enabled {
+            self.play_chime();
+        }
+        self.save_workspace();
+    }
+
+    /// Updates default Focus session length in minutes.
+    pub(crate) fn set_focus_minutes(&self, minutes: u16) {
+        let clamped = minutes.clamp(1, 240);
+        self.mutate(Some("Saved"), || {
+            self.settings.update(|s| s.focus_minutes = clamped);
+            let should_reset = self.focus.with_untracked(|f| !f.is_used() && f.mode == 0);
+            if should_reset {
+                let secs = u64::from(clamped) * 60;
+                self.focus.update(|f| {
+                    f.length_secs = secs;
+                    f.left_ms = (secs as i64) * 1_000;
+                });
+            }
+        });
+    }
+
+    /// Updates weekly time-logged goal in hours.
+    pub(crate) fn set_weekly_goal_hours(&self, hours: u16) {
+        let clamped = hours.clamp(1, 168);
+        self.mutate(Some("Saved"), || {
+            self.settings.update(|s| s.weekly_goal_hours = clamped);
+        });
+    }
+
+    /// Plays the soft horological alert chime when sound is enabled.
+    pub(crate) fn play_chime(&self) {
+        if self.settings.with_untracked(|s| s.sound_enabled) {
+            play_chime_preset(ChimePreset::BreakBell, 0.85);
+        }
+    }
+
+    /// Looks up a project by id, falling back to the first project.
+    #[must_use]
+    pub(crate) fn project_by_id(&self, id: &str) -> ProjectItem {
+        self.projects.with(|list| {
+            list.iter()
+                .find(|p| p.id == id)
+                .or_else(|| list.first())
+                .cloned()
+                .unwrap_or_else(|| ProjectItem {
+                    id: "work".to_owned(),
+                    title: "Work".to_owned(),
+                    tone: ProjectTone::Sky,
+                    icon: "BriefcaseBusiness".to_owned(),
+                })
+        })
+    }
+
+    /// Looks up a task by id.
+    #[must_use]
+    pub(crate) fn task_by_id(&self, id: &str) -> Option<TaskItem> {
+        self.tasks
+            .with(|list| list.iter().find(|t| t.id == id).cloned())
+    }
+
+    /// Returns scheduled tasks for `day_iso`, sorted by start minute.
+    #[must_use]
+    pub(crate) fn planned_tasks(&self, day_iso: &str) -> Vec<TaskItem> {
+        self.tasks.with(|list| {
+            let mut items: Vec<TaskItem> = list
+                .iter()
+                .filter(|t| t.day == day_iso && t.start_min.is_some())
+                .cloned()
+                .collect();
+            items.sort_by_key(|t| t.start_min.unwrap_or(1440));
+            items
+        })
+    }
+
+    /// Returns unscheduled tasks for `day_iso`, open items before completed items.
+    #[must_use]
+    pub(crate) fn backlog_tasks(&self, day_iso: &str) -> Vec<TaskItem> {
+        self.tasks.with(|list| {
+            let mut items: Vec<TaskItem> = list
+                .iter()
+                .filter(|t| t.day == day_iso && t.start_min.is_none())
+                .cloned()
+                .collect();
+            items.sort_by_key(|t| t.done);
+            items
+        })
+    }
+
+    /// Count of open tasks scheduled or due today (shown as the badge on `Tasks` in the rail).
+    #[must_use]
+    pub(crate) fn open_today_count(&self) -> usize {
+        let today = self.today.get();
+        self.tasks
+            .with(|list| list.iter().filter(|t| t.day == today && !t.done).count())
+    }
+
+    /// Finds the next non-overlapping free time slot on `day_iso` starting at 9:00 AM (`540`).
+    #[must_use]
+    pub(crate) fn next_free_slot(&self, day_iso: &str, len_min: u16) -> u16 {
+        let len = len_min.clamp(1, 1440);
+        let mut cursor = 540_u16;
+        for t in self.planned_tasks(day_iso) {
+            let start = t.start_min.unwrap_or(0);
+            if start >= cursor.saturating_add(len) {
+                break;
+            }
+            cursor = cursor.max(start.saturating_add(t.len_min));
+        }
+        if cursor.saturating_add(len) <= 1440 {
+            cursor
+        } else {
+            1440_u16.saturating_sub(len)
+        }
+    }
+
+    /// Wraps a user mutation with Undo snapshot capture, vault persistence, and optional snackbar toast.
+    pub(crate) fn mutate(&self, message: Option<&str>, f: impl FnOnce()) {
+        self.undo_snapshot.set(Some(self.snapshot()));
+        f();
+        self.save_workspace();
+        if let Some(msg) = message
+            && !msg.is_empty()
+        {
+            self.notify(msg, true);
+        }
+    }
+
+    /// Restores the last Undo snapshot and clears the snackbar.
+    pub(crate) fn undo(&self) {
+        if let Some(prev) = self.undo_snapshot.get_untracked() {
+            self.undo_snapshot.set(None);
+            self.restore_snapshot(prev);
+            self.toast.set(None);
+        }
+    }
+
+    /// Displays a transient bottom snackbar toast (auto-hides after 4.8 seconds).
+    pub(crate) fn notify(&self, message: impl Into<String>, can_undo: bool) {
+        let expires = self.now_ms.get_untracked().saturating_add(4_800);
+        self.toast.set(Some(ToastState {
+            message: message.into(),
+            can_undo,
+            expires_at_ms: expires,
+        }));
+    }
+
+    /// Opens a centered modal dialog.
+    pub(crate) fn open_dialog(&self, kind: DialogKind) {
+        self.dialog.set(Some(kind));
+    }
+
+    /// Closes any currently open modal dialog.
+    pub(crate) fn close_dialog(&self) {
+        self.dialog.set(None);
+    }
+
+    /// Toggles completion state of a task.
+    pub(crate) fn toggle_task_done(&self, task_id: &str) {
+        let mut became_done = false;
+        self.mutate(None, || {
+            self.tasks.update(|list| {
+                if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
+                    t.done = !t.done;
+                    became_done = t.done;
+                }
+            });
+        });
+        self.notify(
+            if became_done {
+                "Task completed"
+            } else {
+                "Task reopened"
+            },
+            true,
+        );
+    }
+
+    /// Creates or updates a task.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn upsert_task(
+        &self,
+        task_id: Option<&str>,
+        title: String,
+        project_id: String,
+        day: String,
+        start_min: Option<u16>,
+        len_min: u16,
+        note: String,
+    ) {
+        let is_edit = task_id.is_some();
+        let has_start = start_min.is_some();
+        let msg = if is_edit {
+            "Changes saved"
+        } else if has_start {
+            "Time block added"
+        } else {
+            "Task added"
+        };
+        let new_id = if is_edit {
+            String::new()
+        } else {
+            self.alloc_id("task")
+        };
+        self.mutate(Some(msg), || {
+            self.tasks.update(|list| {
+                if let Some(existing_id) = task_id
+                    && let Some(t) = list.iter_mut().find(|t| t.id == existing_id)
+                {
+                    if t.project_id != project_id {
+                        t.icon.clear();
+                    }
+                    t.title = title;
+                    t.project_id = project_id;
+                    t.day = day.clone();
+                    t.start_min = start_min;
+                    t.len_min = len_min;
+                    t.note = note;
+                } else {
+                    list.insert(
+                        0,
+                        TaskItem {
+                            id: new_id,
+                            title,
+                            project_id,
+                            day: day.clone(),
+                            start_min,
+                            len_min,
+                            done: false,
+                            icon: String::new(),
+                            note,
+                        },
+                    );
+                }
+            });
+            let active_nav = self.nav.get_untracked();
+            if matches!(active_nav, NavSection::Today | NavSection::Calendar) {
+                self.selected_day.set(day);
+            } else if active_nav == NavSection::Tasks {
+                self.task_filter.set(TaskFilter::All);
+            }
+        });
+    }
+
+    /// Permanently removes a task (undoable via toast).
+    pub(crate) fn delete_task(&self, task_id: &str) {
+        self.mutate(Some("Task deleted"), || {
+            self.tasks.update(|list| list.retain(|t| t.id != task_id));
+            self.focus.update(|f| {
+                if f.task_id == task_id {
+                    f.task_id.clear();
+                }
+            });
+        });
+    }
+
+    /// Parses natural-language quick input (`Review draft tomorrow at 2pm for 45m`) and adds a task.
+    pub(crate) fn add_quick_task(&self, input: &str) -> Result<(), String> {
+        let default_day = self.selected_day.get_untracked();
+        let default_proj = self
+            .project_filter
+            .get_untracked()
+            .unwrap_or_else(|| "work".to_owned());
+        let parsed = parse_quick_task(input, &default_day, &default_proj)?;
+        let h24 = self.settings.with_untracked(|s| s.h24);
+        let msg = match parsed.start_min {
+            Some(m) => format!(
+                "Added for {} at {}",
+                format_short_date(&parsed.day),
+                format_time_of_day(Some(m), h24)
+            ),
+            None => format!("Added for {}", format_short_date(&parsed.day)),
+        };
+        let new_id = self.alloc_id("task");
+        self.mutate(Some(&msg), || {
+            self.tasks.update(|list| {
+                list.insert(
+                    0,
+                    TaskItem {
+                        id: new_id,
+                        title: parsed.title,
+                        project_id: parsed.project_id,
+                        day: parsed.day,
+                        start_min: parsed.start_min,
+                        len_min: parsed.len_min,
+                        done: false,
+                        icon: String::new(),
+                        note: String::new(),
+                    },
+                );
+            });
+        });
+        Ok(())
+    }
+
+    /// Creates a new project and navigates to its filtered task list.
+    pub(crate) fn add_project(&self, title: String, tone: ProjectTone) -> Result<(), String> {
+        let trimmed = title.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err("Enter a name.".to_owned());
+        }
+        let exists = self
+            .projects
+            .with_untracked(|list| list.iter().any(|p| p.title.eq_ignore_ascii_case(&trimmed)));
+        if exists {
+            return Err("Use a different project name.".to_owned());
+        }
+        let pid = self.alloc_id("proj");
+        self.mutate(Some("Project created"), || {
+            self.projects.update(|list| {
+                list.push(ProjectItem {
+                    id: pid.clone(),
+                    title: trimmed,
+                    tone,
+                    icon: "Folder".to_owned(),
+                });
+            });
+            self.nav.set(NavSection::Tasks);
+            self.project_filter.set(Some(pid));
+            self.task_filter.set(TaskFilter::All);
+        });
+        Ok(())
+    }
+
+    /// Toggles a habit completion check for `day_iso` (ignoring future dates).
+    pub(crate) fn toggle_habit_check(&self, habit_id: &str, day_iso: &str) {
+        let today = self.today.get_untracked();
+        if day_iso > today.as_str() {
+            return;
+        }
+        self.mutate(None, || {
+            self.habits.update(|list| {
+                if let Some(h) = list.iter_mut().find(|h| h.id == habit_id) {
+                    if let Some(pos) = h.checks.iter().position(|d| d == day_iso) {
+                        h.checks.remove(pos);
+                    } else {
+                        h.checks.push(day_iso.to_owned());
+                        h.checks.sort();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Creates or renames a daily habit.
+    pub(crate) fn upsert_habit(&self, habit_id: Option<&str>, title: String) {
+        let new_id = if habit_id.is_some() {
+            String::new()
+        } else {
+            self.alloc_id("hab")
+        };
+        self.mutate(Some("Saved"), || {
+            self.habits.update(|list| {
+                if let Some(existing_id) = habit_id
+                    && let Some(h) = list.iter_mut().find(|h| h.id == existing_id)
+                {
+                    h.title = title;
+                } else {
+                    list.push(HabitItem {
+                        id: new_id,
+                        title,
+                        checks: Vec::new(),
+                    });
+                }
+            });
+        });
+    }
+
+    /// Removes a daily habit.
+    pub(crate) fn delete_habit(&self, habit_id: &str) {
+        self.mutate(Some("Habit deleted"), || {
+            self.habits.update(|list| list.retain(|h| h.id != habit_id));
+        });
+    }
+
+    /// Switches Focus Studio mode (`0` = Focus, `1` = Short break, `2` = Long break).
+    pub(crate) fn set_focus_mode(&self, mode: u8) {
+        let default_focus = self.settings.with_untracked(|s| s.focus_minutes);
+        let mins = match mode {
+            1 => 5_u64,
+            2 => 15_u64,
+            _ => u64::from(default_focus),
+        };
+        let secs = mins * 60;
+        self.focus.update(|f| {
+            f.mode = mode.min(2);
+            f.length_secs = secs;
+            f.left_ms = (secs as i64) * 1_000;
+            f.running_since_ms = None;
+        });
+        self.save_workspace();
+    }
+
+    /// Applies an explicit Focus timer duration in minutes (resets current countdown).
+    pub(crate) fn set_focus_duration_minutes(&self, minutes: u16) {
+        let secs = u64::from(minutes.clamp(1, 240)) * 60;
+        self.mutate(Some("Saved"), || {
+            self.focus.update(|f| {
+                f.length_secs = secs;
+                f.left_ms = (secs as i64) * 1_000;
+                f.running_since_ms = None;
+            });
+        });
+    }
+
+    /// Selects the active Focus task (logging elapsed time first if switching mid-session).
+    pub(crate) fn set_focus_task(&self, task_id: String) {
+        let (used, same, active) = self
+            .focus
+            .with_untracked(|f| (f.is_used(), f.task_id == task_id, f.is_running()));
+        if used && !same {
+            self.finish_focus(false);
+            let now = self.now_ms.get_untracked();
+            self.focus.update(|f| {
+                f.task_id = task_id;
+                f.mode = 0;
+                if active {
+                    f.running_since_ms = Some(now);
+                }
+            });
+        } else {
+            self.focus.update(|f| f.task_id = task_id);
+        }
+        self.save_workspace();
+    }
+
+    /// Updates the Focus ambient sound (`Off`, `Brown noise`, `White noise`).
+    pub(crate) fn set_focus_sound(&self, sound: FocusSound) {
+        self.focus.update(|f| f.sound = sound);
+        self.save_workspace();
+    }
+
+    /// Starts, resumes, or pauses the active Focus timer.
+    pub(crate) fn toggle_focus_play(&self) {
+        let now = self.now_ms.get_untracked();
+        self.focus.update(|f| {
+            if f.running_since_ms.is_some() {
+                f.left_ms = f.remaining_ms(now);
+                f.running_since_ms = None;
+            } else {
+                if f.left_ms <= 0 {
+                    f.left_ms = (f.length_secs as i64) * 1_000;
+                }
+                f.running_since_ms = Some(now);
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Resets the current Focus countdown back to its configured duration.
+    pub(crate) fn reset_focus(&self) {
+        self.focus.update(|f| {
+            f.left_ms = (f.length_secs as i64) * 1_000;
+            f.running_since_ms = None;
+        });
+        self.save_workspace();
+    }
+
+    /// Prompts to finish & log the active Focus session (with optional task completion).
+    pub(crate) fn request_finish_focus(&self) {
+        let now = self.now_ms.get_untracked();
+        let f = self.focus.get_untracked();
+        let can_complete_task = f.mode == 0 && self.task_by_id(&f.task_id).is_some();
+        let message = if f.mode != 0 {
+            "End this break now.".to_owned()
+        } else {
+            let elapsed = if f.is_used() { f.elapsed_ms(now) } else { 0 };
+            format!("Save {} to your time log.", format_clock_ms(elapsed, true))
+        };
+        let ok_label = if f.mode != 0 {
+            "End break"
+        } else {
+            "Save time"
+        };
+        self.open_dialog(DialogKind::Confirm {
+            title: "Finish session?".to_owned(),
+            message,
+            ok_label: ok_label.to_owned(),
+            action: ConfirmAction::FinishFocusSession { can_complete_task },
+        });
+    }
+
+    /// Switches Focus mode (`Focus`, `Short break`, `Long break`), prompting first if time has elapsed.
+    pub(crate) fn request_focus_mode(&self, mode: u8) {
+        let current = self.focus.get_untracked();
+        if current.mode == mode {
+            return;
+        }
+        if current.is_used() {
+            self.open_dialog(DialogKind::Confirm {
+                title: "Change timer?".to_owned(),
+                message: "This saves the elapsed work and starts a fresh countdown.".to_owned(),
+                ok_label: "Change".to_owned(),
+                action: ConfirmAction::ChangeFocusMode(mode),
+            });
+            return;
+        }
+        self.set_focus_mode(mode);
+    }
+
+    /// Finishes the Focus session, logging elapsed focus time into `logs` and resetting the dial.
+    pub(crate) fn finish_focus(&self, mark_task_done: bool) {
+        let now = self.now_ms.get_untracked();
+        let f = self.focus.get_untracked();
+        let elapsed_ms = f.elapsed_ms(now);
+        let task = self.task_by_id(&f.task_id);
+        let default_focus = self.settings.with_untracked(|s| s.focus_minutes);
+        let reset_secs = u64::from(default_focus) * 60;
+        let label = if f.mode != 0 {
+            "Break ended".to_owned()
+        } else {
+            format!("Logged {}", format_clock_ms(elapsed_ms, true))
+        };
+
+        self.mutate(Some(&label), || {
+            if f.mode == 0 && elapsed_ms > 0 {
+                let title = task
+                    .as_ref()
+                    .map_or_else(|| "Focus session".to_owned(), |t| t.title.clone());
+                let project_id = task
+                    .as_ref()
+                    .map_or_else(|| "work".to_owned(), |t| t.project_id.clone());
+                let task_id = task.as_ref().map_or_else(String::new, |t| t.id.clone());
+                self.push_log_at(
+                    title,
+                    project_id,
+                    elapsed_ms,
+                    task_id,
+                    now.saturating_sub(elapsed_ms),
+                );
+            }
+            if mark_task_done
+                && f.mode == 0
+                && let Some(ref t) = task
+            {
+                let tid = t.id.clone();
+                self.tasks.update(|list| {
+                    if let Some(item) = list.iter_mut().find(|x| x.id == tid) {
+                        item.done = true;
+                    }
+                });
+            }
+            self.focus.update(|st| {
+                st.mode = 0;
+                st.task_id = if mark_task_done {
+                    String::new()
+                } else {
+                    f.task_id.clone()
+                };
+                st.length_secs = reset_secs;
+                st.left_ms = (reset_secs as i64) * 1_000;
+                st.running_since_ms = None;
+                st.sound = FocusSound::Off;
+            });
+        });
+    }
+
+    /// Starts Focus for `task_id`, prompting to log & switch if another focus session is underway.
+    pub(crate) fn start_focus_for_task(&self, task_id: &str) {
+        let f = self.focus.get_untracked();
+        if f.task_id == task_id && f.is_used() {
+            self.go(NavSection::Focus);
+            return;
+        }
+        if f.is_used() {
+            self.open_dialog(DialogKind::Confirm {
+                title: "Switch tasks?".to_owned(),
+                message: "The time already spent in focus will go into your time log.".to_owned(),
+                ok_label: "Switch task".to_owned(),
+                action: ConfirmAction::SwitchFocusTask(task_id.to_owned()),
+            });
+            return;
+        }
+        self.switch_focus_to_task(task_id);
+    }
+
+    /// Immediately logs any prior focus progress and starts focusing on `task_id`.
+    pub(crate) fn switch_focus_to_task(&self, task_id: &str) {
+        if self.focus.with_untracked(FocusState::is_used) {
+            self.finish_focus(false);
+        }
+        let now = self.now_ms.get_untracked();
+        let secs = u64::from(self.settings.with_untracked(|s| s.focus_minutes)) * 60;
+        self.focus.update(|f| {
+            f.task_id = task_id.to_owned();
+            f.mode = 0;
+            f.length_secs = secs;
+            f.left_ms = (secs as i64) * 1_000;
+            f.running_since_ms = Some(now);
+        });
+        self.go(NavSection::Focus);
+        self.save_workspace();
+    }
+
+    /// Toggles Focus Studio Immersive fullscreen view.
+    pub(crate) fn toggle_full_focus(&self) {
+        self.focus.update(|f| f.full_focus = !f.full_focus);
+    }
+
+    /// Starts a concurrent time-log counter (optionally synced to the first running counter's elapsed start).
+    pub(crate) fn start_running_counter(
+        &self,
+        task_id: Option<String>,
+        title: String,
+        project_id: String,
+        sync_with_first: bool,
+    ) -> Result<(), String> {
+        let key = task_id.unwrap_or_else(|| self.alloc_id("act"));
+        let already = self
+            .running
+            .with_untracked(|list| list.iter().any(|r| r.task_id == key));
+        if already {
+            return Err("Already tracking this task.".to_owned());
+        }
+        let now = self.now_ms.get_untracked();
+        let (bank_ms, started_ms) = if sync_with_first {
+            self.running.with_untracked(|list| {
+                list.first()
+                    .map_or((0, now), |first| (first.elapsed_ms(now), first.started_ms))
+            })
+        } else {
+            (0, now)
+        };
+        self.mutate(Some("Counter started"), || {
+            self.running.update(|list| {
+                list.push(RunningCounter {
+                    task_id: key,
+                    title,
+                    project_id,
+                    bank_ms,
+                    running_since_ms: Some(now),
+                    started_ms,
+                });
+            });
+            self.nav.set(NavSection::TimeLog);
+            self.selected_day.set(self.today.get_untracked());
+            self.project_filter.set(None);
+        });
+        Ok(())
+    }
+
+    /// Pauses or resumes one active running counter.
+    pub(crate) fn toggle_running_counter(&self, task_id: &str) {
+        let now = self.now_ms.get_untracked();
+        self.running.update(|list| {
+            if let Some(c) = list.iter_mut().find(|r| r.task_id == task_id) {
+                if c.running_since_ms.is_some() {
+                    c.bank_ms = c.elapsed_ms(now);
+                    c.running_since_ms = None;
+                } else {
+                    c.running_since_ms = Some(now);
+                }
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Stops one running counter and commits its duration to `logs`.
+    pub(crate) fn stop_running_counter(&self, task_id: &str) {
+        let now = self.now_ms.get_untracked();
+        let found = self
+            .running
+            .with_untracked(|list| list.iter().find(|r| r.task_id == task_id).cloned());
+        let Some(counter) = found else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        let ms = counter.elapsed_ms(now);
+        self.mutate(Some("Logged time"), || {
+            self.push_log_at(
+                counter.title,
+                counter.project_id,
+                ms,
+                counter.task_id.clone(),
+                counter.started_ms,
+            );
+            self.running
+                .update(|list| list.retain(|r| r.task_id != task_id));
+        });
+    }
+
+    /// Stops all concurrent running counters and commits every entry to `logs`.
+    pub(crate) fn stop_all_running_counters(&self) {
+        let now = self.now_ms.get_untracked();
+        let active = self.running.get_untracked();
+        if active.is_empty() {
+            return;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+        self.mutate(Some("All counters stopped"), || {
+            for counter in active {
+                let ms = counter.elapsed_ms(now);
+                self.push_log_at(
+                    counter.title,
+                    counter.project_id,
+                    ms,
+                    counter.task_id,
+                    counter.started_ms,
+                );
+            }
+            self.running.set(Vec::new());
+        });
+    }
+
+    /// Creates or edits a manual time log entry.
+    pub(crate) fn upsert_time_log(
+        &self,
+        log_id: Option<&str>,
+        title: String,
+        project_id: String,
+        day: String,
+        start_min: u16,
+        minutes: u16,
+    ) {
+        let ms = i64::from(minutes.max(1)).saturating_mul(60_000);
+        let new_id = if log_id.is_some() {
+            String::new()
+        } else {
+            self.alloc_id("log")
+        };
+        self.mutate(Some("Saved"), || {
+            self.logs.update(|list| {
+                if let Some(existing_id) = log_id
+                    && let Some(item) = list.iter_mut().find(|x| x.id == existing_id)
+                {
+                    item.title = title;
+                    item.project_id = project_id;
+                    item.day = day.clone();
+                    item.start_min = start_min;
+                    item.duration_ms = ms;
+                } else {
+                    list.push(TimeLogItem {
+                        id: new_id,
+                        day: day.clone(),
+                        project_id,
+                        title,
+                        task_id: String::new(),
+                        start_min,
+                        duration_ms: ms,
+                    });
+                }
+            });
+            self.selected_day.set(day);
+        });
+    }
+
+    /// Deletes a logged time entry.
+    pub(crate) fn delete_time_log(&self, log_id: &str) {
+        self.mutate(Some("Entry deleted"), || {
+            self.logs.update(|list| list.retain(|l| l.id != log_id));
+        });
+    }
+
+    /// Adds a new countdown timer card.
+    pub(crate) fn add_countdown_timer(&self, title: String, total_secs: u64) {
+        let secs = total_secs.max(1);
+        let tid = self.alloc_id("tmr");
+        self.mutate(Some("Saved"), || {
+            self.timers.update(|list| {
+                list.push(CountdownTimer {
+                    id: tid,
+                    title,
+                    length_secs: secs,
+                    left_ms: (secs as i64) * 1_000,
+                    running_since_ms: None,
+                });
+            });
+            self.timers_tab.set(TimersTab::Countdowns);
+        });
+    }
+
+    /// Starts, pauses, or restarts a countdown timer.
+    pub(crate) fn toggle_countdown_timer(&self, timer_id: &str) {
+        let now = self.now_ms.get_untracked();
+        self.timers.update(|list| {
+            if let Some(t) = list.iter_mut().find(|x| x.id == timer_id) {
+                if t.running_since_ms.is_some() {
+                    t.left_ms = t.remaining_ms(now);
+                    t.running_since_ms = None;
+                } else {
+                    if t.left_ms <= 0 {
+                        t.left_ms = (t.length_secs as i64) * 1_000;
+                    }
+                    t.running_since_ms = Some(now);
+                }
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Resets a countdown timer back to its full length.
+    pub(crate) fn reset_countdown_timer(&self, timer_id: &str) {
+        self.timers.update(|list| {
+            if let Some(t) = list.iter_mut().find(|x| x.id == timer_id) {
+                t.left_ms = (t.length_secs as i64) * 1_000;
+                t.running_since_ms = None;
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Deletes a countdown timer card.
+    pub(crate) fn delete_countdown_timer(&self, timer_id: &str) {
+        self.mutate(Some("Timer removed"), || {
+            self.timers.update(|list| list.retain(|x| x.id != timer_id));
+        });
+    }
+
+    /// Starts or pauses the stopwatch.
+    pub(crate) fn toggle_stopwatch(&self) {
+        let now = self.now_ms.get_untracked();
+        self.stopwatch.update(|sw| {
+            if sw.running_since_ms.is_some() {
+                sw.bank_ms = sw.elapsed_ms(now);
+                sw.running_since_ms = None;
+            } else {
+                sw.running_since_ms = Some(now);
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Records a lap timestamp on the running stopwatch.
+    pub(crate) fn lap_stopwatch(&self) {
+        let now = self.now_ms.get_untracked();
+        self.stopwatch.update(|sw| {
+            if sw.running_since_ms.is_some() {
+                let t = sw.elapsed_ms(now);
+                sw.laps.push(t);
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Resets the stopwatch and clears recorded laps.
+    pub(crate) fn reset_stopwatch(&self) {
+        self.stopwatch.set(StopwatchState::default());
+        self.save_workspace();
+    }
+
+    /// Adds a city to the World Clock shelf if not already pinned.
+    pub(crate) fn add_world_city(&self, city: WorldCity) {
+        let exists = self
+            .world_cities
+            .with_untracked(|list| list.iter().any(|c| c.id == city.id || c.zone == city.zone));
+        if exists {
+            self.map_active_city.set(Some(city.id));
+            return;
+        }
+        let cid = city.id.clone();
+        self.mutate(Some("City added"), || {
+            self.world_cities.update(|list| list.push(city));
+            self.map_active_city.set(Some(cid));
+        });
+    }
+
+    /// Removes a city from the World Clock shelf.
+    pub(crate) fn remove_world_city(&self, city_id: &str) {
+        self.mutate(Some("City removed"), || {
+            self.world_cities
+                .update(|list| list.retain(|c| c.id != city_id));
+            if self.map_active_city.get_untracked().as_deref() == Some(city_id) {
+                self.map_active_city.set(None);
+            }
+        });
+    }
+
+    /// Starts downloading (or assembling from local repo shards) the verified 5.09M-place
+    /// Part 1 extended world atlas into the app's working directory on a background thread.
+    pub(crate) fn start_download_part1_atlas(&self) {
+        if matches!(
+            self.extended_atlas.get_untracked(),
+            ExtendedAtlasStatus::Downloading { .. }
+        ) {
+            return;
+        }
+        let initial = ExtendedAtlasStatus::Downloading {
+            percent: 0,
+            detail: "Preparing extended world atlas download...".to_owned(),
+        };
+        self.extended_atlas.set(initial.clone());
+        if let Ok(mut slot) = ATLAS_DOWNLOAD_PROGRESS.lock() {
+            *slot = Some(initial);
+        }
+
+        std::thread::spawn(|| {
+            let outcome = download_part1_atlas(|percent, detail| {
+                if let Ok(mut slot) = ATLAS_DOWNLOAD_PROGRESS.lock() {
+                    *slot = Some(ExtendedAtlasStatus::Downloading { percent, detail });
+                }
+            });
+            let final_status = match outcome {
+                Ok(path) => ExtendedAtlasStatus::Installed {
+                    path,
+                    places: available_place_count(),
+                },
+                Err(err) => ExtendedAtlasStatus::Error(err),
+            };
+            if let Ok(mut slot) = ATLAS_DOWNLOAD_PROGRESS.lock() {
+                *slot = Some(final_status);
+            }
+        });
+    }
+
+    /// Prompts for a local `.ecatlas` file, verifies SHA-256, and installs it into the app directory.
+    pub(crate) fn import_part1_atlas_from_dialog(&self) {
+        let store = *self;
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title("Select Ecclesia Extended World Atlas (.ecatlas)")
+                .filter(FileFilter::new("Ecclesia World Atlas", ["ecatlas"]));
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.first() {
+                        match install_part1_from_file(path) {
+                            Ok(dest) => {
+                                let places = available_place_count();
+                                store
+                                    .extended_atlas
+                                    .set(ExtendedAtlasStatus::Installed { path: dest, places });
+                                store.notify(
+                                    format!("Extended atlas loaded ({places} places offline)"),
+                                    false,
+                                );
+                            }
+                            Err(msg) => {
+                                store
+                                    .extended_atlas
+                                    .set(ExtendedAtlasStatus::Error(msg.clone()));
+                                store.notify(msg, false);
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    store.notify(msg, false);
+                }
+            }
+        });
+    }
+
+    /// Removes the downloaded Part 1 extended world atlas from disk and reverts to built-in 81,943 cities.
+    pub(crate) fn remove_extended_atlas(&self) {
+        match remove_part1_atlas() {
+            Ok(()) => {
+                self.extended_atlas.set(ExtendedAtlasStatus::NotInstalled);
+                self.notify("Extended world atlas removed", false);
+            }
+            Err(msg) => {
+                self.notify(msg, false);
+            }
+        }
+    }
+
+    /// Creates or updates a reminder item.
+    pub(crate) fn upsert_reminder(&self, mut rem: ReminderItem) {
+        if rem.id.is_empty() {
+            rem.id = self.alloc_id("rem");
+        }
+        if rem.rules.is_empty() {
+            rem.rules = notification_defaults(rem.kind);
+        }
+        self.mutate(Some("Reminder saved"), || {
+            self.reminders.update(|list| {
+                if let Some(existing) = list.iter_mut().find(|r| r.id == rem.id) {
+                    *existing = rem;
+                } else {
+                    list.push(rem);
+                }
+            });
+        });
+    }
+
+    /// Toggles completion state of a reminder (and linked task if present).
+    pub(crate) fn toggle_reminder_done(&self, reminder_id: &str) {
+        let linked_task = self.reminders.with_untracked(|list| {
+            list.iter()
+                .find(|r| r.id == reminder_id)
+                .and_then(|r| r.task_id.clone())
+        });
+        if let Some(tid) = linked_task {
+            self.toggle_task_done(&tid);
+            return;
+        }
+        self.mutate(Some("Reminder updated"), || {
+            self.reminders.update(|list| {
+                if let Some(r) = list.iter_mut().find(|x| x.id == reminder_id) {
+                    r.done = !r.done;
+                    if r.done {
+                        r.snooze_at_ms = None;
+                        r.snooze_day = None;
+                    }
+                }
+            });
+        });
+    }
+
+    /// Skips a single occurrence of a repeating reminder.
+    pub(crate) fn skip_reminder_occurrence(&self, reminder_id: &str, day_iso: &str) {
+        self.mutate(Some("Occurrence skipped"), || {
+            self.reminders.update(|list| {
+                if let Some(r) = list.iter_mut().find(|x| x.id == reminder_id) {
+                    if !r.skips.iter().any(|d| d == day_iso) {
+                        r.skips.push(day_iso.to_owned());
+                    }
+                    r.snooze_at_ms = None;
+                    r.snooze_day = None;
+                }
+            });
+        });
+    }
+
+    /// Snoozes a reminder by `minutes` minutes.
+    pub(crate) fn snooze_reminder(&self, reminder_id: &str, day_iso: &str, minutes: u32) {
+        let target_ms = self
+            .now_ms
+            .get_untracked()
+            .saturating_add(i64::from(minutes).saturating_mul(60_000));
+        self.reminders.update(|list| {
+            if let Some(r) = list.iter_mut().find(|x| x.id == reminder_id) {
+                r.snooze_at_ms = Some(target_ms);
+                r.snooze_day = Some(day_iso.to_owned());
+            }
+        });
+        self.close_dialog();
+        self.notify(format!("Snoozed {minutes} min"), false);
+        self.save_workspace();
+    }
+
+    /// Deletes a reminder.
+    pub(crate) fn delete_reminder(&self, reminder_id: &str) {
+        self.mutate(Some("Reminder deleted"), || {
+            self.reminders
+                .update(|list| list.retain(|x| x.id != reminder_id));
+        });
+    }
+
+    /// Clears all sample tasks, logs, habits, reminders, and timers (keeping default projects & preferences).
+    pub(crate) fn clear_sample_data(&self) {
+        let settings = self.settings.get_untracked();
+        let phrase = self.recovery_phrase.get_untracked();
+        let fresh = empty_snapshot(phrase, settings);
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.restore_snapshot(fresh);
+        clear_workspace_snapshot();
+        self.save_workspace();
+        self.notify("Sample data cleared", true);
+    }
+
+    /// Restores the full v3 demo dataset.
+    pub(crate) fn restore_demo_data(&self) {
+        let now = self.now_ms.get_untracked();
+        let today = self.today.get_untracked();
+        let mut demo = seed_snapshot(&today, now);
+        demo.settings = self.settings.get_untracked();
+        demo.recovery_phrase = self.recovery_phrase.get_untracked();
+        self.undo_snapshot.set(Some(self.snapshot()));
+        self.restore_snapshot(demo);
+        self.notify("Demo data restored", true);
+    }
+
+    /// Exports the currently selected week's time logs as RFC 4180 CSV with formula-injection protection.
+    #[must_use]
+    pub(crate) fn export_week_csv(&self) -> String {
+        let start = monday_of_iso(&self.selected_day.get_untracked());
+        let dates = week_days_iso(&start);
+        let mut out = String::from("Date,Task,Project,Start,Seconds\r\n");
+        let logs = self.logs.get_untracked();
+        for entry in logs.iter().filter(|l| dates.contains(&l.day)) {
+            let proj = self.project_by_id(&entry.project_id).title;
+            let start_s = format_hm(entry.start_min);
+            let secs = (entry.duration_ms.max(0) / 1_000).to_string();
+            let fields = [
+                entry.day.as_str(),
+                entry.title.as_str(),
+                proj.as_str(),
+                start_s.as_str(),
+                secs.as_str(),
+            ];
+            for (idx, field) in fields.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                let trimmed = field.trim_start();
+                if trimmed.starts_with(['=', '+', '-', '@']) {
+                    out.push('\'');
+                }
+                out.push_str(&field.replace('"', "\"\""));
+                out.push('"');
+            }
+            out.push_str("\r\n");
+        }
+        out
+    }
+
+    /// Executes the deferred action from a confirmation modal dialog.
+    pub(crate) fn execute_confirm(&self, action: ConfirmAction) {
+        self.close_dialog();
+        match action {
+            ConfirmAction::SwitchFocusTask(tid) => self.switch_focus_to_task(&tid),
+            ConfirmAction::FinishFocusSession { .. } => self.finish_focus(false),
+            ConfirmAction::ChangeFocusMode(mode) => {
+                self.finish_focus(false);
+                self.set_focus_mode(mode);
+            }
+            ConfirmAction::ClearSampleData => self.clear_sample_data(),
+            ConfirmAction::RestoreDemoData => self.restore_demo_data(),
+        }
+    }
+
+    /// Periodic live clock tick (invoked from `shell.rs` interval):
+    /// updates `now_ms`, handles midnight rollover, auto-expires toast, completes finished
+    /// focus / countdown timers, and triggers due reminder notifications.
+    pub(crate) fn tick(&self) {
+        let now = now_ms();
+        self.now_ms.set(now);
+
+        // Automatic Home / Focus scene slideshow loop (5s, 10s, 15s, 30s, 1m, 5m)
+        let loop_secs = self.settings.with_untracked(|s| s.scene_loop_secs);
+        if loop_secs > 0 {
+            let interval_ms = i64::from(loop_secs) * 1_000;
+            let last = self.scene_last_swap_ms.get_untracked();
+            if now.saturating_sub(last) >= interval_ms {
+                let scope = self.settings.with_untracked(|s| s.scene_loop_scope);
+                let next = self.active_scene.get_untracked().step_in_scope(scope, true);
+                self.active_scene.set(next);
+                self.scene_last_swap_ms.set(now);
+            }
+        }
+
+        // Sync background Part 1 world atlas download progress onto the reactive UI thread
+        if let Ok(mut slot) = ATLAS_DOWNLOAD_PROGRESS.try_lock()
+            && let Some(status) = slot.take()
+        {
+            match &status {
+                ExtendedAtlasStatus::Installed { places, .. } => {
+                    self.notify(
+                        format!("Extended world atlas ready ({places} places offline)"),
+                        false,
+                    );
+                }
+                ExtendedAtlasStatus::Error(msg) => {
+                    self.notify(msg.clone(), false);
+                }
+                _ => {}
+            }
+            self.extended_atlas.set(status);
+        }
+
+        // Midnight date rollover
+        let current_today = today_iso_at(now);
+        let prev_today = self.today.get_untracked();
+        if current_today != prev_today {
+            if self.selected_day.get_untracked() == prev_today {
+                self.selected_day.set(current_today.clone());
+            }
+            self.today.set(current_today);
+        }
+
+        // Auto-hide snackbar toast
+        if let Some(t) = self.toast.get_untracked()
+            && now >= t.expires_at_ms
+        {
+            self.toast.set(None);
+        }
+
+        // Focus timer completion
+        let focus_finished = self
+            .focus
+            .with_untracked(|f| f.is_running() && f.remaining_ms(now) == 0);
+        if focus_finished {
+            let label = self.focus.with_untracked(|f| f.mode_label());
+            self.finish_focus(false);
+            self.ring_simple(format!("{label} finished"));
+        }
+
+        // Countdown timer completions
+        let finished_timer: Option<(String, String)> = self.timers.with_untracked(|list| {
+            list.iter()
+                .find(|t| t.is_running() && t.remaining_ms(now) == 0)
+                .map(|t| (t.id.clone(), t.title.clone()))
+        });
+        if let Some((tid, title)) = finished_timer {
+            self.timers.update(|list| {
+                if let Some(t) = list.iter_mut().find(|x| x.id == tid) {
+                    t.left_ms = 0;
+                    t.running_since_ms = None;
+                }
+            });
+            self.save_workspace();
+            self.ring_simple(title);
+        }
+
+        // Due reminder delivery
+        self.deliver_due_reminders(now);
+    }
+
+    fn ring_simple(&self, title: String) {
+        self.play_chime();
+        if self.dialog.with_untracked(Option::is_none) {
+            self.open_dialog(DialogKind::RingingAlert {
+                title: "Time is up".to_owned(),
+                subtitle: title,
+                detail: String::new(),
+                countdown: String::new(),
+                reminder_id: None,
+                reminder_day: None,
+                icon: IconKind::BellRing,
+                tone: None,
+            });
+        } else {
+            self.notify(title, false);
+        }
+    }
+
+    fn deliver_due_reminders(&self, now: i64) {
+        let tasks = self.tasks.get_untracked();
+        let h24 = self.settings.with_untracked(|s| s.h24);
+        let mut fired: Option<(ReminderItem, String, String, i64, bool)> = None;
+
+        self.reminders.update(|list| {
+            for rem in list.iter_mut() {
+                if reminder_is_done(rem, &tasks) {
+                    continue;
+                }
+                let notices = reminder_due_notices(rem, now);
+                if let Some((ms, target_day, label, is_snooze)) = notices.first()
+                    && *ms <= now
+                {
+                    if rem.snooze_at_ms.is_some_and(|s| s <= now) {
+                        rem.snooze_at_ms = None;
+                        rem.snooze_day = None;
+                    }
+                    rem.cursor_ms = now;
+                    if fired.is_none() {
+                        fired = Some((
+                            rem.clone(),
+                            target_day.clone(),
+                            label.clone(),
+                            *ms,
+                            *is_snooze,
+                        ));
+                    }
+                }
+            }
+        });
+
+        if let Some((rem, day_iso, label, notice_ms, is_snooze)) = fired {
+            self.play_chime();
+            self.save_workspace();
+            if self.dialog.with_untracked(Option::is_none) {
+                let kind_title = if is_snooze {
+                    format!("Snoozed {}", rem.kind.label().to_lowercase())
+                } else {
+                    rem.kind.label().to_owned()
+                };
+                let subtitle = reminder_display_title(&rem, &tasks);
+                let detail = format!(
+                    "{} | {}",
+                    format_long_date(&day_iso),
+                    reminder_detail(&rem, &day_iso, h24)
+                );
+                let countdown = format!(
+                    "{} | {} | {}",
+                    label,
+                    format_date_clock(notice_ms, h24),
+                    time_to_reminder(&rem, &day_iso, now, false)
+                );
+                self.open_dialog(DialogKind::RingingAlert {
+                    title: kind_title,
+                    subtitle,
+                    detail,
+                    countdown,
+                    reminder_id: Some(rem.id),
+                    reminder_day: Some(day_iso),
+                    icon: rem.kind.icon(),
+                    tone: Some(rem.kind.tone()),
+                });
+            }
+        }
+    }
+
+    fn push_log_at(
+        &self,
+        title: String,
+        project_id: String,
+        duration_ms: i64,
+        task_id: String,
+        started_ms: i64,
+    ) {
+        if duration_ms <= 0 {
+            return;
+        }
+        let local = instant_to_local(AbsoluteInstant::from_utc_ms(started_ms));
+        let day = format!("{:04}-{:02}-{:02}", local.year, local.month, local.day);
+        let start_min = u16::from(local.hour) * 60 + u16::from(local.minute);
+        let id = self.alloc_id("log");
+        self.logs.update(|list| {
+            list.push(TimeLogItem {
+                id,
+                day,
+                project_id,
+                title,
+                task_id,
+                start_min,
+                duration_ms,
+            });
+        });
+    }
+}
+
+// ============================================================================
+// Seed & Default Workspace Builders (1:1 parity with v3 prototype seed())
+// ============================================================================
+
+fn generate_recovery_phrase() -> String {
+    RecoveryMnemonic::generate(WordCount::Words24)
+        .map(|m| m.phrase().to_owned())
+        .unwrap_or_else(|_| {
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".to_owned()
+        })
+}
+
+fn default_projects() -> Vec<ProjectItem> {
+    vec![
+        ProjectItem {
+            id: "research".to_owned(),
+            title: "Research".to_owned(),
+            tone: ProjectTone::Iris,
+            icon: "FlaskConical".to_owned(),
+        },
+        ProjectItem {
+            id: "work".to_owned(),
+            title: "Work".to_owned(),
+            tone: ProjectTone::Sky,
+            icon: "BriefcaseBusiness".to_owned(),
+        },
+        ProjectItem {
+            id: "writing".to_owned(),
+            title: "Writing".to_owned(),
+            tone: ProjectTone::Clay,
+            icon: "PenLine".to_owned(),
+        },
+        ProjectItem {
+            id: "personal".to_owned(),
+            title: "Personal".to_owned(),
+            tone: ProjectTone::Sea,
+            icon: "Leaf".to_owned(),
+        },
+    ]
+}
+
+fn default_world_cities() -> Vec<WorldCity> {
+    vec![
+        WorldCity {
+            id: "new-york".to_owned(),
+            name: "New York".to_owned(),
+            region: "United States".to_owned(),
+            zone: "America/New_York".to_owned(),
+            lat: 40.7128,
+            lon: -74.0060,
+        },
+        WorldCity {
+            id: "london".to_owned(),
+            name: "London".to_owned(),
+            region: "United Kingdom".to_owned(),
+            zone: "Europe/London".to_owned(),
+            lat: 51.5074,
+            lon: -0.1278,
+        },
+        WorldCity {
+            id: "lagos".to_owned(),
+            name: "Lagos".to_owned(),
+            region: "Nigeria".to_owned(),
+            zone: "Africa/Lagos".to_owned(),
+            lat: 6.5244,
+            lon: 3.3792,
+        },
+        WorldCity {
+            id: "tokyo".to_owned(),
+            name: "Tokyo".to_owned(),
+            region: "Japan".to_owned(),
+            zone: "Asia/Tokyo".to_owned(),
+            lat: 35.6762,
+            lon: 139.6503,
+        },
+    ]
+}
+
+fn empty_snapshot(recovery_phrase: String, settings: Settings) -> V3WorkspaceSnapshot {
+    let focus_secs = u64::from(settings.focus_minutes) * 60;
+    V3WorkspaceSnapshot {
+        schema_version: V3_SCHEMA_VERSION,
+        recovery_phrase,
+        projects: default_projects(),
+        tasks: Vec::new(),
+        logs: Vec::new(),
+        habits: Vec::new(),
+        reminders: Vec::new(),
+        timers: Vec::new(),
+        running: Vec::new(),
+        world_cities: default_world_cities(),
+        focus: FocusState {
+            mode: 0,
+            task_id: String::new(),
+            length_secs: focus_secs,
+            left_ms: (focus_secs as i64) * 1_000,
+            running_since_ms: None,
+            full_focus: false,
+            sound: FocusSound::Off,
+        },
+        stopwatch: StopwatchState::default(),
+        settings,
+        next_id: 100,
+    }
+}
+
+/// Builds the complete v3 prototype seed workspace anchored at `(anchor_iso, now_ms)`.
+#[must_use]
+pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapshot {
+    let mut seq = 1_u64;
+    let mut next_id = |prefix: &str| {
+        let id = format!("{prefix}-{seq}");
+        seq += 1;
+        id
+    };
+
+    let mut tasks = Vec::new();
+    let mut push_task = |title: &str,
+                         proj: &str,
+                         start: Option<u16>,
+                         len: u16,
+                         off: i64,
+                         done: bool,
+                         icon: &str| {
+        tasks.push(TaskItem {
+            id: next_id("task"),
+            title: title.to_owned(),
+            project_id: proj.to_owned(),
+            day: add_days_iso(anchor_iso, off),
+            start_min: start,
+            len_min: len,
+            done,
+            icon: icon.to_owned(),
+            note: String::new(),
+        });
+    };
+
+    // Today's 7 scheduled blocks (lines 460-466)
+    push_task(
+        "Morning planning",
+        "personal",
+        Some(480),
+        30,
+        0,
+        true,
+        "Coffee",
+    );
+    push_task(
+        "Literature review",
+        "research",
+        Some(540),
+        90,
+        0,
+        false,
+        "BookOpen",
+    );
+    push_task("Project check-in", "work", Some(660), 45, 0, false, "Video");
+    push_task(
+        "Lunch & a walk",
+        "personal",
+        Some(720),
+        60,
+        0,
+        false,
+        "Utensils",
+    );
+    push_task(
+        "Draft methodology section",
+        "writing",
+        Some(810),
+        90,
+        0,
+        false,
+        "PenLine",
+    );
+    push_task(
+        "Review simulation results",
+        "research",
+        Some(930),
+        60,
+        0,
+        false,
+        "ChartSpline",
+    );
+    push_task(
+        "Evening run",
+        "personal",
+        Some(1050),
+        40,
+        0,
+        false,
+        "Footprints",
+    );
+
+    // Today's 5 unscheduled tasks (lines 467-468)
+    push_task(
+        "Organize research notes",
+        "research",
+        None,
+        20,
+        0,
+        false,
+        "",
+    );
+    push_task("Send meeting summary", "work", None, 15, 0, false, "");
+    push_task("Review chapter outline", "writing", None, 30, 0, false, "");
+    push_task("Pick up groceries", "personal", None, 25, 0, false, "");
+    push_task("Check lab bookings", "work", None, 10, 0, true, "");
+
+    // Surrounding 28 days (-14..=14, excluding 0; lines 469-473)
+    let weekday_titles = [
+        "Reading group",
+        "Model calibration",
+        "Office hours",
+        "Review citations",
+        "Plan next week",
+    ];
+    for offset in -14_i64..=14 {
+        if offset == 0 {
+            continue;
+        }
+        let d_iso = add_days_iso(anchor_iso, offset);
+        let wd = parse_iso_date(&d_iso)
+            .map(CivilDate::weekday)
+            .unwrap_or(Weekday::Monday);
+        let is_weekend = wd.is_weekend();
+        let dow_idx = usize::from(wd.iso_number()); // 1..=7
+        let first_title = if is_weekend {
+            "Morning walk"
+        } else {
+            weekday_titles[dow_idx - 1]
+        };
+        let first_proj = if is_weekend {
+            "personal"
+        } else if dow_idx % 2 == 1 {
+            "work"
+        } else {
+            "research"
+        };
+        push_task(
+            first_title,
+            first_proj,
+            Some(if is_weekend { 570 } else { 540 }),
+            60,
+            offset,
+            offset < 0,
+            "",
+        );
+        if !is_weekend {
+            let odd = dow_idx % 2 == 1;
+            push_task(
+                if odd {
+                    "Manuscript revisions"
+                } else {
+                    "Research seminar"
+                },
+                if odd { "writing" } else { "research" },
+                Some(795),
+                75,
+                offset,
+                offset < 0,
+                "",
+            );
+            push_task(
+                "Process inbox",
+                "work",
+                Some(990),
+                30,
+                offset,
+                offset < 0,
+                "",
+            );
+            push_task(
+                "Read a journal article",
+                "research",
+                None,
+                35,
+                offset,
+                offset < 0,
+                "",
+            );
+        }
+    }
+
+    let focus_task_id = tasks.get(1).map_or_else(String::new, |t| t.id.clone());
+
+    // 3 seeded habits with 13-day history (line 475)
+    let habit_days = days_from_iso(&add_days_iso(anchor_iso, -12), 13);
+    let habit_titles = ["Read for 20 minutes", "Take a walk", "Daily reflection"];
+    let habits: Vec<HabitItem> = habit_titles
+        .iter()
+        .enumerate()
+        .map(|(j, title)| {
+            let checks = habit_days
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| if *i == 12 { j == 0 } else { (*i + j) % 5 != 0 })
+                .map(|(_, d)| d.clone())
+                .collect();
+            HabitItem {
+                id: next_id("hab"),
+                title: (*title).to_owned(),
+                checks,
+            }
+        })
+        .collect();
+
+    // Seeded time logs (lines 476-477)
+    let mut logs = Vec::new();
+    for i in 1_i64..=10 {
+        for j in 0..2 {
+            let mins = if j == 1 {
+                45 + (i % 4) * 20
+            } else {
+                80 + (i % 5) * 15
+            };
+            logs.push(TimeLogItem {
+                id: next_id("log"),
+                day: add_days_iso(anchor_iso, -i),
+                project_id: if j == 1 { "writing" } else { "research" }.to_owned(),
+                title: if j == 1 {
+                    "Manuscript revisions"
+                } else {
+                    "Literature review"
+                }
+                .to_owned(),
+                task_id: String::new(),
+                start_min: if j == 1 { 810 } else { 540 },
+                duration_ms: mins * 60_000,
+            });
+        }
+    }
+    logs.push(TimeLogItem {
+        id: next_id("log"),
+        day: anchor_iso.to_owned(),
+        project_id: "personal".to_owned(),
+        title: "Morning planning".to_owned(),
+        task_id: String::new(),
+        start_min: 480,
+        duration_ms: 1_800_000,
+    });
+
+    // 7 demo reminders (lines 431-442)
+    let next_local = instant_to_local(AbsoluteInstant::from_utc_ms(now_ms + 75 * 60_000));
+    let stretch_date = format!(
+        "{:04}-{:02}-{:02}",
+        next_local.year, next_local.month, next_local.day
+    );
+    let stretch_hm = format!("{:02}:{:02}", next_local.hour, next_local.minute);
+    let maya_day = add_days_iso(anchor_iso, 5);
+    let anniv_day = add_days_iso(anchor_iso, 20);
+
+    let reminders = vec![
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Alarm,
+            title: "Stretch break".to_owned(),
+            date: stretch_date,
+            time_hm: stretch_hm,
+            duration_min: None,
+            location: String::new(),
+            year: None,
+            repeat: RepeatRule::Weekdays,
+            rules: notification_defaults(ReminderType::Alarm),
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Event,
+            title: "Research group meeting".to_owned(),
+            date: add_days_iso(anchor_iso, 1),
+            time_hm: "10:00".to_owned(),
+            duration_min: Some(60),
+            location: "Conference room".to_owned(),
+            year: None,
+            repeat: RepeatRule::Once,
+            rules: notification_defaults(ReminderType::Event),
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Task,
+            title: "Submit chapter draft".to_owned(),
+            date: add_days_iso(anchor_iso, 2),
+            time_hm: "17:00".to_owned(),
+            duration_min: None,
+            location: String::new(),
+            year: None,
+            repeat: RepeatRule::Once,
+            rules: notification_defaults(ReminderType::Task),
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Event,
+            title: "Department seminar".to_owned(),
+            date: add_days_iso(anchor_iso, 3),
+            time_hm: "14:30".to_owned(),
+            duration_min: Some(90),
+            location: "Lecture hall".to_owned(),
+            year: None,
+            repeat: RepeatRule::Once,
+            rules: vec![
+                NoticeRule::before_days(1, "14:30"),
+                NoticeRule::before_minutes(30),
+                NoticeRule::at(),
+            ],
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Birthday,
+            title: "Maya".to_owned(),
+            date: format!("2000-{}", &maya_day[5..]),
+            time_hm: "00:00".to_owned(),
+            duration_min: None,
+            location: String::new(),
+            year: Some(1996),
+            repeat: RepeatRule::Yearly,
+            rules: notification_defaults(ReminderType::Birthday),
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Reminder,
+            title: "Renew library books".to_owned(),
+            date: add_days_iso(anchor_iso, 9),
+            time_hm: "11:00".to_owned(),
+            duration_min: None,
+            location: String::new(),
+            year: None,
+            repeat: RepeatRule::Once,
+            rules: notification_defaults(ReminderType::Reminder),
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+        ReminderItem {
+            id: next_id("rem"),
+            kind: ReminderType::Anniversary,
+            title: "Wedding anniversary".to_owned(),
+            date: format!("2000-{}", &anniv_day[5..]),
+            time_hm: "00:00".to_owned(),
+            duration_min: None,
+            location: String::new(),
+            year: Some(2018),
+            repeat: RepeatRule::Yearly,
+            rules: notification_defaults(ReminderType::Anniversary),
+            done: false,
+            task_id: None,
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: now_ms,
+        },
+    ];
+
+    // 2 default countdown timers (line 479)
+    let timers = vec![
+        CountdownTimer {
+            id: next_id("tmr"),
+            title: "Tea break".to_owned(),
+            length_secs: 300,
+            left_ms: 300_000,
+            running_since_ms: None,
+        },
+        CountdownTimer {
+            id: next_id("tmr"),
+            title: "Reading".to_owned(),
+            length_secs: 1_200,
+            left_ms: 1_200_000,
+            running_since_ms: None,
+        },
+    ];
+
+    V3WorkspaceSnapshot {
+        schema_version: V3_SCHEMA_VERSION,
+        recovery_phrase: generate_recovery_phrase(),
+        projects: default_projects(),
+        tasks,
+        logs,
+        habits,
+        reminders,
+        timers,
+        running: Vec::new(),
+        world_cities: default_world_cities(),
+        focus: FocusState {
+            mode: 0,
+            task_id: focus_task_id,
+            length_secs: 1_500,
+            left_ms: 1_500_000,
+            running_since_ms: None,
+            full_focus: false,
+            sound: FocusSound::Off,
+        },
+        stopwatch: StopwatchState::default(),
+        settings: Settings::default(),
+        next_id: seq + 10,
+    }
+}
+
+// ============================================================================
+// Date, Time, Timezone & NLP Quick-Task Helpers
+// ============================================================================
+
+/// Current UTC Unix timestamp in milliseconds (obeys `Clock::manual()` in NSH headless tests).
+#[must_use]
+pub(crate) fn now_ms() -> i64 {
+    nsh_core::time::unix_ms() as i64
+}
+
+/// Today's local ISO date (`YYYY-MM-DD`).
+#[must_use]
+pub(crate) fn today_iso() -> String {
+    today_iso_at(now_ms())
+}
+
+/// Local ISO date (`YYYY-MM-DD`) at UTC `ms`.
+#[must_use]
+pub(crate) fn today_iso_at(ms: i64) -> String {
+    let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
+    format!("{:04}-{:02}-{:02}", local.year, local.month, local.day)
+}
+
+/// Local 24-hour time (`HH:MM`) at UTC `ms`.
+#[must_use]
+pub(crate) fn local_hm_at(ms: i64) -> String {
+    let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
+    format!("{:02}:{:02}", local.hour, local.minute)
+}
+
+/// Parses `YYYY-MM-DD` into a [`CivilDate`].
+#[must_use]
+pub(crate) fn parse_iso_date(iso: &str) -> Option<CivilDate> {
+    let mut parts = iso.split('-');
+    let year = parts.next()?.parse::<i32>().ok()?;
+    let month = parts.next()?.parse::<u8>().ok()?;
+    let day = parts.next()?.parse::<u8>().ok()?;
+    CivilDate::try_new(year, month, day).ok()
+}
+
+/// Formats a [`CivilDate`] as `YYYY-MM-DD`.
+#[must_use]
+pub(crate) fn format_iso_date(date: CivilDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+/// Shifts an ISO date by `delta_days`.
+#[must_use]
+pub(crate) fn add_days_iso(iso: &str, delta_days: i64) -> String {
+    parse_iso_date(iso).map_or_else(
+        || iso.to_owned(),
+        |d| format_iso_date(d.add_days(delta_days)),
+    )
+}
+
+/// Signed calendar day difference (`end_iso - start_iso`).
+#[must_use]
+pub(crate) fn day_diff_iso(end_iso: &str, start_iso: &str) -> i64 {
+    match (parse_iso_date(start_iso), parse_iso_date(end_iso)) {
+        (Some(s), Some(e)) => s.days_until(e),
+        _ => 0,
+    }
+}
+
+/// Returns the Monday of the ISO week containing `iso`.
+#[must_use]
+pub(crate) fn monday_of_iso(iso: &str) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    let back = i64::from(d.weekday().iso_number() - 1);
+    format_iso_date(d.add_days(-back))
+}
+
+/// Returns 7 consecutive ISO dates starting from `start_iso`.
+#[must_use]
+pub(crate) fn week_days_iso(start_iso: &str) -> Vec<String> {
+    days_from_iso(start_iso, 7)
+}
+
+/// Returns `count` consecutive ISO dates starting from `start_iso`.
+#[must_use]
+pub(crate) fn days_from_iso(start_iso: &str, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|i| add_days_iso(start_iso, i as i64))
+        .collect()
+}
+
+/// Returns the number of calendar days in `(year, month)` (`1..=12`).
+#[must_use]
+pub(crate) fn month_days(year: i32, month: u8) -> u8 {
+    days_in_month(year, month.clamp(1, 12))
+}
+
+/// Full English month name (`1..=12`).
+#[must_use]
+pub(crate) const fn month_name(month: u8) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "Month",
+    }
+}
+
+/// Three-letter English month abbreviation (`1..=12`).
+#[must_use]
+pub(crate) const fn month_short(month: u8) -> &'static str {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        12 => "Dec",
+        _ => "Mon",
+    }
+}
+
+/// Three-letter weekday abbreviation (`Mon`..`Sun`).
+#[must_use]
+pub(crate) fn weekday_short(iso: &str) -> &'static str {
+    parse_iso_date(iso).map_or("Mon", |d| d.weekday().short_name())
+}
+
+/// Full weekday name (`Monday`..`Sunday`).
+#[must_use]
+pub(crate) fn weekday_long(iso: &str) -> &'static str {
+    match parse_iso_date(iso).map(CivilDate::weekday) {
+        Some(Weekday::Monday) => "Monday",
+        Some(Weekday::Tuesday) => "Tuesday",
+        Some(Weekday::Wednesday) => "Wednesday",
+        Some(Weekday::Thursday) => "Thursday",
+        Some(Weekday::Friday) => "Friday",
+        Some(Weekday::Saturday) => "Saturday",
+        Some(Weekday::Sunday) => "Sunday",
+        None => "Day",
+    }
+}
+
+/// Day-of-month (`1..=31`).
+#[must_use]
+pub(crate) fn day_of_month(iso: &str) -> u8 {
+    parse_iso_date(iso).map_or(1, |d| d.day)
+}
+
+/// Formats `YYYY-MM-DD` as `"Tuesday, December 15"`.
+#[must_use]
+pub(crate) fn format_long_date(iso: &str) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    format!("{}, {} {}", weekday_long(iso), month_name(d.month), d.day)
+}
+
+/// Formats `YYYY-MM-DD` as `"Tuesday, December 15, 2026"`.
+#[must_use]
+pub(crate) fn format_long_date_with_year(iso: &str) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    format!(
+        "{}, {} {}, {}",
+        weekday_long(iso),
+        month_name(d.month),
+        d.day,
+        d.year
+    )
+}
+
+/// Formats `YYYY-MM-DD` as `"Dec 15"`.
+#[must_use]
+pub(crate) fn format_short_date(iso: &str) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    format!("{} {}", month_short(d.month), d.day)
+}
+
+/// Formats `YYYY-MM-DD` as `"December 2026"`.
+#[must_use]
+pub(crate) fn format_month_year(iso: &str) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    format!("{} {}", month_name(d.month), d.year)
+}
+
+/// Local minute-of-day (`0..1440`) at UTC `ms`.
+#[must_use]
+pub(crate) fn min_now_at(ms: i64) -> u16 {
+    let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
+    u16::from(local.hour) * 60 + u16::from(local.minute)
+}
+
+/// Formats minute-of-day as `HH:MM`.
+#[must_use]
+pub(crate) fn format_hm(min: u16) -> String {
+    let wrapped = min % 1440;
+    format!("{:02}:{:02}", wrapped / 60, wrapped % 60)
+}
+
+/// Parses `HH:MM` into minute-of-day (`0..1440`).
+/// Parses `HH:MM` (24-hour) or `H:MM AM/PM` (12-hour) into minutes since midnight (`0..1440`).
+#[must_use]
+pub(crate) fn parse_hm(s: &str) -> Option<u16> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let (body, meridiem) = if let Some(rest) = upper.strip_suffix("AM") {
+        (rest.trim(), Some(false))
+    } else if let Some(rest) = upper.strip_suffix("PM") {
+        (rest.trim(), Some(true))
+    } else {
+        (upper.as_str(), None)
+    };
+    let (h_str, m_str) = body.split_once(':')?;
+    let mut h = h_str.trim().parse::<u16>().ok()?;
+    let m = m_str.trim().parse::<u16>().ok()?;
+    if m > 59 {
+        return None;
+    }
+    match meridiem {
+        Some(is_pm) => {
+            if h == 0 || h > 12 {
+                return None;
+            }
+            if is_pm {
+                if h != 12 {
+                    h += 12;
+                }
+            } else if h == 12 {
+                h = 0;
+            }
+            Some(h * 60 + m)
+        }
+        None => (h <= 23).then_some(h * 60 + m),
+    }
+}
+
+/// Formats minute-of-day in 12h (`9:30 AM`) or 24h (`09:30`), or `"Unscheduled"` when `None`.
+#[must_use]
+pub(crate) fn format_time_of_day(min: Option<u16>, h24: bool) -> String {
+    let Some(n) = min else {
+        return "Unscheduled".to_owned();
+    };
+    let wrapped = n % 1440;
+    if h24 {
+        format_hm(wrapped)
+    } else {
+        let h24_val = wrapped / 60;
+        let m = wrapped % 60;
+        let h12 = match h24_val % 12 {
+            0 => 12,
+            v => v,
+        };
+        let suffix = if wrapped < 720 { "AM" } else { "PM" };
+        format!("{h12}:{m:02} {suffix}")
+    }
+}
+
+/// Formats live local wall clock (`2:05:12 PM` or `14:05:12`).
+#[must_use]
+pub(crate) fn format_live_clock(ms: i64, h24: bool) -> String {
+    let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
+    if h24 {
+        format!("{:02}:{:02}:{:02}", local.hour, local.minute, local.second)
+    } else {
+        let h12 = match local.hour % 12 {
+            0 => 12,
+            v => v,
+        };
+        let suffix = if local.hour < 12 { "AM" } else { "PM" };
+        format!("{h12}:{:02}:{:02} {suffix}", local.minute, local.second)
+    }
+}
+
+/// Formats a minute duration (`90` -> `"1h 30m"`, `60` -> `"1h"`, `45` -> `"45m"`).
+#[must_use]
+pub(crate) fn format_duration_min(min: u32) -> String {
+    if min >= 60 {
+        let h = min / 60;
+        let m = min % 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    } else {
+        format!("{min}m")
+    }
+}
+
+/// Formats a millisecond duration as `MM:SS` or `HH:MM:SS` (always `HH:MM:SS` when `full_hms || >= 1h`).
+#[must_use]
+pub(crate) fn format_clock_ms(ms: i64, full_hms: bool) -> String {
+    let secs = ms.max(0) / 1_000;
+    let h = secs / 3_600;
+    let m = (secs / 60) % 60;
+    let s = secs % 60;
+    if full_hms || h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+/// Formats stopwatch milliseconds with centiseconds (`HH:MM:SS.cc`).
+#[must_use]
+pub(crate) fn format_stopwatch_ms(ms: i64) -> String {
+    let clamped = ms.max(0);
+    let cs = (clamped % 1_000) / 10;
+    format!("{}.{cs:02}", format_clock_ms(clamped, true))
+}
+
+/// Formats a UTC timestamp in local time (`Dec 15 at 2:30 PM`).
+#[must_use]
+pub(crate) fn format_date_clock(ms: i64, h24: bool) -> String {
+    let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
+    let cur_year = instant_to_local(AbsoluteInstant::from_utc_ms(now_ms())).year;
+    let iso = format!("{:04}-{:02}-{:02}", local.year, local.month, local.day);
+    let year_part = if local.year == cur_year {
+        String::new()
+    } else {
+        format!(", {}", local.year)
+    };
+    let min = u16::from(local.hour) * 60 + u16::from(local.minute);
+    format!(
+        "{}{} at {}",
+        format_short_date(&iso),
+        year_part,
+        format_time_of_day(Some(min), h24)
+    )
+}
+
+/// Resolves a city's IANA zone time at UTC `ms`: `(formatted_time, short_date, (h, m, s), utc_offset_secs)`.
+#[must_use]
+pub(crate) fn format_zone_time(
+    zone: &str,
+    ms: i64,
+    h24: bool,
+) -> (String, String, (u8, u8, u8), i32) {
+    let instant = AbsoluteInstant::from_utc_ms(ms);
+    if let Ok(reading) = convert_instant(instant, zone) {
+        let dt = reading.local;
+        let time_s = if h24 {
+            format!("{:02}:{:02}", dt.hour, dt.minute)
+        } else {
+            let h12 = match dt.hour % 12 {
+                0 => 12,
+                v => v,
+            };
+            let suffix = if dt.hour < 12 { "AM" } else { "PM" };
+            format!("{h12}:{:02} {suffix}", dt.minute)
+        };
+        let iso = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
+        let date_s = format!("{}, {}", weekday_short(&iso), format_short_date(&iso));
+        (
+            time_s,
+            date_s,
+            (dt.hour, dt.minute, dt.second),
+            reading.utc_offset_seconds,
+        )
+    } else {
+        let local = instant_to_local(instant);
+        let iso = format!("{:04}-{:02}-{:02}", local.year, local.month, local.day);
+        let min = u16::from(local.hour) * 60 + u16::from(local.minute);
+        (
+            format_time_of_day(Some(min), h24),
+            format_short_date(&iso),
+            (local.hour, local.minute, local.second),
+            0,
+        )
+    }
+}
+
+/// Returns the local host timezone's UTC offset in seconds at `ms`.
+#[must_use]
+pub(crate) fn local_utc_offset_secs(ms: i64) -> i32 {
+    let tz = system_timezone_id();
+    convert_instant(AbsoluteInstant::from_utc_ms(ms), &tz)
+        .map(|r| r.utc_offset_seconds)
+        .unwrap_or(0)
+}
+
+/// Formats relative timezone difference (`Same time`, `+5h`, `-3h`, `+5h 30m`).
+#[must_use]
+pub(crate) fn format_zone_gap(city_offset_secs: i32, local_offset_secs: i32) -> String {
+    let diff_mins = (city_offset_secs - local_offset_secs) / 60;
+    if diff_mins == 0 {
+        return "Same time".to_owned();
+    }
+    let sign = if diff_mins > 0 { "+" } else { "-" };
+    let abs_m = diff_mins.unsigned_abs();
+    let h = abs_m / 60;
+    let m = abs_m % 60;
+    if m == 0 {
+        format!("{sign}{h}h")
+    } else {
+        format!("{sign}{h}h {m}m")
+    }
+}
+
+/// Parses quick-task strings matching prototype `parseQuick`:
+/// e.g. `"Review draft tomorrow at 2pm for 45m"`.
+pub(crate) fn parse_quick_task(
+    input: &str,
+    default_day: &str,
+    default_project: &str,
+) -> Result<ParsedQuickTask, String> {
+    let tokens: Vec<&str> = input.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Err("Use a task name and a time ending before midnight".to_owned());
+    }
+    let today = today_iso();
+    let mut day = default_day.to_owned();
+    let mut start_min: Option<u16> = None;
+    let mut len_min: u16 = 30;
+    let mut title_words: Vec<&str> = Vec::new();
+
+    let mut i = 0_usize;
+    while i < tokens.len() {
+        let low = tokens[i].to_ascii_lowercase();
+        if low == "today" {
+            day = today.clone();
+            i += 1;
+            continue;
+        }
+        if low == "tomorrow" {
+            day = add_days_iso(&today, 1);
+            i += 1;
+            continue;
+        }
+        // `at 2pm`, `at 14:30`, `at 2:15 pm`
+        if low == "at"
+            && i + 1 < tokens.len()
+            && let Some((parsed_min, consumed)) = parse_time_tokens(&tokens[i + 1..])
+        {
+            start_min = Some(parsed_min);
+            i += 1 + consumed;
+            continue;
+        }
+        // `for 45m`, `for 2h`, `45m`, `2hr`
+        if low == "for"
+            && i + 1 < tokens.len()
+            && let Some((parsed_len, consumed)) = parse_duration_tokens(&tokens[i + 1..])
+        {
+            len_min = parsed_len;
+            i += 1 + consumed;
+            continue;
+        }
+        if let Some((parsed_len, consumed)) = parse_duration_tokens(&tokens[i..]) {
+            len_min = parsed_len;
+            i += consumed;
+            continue;
+        }
+        title_words.push(tokens[i]);
+        i += 1;
+    }
+
+    let title = title_words.join(" ").trim().to_owned();
+    if title.is_empty() {
+        return Err("Use a task name and a time ending before midnight".to_owned());
+    }
+    if let Some(s) = start_min
+        && u32::from(s) + u32::from(len_min) > 1440
+    {
+        return Err("Use a task name and a time ending before midnight".to_owned());
+    }
+
+    Ok(ParsedQuickTask {
+        title,
+        day,
+        start_min,
+        len_min,
+        project_id: default_project.to_owned(),
+    })
+}
+
+fn parse_time_tokens(slice: &[&str]) -> Option<(u16, usize)> {
+    let first = slice.first()?.to_ascii_lowercase();
+    let (core, inline_ampm) = if let Some(s) = first.strip_suffix("am") {
+        (s, Some(false))
+    } else if let Some(s) = first.strip_suffix("pm") {
+        (s, Some(true))
+    } else {
+        (first.as_str(), None)
+    };
+
+    let (h, m) = if let Some((hs, ms)) = core.split_once(':') {
+        (hs.parse::<u16>().ok()?, ms.parse::<u16>().ok()?)
+    } else {
+        (core.parse::<u16>().ok()?, 0)
+    };
+    if m > 59 {
+        return None;
+    }
+
+    let (ampm, consumed) = if inline_ampm.is_some() {
+        (inline_ampm, 1)
+    } else if let Some(next) = slice.get(1) {
+        let nl = next.to_ascii_lowercase();
+        if nl == "am" {
+            (Some(false), 2)
+        } else if nl == "pm" {
+            (Some(true), 2)
+        } else {
+            (None, 1)
+        }
+    } else {
+        (None, 1)
+    };
+
+    let hour24 = match ampm {
+        Some(is_pm) => {
+            if h == 0 || h > 12 {
+                return None;
+            }
+            (h % 12) + if is_pm { 12 } else { 0 }
+        }
+        None => {
+            if h > 23 {
+                return None;
+            }
+            h
+        }
+    };
+    Some((hour24 * 60 + m, consumed))
+}
+
+fn parse_duration_tokens(slice: &[&str]) -> Option<(u16, usize)> {
+    let first = slice.first()?.to_ascii_lowercase();
+    let suffixes = [("min", 1_u16), ("hr", 60_u16), ("m", 1_u16), ("h", 60_u16)];
+    for (suf, mult) in suffixes {
+        if let Some(num_s) = first.strip_suffix(suf)
+            && !num_s.is_empty()
+            && let Ok(n) = num_s.parse::<u16>()
+            && n > 0
+        {
+            return Some((n.saturating_mul(mult).clamp(1, 1440), 1));
+        }
+    }
+    if let Ok(n) = first.parse::<u16>()
+        && n > 0
+        && let Some(next) = slice.get(1)
+    {
+        let nl = next.to_ascii_lowercase();
+        let mult = match nl.as_str() {
+            "m" | "min" | "mins" | "minute" | "minutes" => Some(1_u16),
+            "h" | "hr" | "hrs" | "hour" | "hours" => Some(60_u16),
+            _ => None,
+        };
+        if let Some(mul) = mult {
+            return Some((n.saturating_mul(mul).clamp(1, 1440), 2));
+        }
+    }
+    None
+}
+
+// ============================================================================
+// Reminder Recurrence, Display & Notification Helpers (lines 288-430)
+// ============================================================================
+
+/// Returns the display title of a reminder (appending `'s birthday` for Birthday type,
+/// or following the linked task's title).
+#[must_use]
+pub(crate) fn reminder_display_title(rem: &ReminderItem, tasks: &[TaskItem]) -> String {
+    let base = rem
+        .task_id
+        .as_deref()
+        .and_then(|tid| tasks.iter().find(|t| t.id == tid))
+        .map_or(rem.title.as_str(), |t| t.title.as_str());
+    if rem.kind == ReminderType::Birthday {
+        format!("{base}'s birthday")
+    } else if base.is_empty() && rem.kind == ReminderType::Alarm {
+        "Alarm".to_owned()
+    } else {
+        base.to_owned()
+    }
+}
+
+/// Returns `true` if the reminder (or its linked task) is marked complete.
+#[must_use]
+pub(crate) fn reminder_is_done(rem: &ReminderItem, tasks: &[TaskItem]) -> bool {
+    if let Some(tid) = rem.task_id.as_deref()
+        && let Some(task) = tasks.iter().find(|t| t.id == tid)
+    {
+        return task.done;
+    }
+    rem.done
+}
+
+/// Resolves a local `YYYY-MM-DD` + `HH:MM` wall clock into UTC milliseconds using host timezone.
+#[must_use]
+pub(crate) fn local_date_time_ms(date_iso: &str, time_hm: &str) -> i64 {
+    let date =
+        parse_iso_date(date_iso).unwrap_or_else(|| CivilDate::try_new(2026, 1, 1).expect("valid"));
+    let mins = parse_hm(time_hm).unwrap_or(0);
+    let time = CivilTime::try_new((mins / 60) as u8, (mins % 60) as u8, 0)
+        .unwrap_or_else(|_| CivilTime::try_new(0, 0, 0).expect("valid"));
+    let floating = date.at_time(time);
+    let tz = system_timezone_id();
+    resolve_floating(floating, &tz)
+        .map(|res| res.instant.utc_ms())
+        .unwrap_or_else(|_| date.to_epoch_days() * 86_400_000 + i64::from(mins) * 60_000)
+}
+
+fn in_month_clamped(year: i32, month_zero_based: i32, day: u8) -> String {
+    let y = year + month_zero_based.div_euclid(12);
+    let m = (month_zero_based.rem_euclid(12) + 1) as u8;
+    let max_d = days_in_month(y, m);
+    let d = day.min(max_d).max(1);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn candidate_date(rem: &ReminderItem, from_iso: &str) -> Option<String> {
+    let anchor = rem.date.as_str();
+    let from = if from_iso < anchor { anchor } else { from_iso };
+    if !rem.repeat.repeats() {
+        return (from == anchor).then(|| anchor.to_owned());
+    }
+    let d = parse_iso_date(from)?;
+    let base = parse_iso_date(anchor)?;
+    match rem.repeat {
+        RepeatRule::Once => (from == anchor).then(|| anchor.to_owned()),
+        RepeatRule::Daily => Some(from.to_owned()),
+        RepeatRule::Weekdays => {
+            let add = match d.weekday() {
+                Weekday::Saturday => 2,
+                Weekday::Sunday => 1,
+                _ => 0,
+            };
+            Some(add_days_iso(from, add))
+        }
+        RepeatRule::Weekly => {
+            let diff = i64::from((7 + base.weekday().iso_number() - d.weekday().iso_number()) % 7);
+            Some(add_days_iso(from, diff))
+        }
+        RepeatRule::Monthly => {
+            let m0 = i32::from(d.month) - 1;
+            let cand = in_month_clamped(d.year, m0, base.day);
+            if cand.as_str() < from {
+                Some(in_month_clamped(d.year, m0 + 1, base.day))
+            } else {
+                Some(cand)
+            }
+        }
+        RepeatRule::Yearly => {
+            let bm0 = i32::from(base.month) - 1;
+            let cand = in_month_clamped(d.year, bm0, base.day);
+            if cand.as_str() < from {
+                Some(in_month_clamped(d.year + 1, bm0, base.day))
+            } else {
+                Some(cand)
             }
         }
     }
 }
 
-fn default_world_cities() -> Vec<WorldCityPin> {
-    vec![
-        WorldCityPin {
-            city: "New York".to_owned(),
-            tz_id: "America/New_York".to_owned(),
-        },
-        WorldCityPin {
-            city: "London".to_owned(),
-            tz_id: "Europe/London".to_owned(),
-        },
-        WorldCityPin {
-            city: "Lagos".to_owned(),
-            tz_id: "Africa/Lagos".to_owned(),
-        },
-        WorldCityPin {
-            city: "Tokyo".to_owned(),
-            tz_id: "Asia/Tokyo".to_owned(),
-        },
-    ]
-}
-
-fn default_sync_targets() -> Vec<SyncTargetCard> {
-    vec![
-        SyncTargetCard {
-            kind: BackendKind::OneDrive,
-            title: "Microsoft OneDrive".to_owned(),
-            subtitle: "MS Graph approot | /delta | 320 KiB chunks | ECSP v1".to_owned(),
-            attached: true,
-            synced_cycles: 1,
-        },
-        SyncTargetCard {
-            kind: BackendKind::GoogleDrive,
-            title: "Google Drive".to_owned(),
-            subtitle: "Hidden appDataFolder | 256 KiB resumable | 410 recovery".to_owned(),
-            attached: false,
-            synced_cycles: 0,
-        },
-        SyncTargetCard {
-            kind: BackendKind::GitHubPublic,
-            title: "GitHub (Public Hardened)".to_owned(),
-            subtitle: "Blinded paths | PADMÉ >=4 KiB | Quantized commits | Orphan squash"
-                .to_owned(),
-            attached: true,
-            synced_cycles: 1,
-        },
-        SyncTargetCard {
-            kind: BackendKind::GitHubPrivate,
-            title: "GitHub (Private Repo)".to_owned(),
-            subtitle: "Single-repo Fine-Grained PAT | Atomic Git Data API commits".to_owned(),
-            attached: false,
-            synced_cycles: 0,
-        },
-        SyncTargetCard {
-            kind: BackendKind::GitLabPrivate,
-            title: "GitLab (Cloud & Self-Hosted)".to_owned(),
-            subtitle: "Single-call multi-action Commits API | Public/Private hardened".to_owned(),
-            attached: false,
-            synced_cycles: 0,
-        },
-        SyncTargetCard {
-            kind: BackendKind::LanP2p,
-            title: "Local Wi-Fi LAN P2P".to_owned(),
-            subtitle: "XChaCha20-Poly1305 PSK | <100 ms live timer & alarm sync".to_owned(),
-            attached: true,
-            synced_cycles: 4,
-        },
-    ]
-}
-
-fn build_initial_task_graph(today: NaiveDay) -> TaskGraph {
-    let mut graph = TaskGraph::new();
-    let _ = graph.add_area(Area {
-        id: 1,
-        name: "Engineering".to_owned(),
-        color_hex: "#3B5BDB".to_owned(),
-        sort_order: 0,
-    });
-    let _ = graph.add_area(Area {
-        id: 2,
-        name: "Personal".to_owned(),
-        color_hex: "#0F7A5A".to_owned(),
-        sort_order: 1,
-    });
-
-    let mut p1 = Project::new(10, "Ecclesia Time Planner", ProjectMode::Parallel);
-    p1.area_id = Some(1);
-    p1.color_hex = "#3B5BDB".to_owned();
-    p1.review_interval_days = 7;
-    p1.last_reviewed_date = Some(today.to_tuple());
-    let _ = graph.add_project(p1);
-
-    let mut p2 = Project::new(20, "Zero-Knowledge Security", ProjectMode::Sequential);
-    p2.area_id = Some(1);
-    p2.color_hex = "#0F7A5A".to_owned();
-    p2.review_interval_days = 7;
-    let _ = graph.add_project(p2);
-
-    let mut p3 = Project::new(30, "Daily Rhythms", ProjectMode::SingleActions);
-    p3.area_id = Some(2);
-    p3.color_hex = "#B3903F".to_owned();
-    let _ = graph.add_project(p3);
-
-    let mut t1 = RichTask::new(1, "Design horological clock dial & 6-theme tokens");
-    t1.project_id = Some(10);
-    t1.priority = Priority::P1;
-    t1.energy = EnergyLevel::High;
-    t1.estimate_minutes = Some(75);
-    t1.do_date = Some(today.to_tuple());
-    t1.bucket = DayBucket::Morning;
-    t1.tags = vec!["design".to_owned(), "ui".to_owned()];
-    t1.status = TaskStatus::Completed;
-    let _ = graph.add_task(t1);
-
-    let mut t2 = RichTask::new(2, "Verify zero-knowledge BIP-39 & HKDF key vectors");
-    t2.project_id = Some(20);
-    t2.priority = Priority::P1;
-    t2.energy = EnergyLevel::High;
-    t2.estimate_minutes = Some(60);
-    t2.do_date = Some(today.to_tuple());
-    t2.hard_deadline = Some(today.to_tuple());
-    t2.bucket = DayBucket::Morning;
-    t2.tags = vec!["security".to_owned(), "crypto".to_owned()];
-    t2.status = TaskStatus::Active;
-    t2.checklist = vec![
-        ChecklistItem {
-            id: 201,
-            title: "Validate 24-word BIP-39 mnemonic checksum".to_owned(),
-            completed: true,
-        },
-        ChecklistItem {
-            id: 202,
-            title: "Verify HKDF-SHA256 vault & sync subkey separation".to_owned(),
-            completed: false,
-        },
-        ChecklistItem {
-            id: 203,
-            title: "Confirm zero plaintext bytes in vault.ecbin".to_owned(),
-            completed: false,
-        },
-    ];
-    let _ = graph.add_task(t2);
-
-    let mut t3 = RichTask::new(3, "Review RFC 5545 DST spring-forward edge cases");
-    t3.project_id = Some(10);
-    t3.priority = Priority::P2;
-    t3.energy = EnergyLevel::Medium;
-    t3.estimate_minutes = Some(45);
-    t3.do_date = Some(today.to_tuple());
-    t3.bucket = DayBucket::Afternoon;
-    t3.tags = vec!["temporal".to_owned()];
-    t3.status = TaskStatus::Active;
-    t3.checklist = vec![
-        ChecklistItem {
-            id: 301,
-            title: "Verify America/New_York spring gap transition".to_owned(),
-            completed: true,
-        },
-        ChecklistItem {
-            id: 302,
-            title: "Check Europe/London fall fold & Lord Howe 30m shift".to_owned(),
-            completed: false,
-        },
-    ];
-    let _ = graph.add_task(t3);
-
-    let mut t4 = RichTask::new(4, "Evening shutdown ritual & 40-day reading streak");
-    t4.project_id = Some(30);
-    t4.priority = Priority::P3;
-    t4.energy = EnergyLevel::Low;
-    t4.estimate_minutes = Some(30);
-    t4.do_date = Some(today.to_tuple());
-    t4.bucket = DayBucket::Evening;
-    t4.tags = vec!["habits".to_owned()];
-    t4.status = TaskStatus::Active;
-    let _ = graph.add_task(t4);
-
-    let mut t5 = RichTask::new(5, "Audit public GitHub PADMÉ bucket padding");
-    t5.project_id = Some(20);
-    t5.priority = Priority::P2;
-    t5.energy = EnergyLevel::Medium;
-    t5.estimate_minutes = Some(40);
-    t5.tags = vec!["sync".to_owned(), "security".to_owned()];
-    t5.status = TaskStatus::Active;
-    let _ = graph.add_task(t5);
-
-    graph
-}
-
-fn build_initial_time_blocks() -> Vec<TimeBlock> {
-    vec![
-        TimeBlock {
-            id: 1,
-            title: "Morning Deep Work: Horological UI".to_owned(),
-            start_minute: 9 * 60,
-            end_minute: 10 * 60 + 15,
-            task_id: Some(1),
-            calendar_set: "Engineering".to_owned(),
-            buffer_before_min: 0,
-            buffer_after_min: 15,
-            color_hex: "#3B5BDB".to_owned(),
-        },
-        TimeBlock {
-            id: 2,
-            title: "Crypto & ECSP v1 Security Audit".to_owned(),
-            start_minute: 10 * 60 + 30,
-            end_minute: 11 * 60 + 30,
-            task_id: Some(2),
-            calendar_set: "Engineering".to_owned(),
-            buffer_before_min: 0,
-            buffer_after_min: 10,
-            color_hex: "#0F7A5A".to_owned(),
-        },
-        TimeBlock {
-            id: 3,
-            title: "DST & Recurrence Verification".to_owned(),
-            start_minute: 14 * 60,
-            end_minute: 14 * 60 + 45,
-            task_id: Some(3),
-            calendar_set: "Engineering".to_owned(),
-            buffer_before_min: 5,
-            buffer_after_min: 5,
-            color_hex: "#2C8FB8".to_owned(),
-        },
-        TimeBlock {
-            id: 4,
-            title: "Evening Shutdown & Reading".to_owned(),
-            start_minute: 20 * 60 + 30,
-            end_minute: 21 * 60,
-            task_id: Some(4),
-            calendar_set: "Personal".to_owned(),
-            buffer_before_min: 0,
-            buffer_after_min: 0,
-            color_hex: "#B3903F".to_owned(),
-        },
-    ]
-}
-
-fn build_initial_focus_logs(now: AbsoluteInstant) -> Vec<FocusSessionLog> {
-    vec![
-        FocusSessionLog {
-            task_id: Some(1),
-            intention: "Refine 6-theme contrast tokens".to_owned(),
-            reflection: "Clean flow, zero interruptions".to_owned(),
-            distraction_tags: Vec::new(),
-            planned_ms: 25 * 60 * 1000,
-            actual_ms: 25 * 60 * 1000,
-            overtime_ms: 0,
-            completed_at: now,
-            garden_species: GardenSpecies::OliveTree,
-        },
-        FocusSessionLog {
-            task_id: Some(2),
-            intention: "Verify AEAD CBOR AAD tamper suite".to_owned(),
-            reflection: "All 11 KAT vectors passed".to_owned(),
-            distraction_tags: vec!["email".to_owned()],
-            planned_ms: 50 * 60 * 1000,
-            actual_ms: 52 * 60 * 1000,
-            overtime_ms: 2 * 60 * 1000,
-            completed_at: now,
-            garden_species: GardenSpecies::CathedralArch,
-        },
-    ]
-}
-
-fn build_initial_multi_timers() -> MultiTimerBoard {
-    let mut board = MultiTimerBoard::new();
-    let presets = TimerPresetLibrary::built_in();
-    for preset in presets.presets().iter().take(3) {
-        let _ = board.add_from_preset(preset);
+/// First non-skipped occurrence date on or after `from_iso`.
+#[must_use]
+pub(crate) fn day_on_or_after(rem: &ReminderItem, from_iso: &str) -> Option<String> {
+    let mut cand = candidate_date(rem, from_iso)?;
+    let mut guard = 0_u32;
+    while rem.skips.iter().any(|s| s == &cand) && guard < 400 {
+        cand = candidate_date(rem, &add_days_iso(&cand, 1))?;
+        guard += 1;
     }
-    let _ = board.add_timer(
-        "Deep Stretch",
-        Duration::from_secs(10 * 60),
-        TimerColor::Cobalt,
-    );
-    board
+    Some(cand)
 }
 
-fn build_initial_routine() -> RoutineRunner {
-    let chain = RoutineChain::new("Morning Clarity Routine")
-        .with_step(RoutineStep::new(
-            "Hydrate & Sunlight",
-            Duration::from_secs(120),
-            AdvanceMode::Auto,
-            CueKind::Chime,
-        ))
-        .with_step(RoutineStep::new(
-            "Mobility & Stretch",
-            Duration::from_secs(300),
-            AdvanceMode::Auto,
-            CueKind::VoicePrompt,
-        ))
-        .with_step(RoutineStep::new(
-            "Review Today's 3 Priorities",
-            Duration::from_secs(300),
-            AdvanceMode::Manual,
-            CueKind::Chime,
-        ))
-        .with_linked_habit(1);
-    RoutineRunner::try_new(&chain).expect("non-empty initial routine chain")
+/// UTC milliseconds when `rem` occurs on `day_iso`.
+#[must_use]
+pub(crate) fn reminder_occurrence_ms(rem: &ReminderItem, day_iso: &str) -> i64 {
+    local_date_time_ms(day_iso, &rem.time_hm)
 }
 
-fn build_initial_alarms() -> Vec<AlarmSpec> {
-    vec![
-        AlarmSpec {
-            id: 1,
-            label: "Morning Rise (Math Mission)".to_owned(),
-            time_of_day: TimeOfDay::try_new(6, 30).expect("06:30 is valid"),
-            repeat_weekdays: WeekdaySet::WEEKDAYS,
-            skip_next_date: None,
-            crescendo_secs: 45,
-            snooze_minutes: 9,
-            max_snoozes: 3,
-            wake_check_minutes: Some(5),
-            mission: DismissalMission::Math {
-                difficulty: MathDifficulty::Medium,
-            },
-            enabled: true,
-        },
-        AlarmSpec {
-            id: 2,
-            label: "Evening Wind-Down".to_owned(),
-            time_of_day: TimeOfDay::try_new(21, 45).expect("21:45 is valid"),
-            repeat_weekdays: WeekdaySet::EVERY_DAY,
-            skip_next_date: None,
-            crescendo_secs: 20,
-            snooze_minutes: 10,
-            max_snoozes: 2,
-            wake_check_minutes: None,
-            mission: DismissalMission::Standard,
-            enabled: true,
-        },
-    ]
+/// Next upcoming occurrence date of `rem` relative to `now_ms`.
+#[must_use]
+pub(crate) fn reminder_next_day(rem: &ReminderItem, now_ms: i64) -> Option<String> {
+    if !rem.repeat.repeats() {
+        return Some(rem.date.clone());
+    }
+    let today = today_iso_at(now_ms);
+    let d = day_on_or_after(rem, &today)?;
+    if rem.kind.is_annual() {
+        return Some(d);
+    }
+    let dur_mins = i64::from(rem.duration_min.unwrap_or(0).max(1));
+    let end = reminder_occurrence_ms(rem, &d) + dur_mins * 60_000;
+    if now_ms >= end {
+        day_on_or_after(rem, &add_days_iso(&d, 1))
+    } else {
+        Some(d)
+    }
 }
 
-fn build_initial_reminders(now: AbsoluteInstant) -> Vec<EventReminder> {
-    let now_ms = now.utc_ms();
-    let hour_ms = 3_600_000_i64;
-    let day_ms = 86_400_000_i64;
-    vec![
-        EventReminder {
-            id: 41,
-            event_name: "Weekly Architecture & Sync Review".to_owned(),
-            notes: "Walk through local-first milestone priorities and open action items."
-                .to_owned(),
-            scheduled_utc_ms: now_ms.saturating_add(3 * hour_ms + 30 * 60_000),
-            lead_alert_minutes: 15,
-            category: "Meeting".to_owned(),
-            acknowledged: false,
-            snoozed_until_utc_ms: None,
-            created_utc_ms: now_ms.saturating_sub(2 * hour_ms),
-        },
-        EventReminder {
-            id: 42,
-            event_name: "Quarterly Release Freeze".to_owned(),
-            notes: "Final verification pass and installer sign-off.".to_owned(),
-            scheduled_utc_ms: now_ms.saturating_add(3 * day_ms + 5 * hour_ms),
-            lead_alert_minutes: 60,
-            category: "Deadline".to_owned(),
-            acknowledged: false,
-            snoozed_until_utc_ms: None,
-            created_utc_ms: now_ms.saturating_sub(day_ms),
-        },
-    ]
+fn rule_lead_days(rule: &NoticeRule) -> i64 {
+    match rule.unit {
+        NoticeUnit::Days => i64::from(rule.amount),
+        NoticeUnit::Weeks => i64::from(rule.amount) * 7,
+        _ => 0,
+    }
 }
 
-fn build_initial_milestones() -> Vec<Milestone> {
-    let start = CalendarDate::try_new(2026, 10, 1).expect("valid start date");
-    let launch = CalendarDate::try_new(2027, 3, 15).expect("valid launch date");
-    let origin = CalendarDate::try_new(2026, 8, 12).expect("valid origin date");
-    vec![
-        Milestone::try_countdown(
-            1,
-            "Ecclesia 1.0 Public Release",
-            start,
-            launch,
-            DayCountMode::WorkdaysOnly,
-        )
-        .expect("valid countdown milestone"),
-        Milestone::try_countup(
-            2,
-            "Zero-Distraction Mornings",
-            origin,
-            DayCountMode::CalendarDays,
-            Some(120),
-        )
-        .expect("valid countup milestone"),
-    ]
+fn rule_lead_ms(rule: &NoticeRule) -> i64 {
+    match rule.unit {
+        NoticeUnit::Minutes => i64::from(rule.amount) * 60_000,
+        NoticeUnit::Hours => i64::from(rule.amount) * 3_600_000,
+        NoticeUnit::After => -i64::from(rule.amount) * 60_000,
+        _ => 0,
+    }
 }
 
-fn build_initial_habits(today: NaiveDay) -> HabitTracker {
-    let mut tracker = HabitTracker::new();
-    let start = today.add_days(-18);
-    let end = start.add_days(39);
+/// Resolves a `NoticeUnit::Custom` calendar date against an occurrence day.
+///
+/// For annual / yearly reminders (`Birthday`, `Anniversary`, `RepeatRule::Yearly`),
+/// maps the chosen `(month, day)` onto the occurrence year (wrapping to `occ_year - 1`
+/// when a Nov/Dec notification precedes a Jan/Feb milestone) and clamps to valid days in month.
+#[must_use]
+pub(crate) fn resolve_custom_notice_date(
+    rem: &ReminderItem,
+    occ_day: &str,
+    custom_date: &str,
+) -> String {
+    if (rem.kind.is_annual() || rem.repeat == RepeatRule::Yearly)
+        && let Some(occ) = parse_iso_date(occ_day)
+        && let Some(cd) = parse_iso_date(custom_date)
+    {
+        let target_year = if occ.month <= 2 && cd.month >= 11 {
+            occ.year - 1
+        } else {
+            occ.year
+        };
+        let clamped_day = cd.day.clamp(1, days_in_month(target_year, cd.month));
+        return format!("{target_year:04}-{:02}-{clamped_day:02}", cd.month);
+    }
+    custom_date.to_owned()
+}
 
-    let h1 = Habit {
-        id: 1,
-        title: "Morning Deep Work (40-Day Challenge)".to_owned(),
-        kind: HabitKind::Timed { target_minutes: 50 },
-        schedule: HabitSchedule::Daily,
-        start_date: start,
-        end_date: Some(end),
-        grace_days_per_week: 1,
-        color_hex: "#3B5BDB".to_owned(),
-        linked_routine_id: None,
-    };
-    let _ = tracker.add_habit(h1);
-
-    let h2 = Habit {
-        id: 2,
-        title: "Hydration".to_owned(),
-        kind: HabitKind::Count {
-            target: 8,
-            unit: "glasses".to_owned(),
-        },
-        schedule: HabitSchedule::Daily,
-        start_date: start,
-        end_date: None,
-        grace_days_per_week: 0,
-        color_hex: "#2C8FB8".to_owned(),
-        linked_routine_id: None,
-    };
-    let _ = tracker.add_habit(h2);
-
-    let h3 = Habit {
-        id: 3,
-        title: "Evening Reading".to_owned(),
-        kind: HabitKind::Check,
-        schedule: HabitSchedule::Daily,
-        start_date: start,
-        end_date: None,
-        grace_days_per_week: 0,
-        color_hex: "#0F7A5A".to_owned(),
-        linked_routine_id: None,
-    };
-    let _ = tracker.add_habit(h3);
-
-    for offset in 1..=14 {
-        let d = today.add_days(-offset);
-        if offset != 6 {
-            let _ = tracker.log_entry(1, d, 50, None);
+/// Computes the exact alert instant (UTC ms) for `(rem, day_iso, rule)`.
+#[must_use]
+pub(crate) fn reminder_alert_instant_ms(
+    rem: &ReminderItem,
+    day_iso: &str,
+    rule: &NoticeRule,
+) -> i64 {
+    match rule.unit {
+        NoticeUnit::Custom => {
+            let raw_date = rule.custom_date.as_deref().unwrap_or(day_iso);
+            let fire_day = resolve_custom_notice_date(rem, day_iso, raw_date);
+            local_date_time_ms(&fire_day, &rule.time_hm)
         }
-        let _ = tracker.log_entry(2, d, 8, None);
-        if offset != 9 {
-            let _ = tracker.log_entry(3, d, 1, None);
+        NoticeUnit::Days | NoticeUnit::Weeks | NoticeUnit::On => {
+            let fire_day = add_days_iso(day_iso, -rule_lead_days(rule));
+            local_date_time_ms(&fire_day, &rule.time_hm)
+        }
+        NoticeUnit::At | NoticeUnit::Minutes | NoticeUnit::Hours | NoticeUnit::After => {
+            reminder_occurrence_ms(rem, day_iso) - rule_lead_ms(rule)
         }
     }
-    let _ = tracker.log_entry(2, today, 5, None);
-    tracker
 }
 
-fn build_initial_time_logs(now: AbsoluteInstant) -> Vec<TimeLogEntry> {
-    let base = now.utc_ms() - 4 * 3_600_000;
-    vec![
-        TimeLogEntry {
-            id: 1,
-            task_id: Some(1),
-            project_id: Some(10),
-            tags: vec!["design".to_owned(), "ui".to_owned()],
-            start_utc_ms: base,
-            end_utc_ms: base + 75 * 60_000,
-            billable_cents_per_hour: Some(12_000),
-            source: TimeLogSource::Pomodoro,
-            notes: "Horological dial contrast tokens".to_owned(),
-            billable: true,
-            client_id: Some(1),
-            ..TimeLogEntry::default()
-        },
-        TimeLogEntry {
-            id: 2,
-            task_id: Some(2),
-            project_id: Some(20),
-            tags: vec!["security".to_owned(), "crypto".to_owned()],
-            start_utc_ms: base + 90 * 60_000,
-            end_utc_ms: base + 142 * 60_000,
-            billable_cents_per_hour: Some(15_000),
-            source: TimeLogSource::Pomodoro,
-            notes: "BIP-39 & HKDF key vector audit".to_owned(),
-            billable: true,
-            client_id: Some(2),
-            ..TimeLogEntry::default()
-        },
-        TimeLogEntry {
-            id: 3,
-            task_id: Some(3),
-            project_id: Some(10),
-            tags: vec!["temporal".to_owned()],
-            start_utc_ms: base + 160 * 60_000,
-            end_utc_ms: base + 200 * 60_000,
-            billable_cents_per_hour: None,
-            source: TimeLogSource::Manual,
-            notes: "RFC 5545 DST verification".to_owned(),
-            billable: false,
-            client_id: Some(1),
-            ..TimeLogEntry::default()
-        },
-    ]
+/// Finds the next notification `(fire_ms, target_day)` after `after_ms` for one `rule`.
+#[must_use]
+pub(crate) fn reminder_next_notice(
+    rem: &ReminderItem,
+    rule: &NoticeRule,
+    after_ms: i64,
+) -> Option<(i64, String)> {
+    if rule.unit == NoticeUnit::Custom {
+        if rem.kind.is_annual() || rem.repeat == RepeatRule::Yearly {
+            let mut from = today_iso_at(after_ms);
+            for _ in 0..3 {
+                let target = day_on_or_after(rem, &from)?;
+                let ms = reminder_alert_instant_ms(rem, &target, rule);
+                if ms > after_ms {
+                    return Some((ms, target));
+                }
+                from = add_days_iso(&target, 1);
+            }
+            return None;
+        }
+        let d = rule.custom_date.as_deref().unwrap_or(&rem.date);
+        let ms = local_date_time_ms(d, &rule.time_hm);
+        return (ms > after_ms).then(|| (ms, rem.date.clone()));
+    }
+    let shifted_day = today_iso_at(after_ms + rule_lead_ms(rule));
+    let from = add_days_iso(&shifted_day, rule_lead_days(rule));
+    let mut target = day_on_or_after(rem, &from)?;
+    if reminder_alert_instant_ms(rem, &target, rule) <= after_ms {
+        target = day_on_or_after(rem, &add_days_iso(&target, 1))?;
+    }
+    let fire_ms = reminder_alert_instant_ms(rem, &target, rule);
+    Some((fire_ms, target))
 }
 
-fn build_initial_work_favorites() -> Vec<WorkFavorite> {
-    vec![
-        WorkFavorite {
-            id: 1,
-            label: "Ecclesia Engineering".to_owned(),
-            task_id: Some(1),
-            project_id: Some(10),
-            client_id: Some(1),
-            tags: vec!["engineering".to_owned()],
-            billable: true,
-            billable_cents_per_hour: Some(12_000),
-        },
-        WorkFavorite {
-            id: 2,
-            label: "Security Audit".to_owned(),
-            task_id: Some(2),
-            project_id: Some(20),
-            client_id: Some(2),
-            tags: vec!["security".to_owned()],
-            billable: true,
-            billable_cents_per_hour: Some(15_000),
-        },
-        WorkFavorite {
-            id: 3,
-            label: "Daily Admin & Planning".to_owned(),
+/// Returns all upcoming notices for `rem` sorted chronologically: `(fire_ms, target_day, label, is_snooze)`.
+#[must_use]
+pub(crate) fn reminder_due_notices(
+    rem: &ReminderItem,
+    now_ms: i64,
+) -> Vec<(i64, String, String, bool)> {
+    let after = if rem.cursor_ms > 0 {
+        rem.cursor_ms
+    } else {
+        now_ms.min(reminder_occurrence_ms(rem, &rem.date) - 1)
+    };
+    let rules = if rem.rules.is_empty() {
+        vec![NoticeRule::at()]
+    } else {
+        rem.rules.clone()
+    };
+    let mut out = Vec::new();
+    for r in &rules {
+        if let Some((ms, target)) = reminder_next_notice(rem, r, after) {
+            out.push((ms, target, r.label(rem.kind), false));
+        }
+    }
+    if let Some(snooze_ms) = rem.snooze_at_ms
+        && snooze_ms > 0
+    {
+        let target = rem
+            .snooze_day
+            .clone()
+            .or_else(|| reminder_next_day(rem, now_ms))
+            .unwrap_or_else(|| rem.date.clone());
+        out.push((snooze_ms, target, "Snoozed".to_owned(), true));
+    }
+    out.sort_by_key(|(ms, _, _, _)| *ms);
+    out
+}
+
+/// Live relative countdown text matching prototype `timeToReminder`.
+#[must_use]
+pub(crate) fn time_to_reminder(
+    rem: &ReminderItem,
+    day_iso: &str,
+    now_ms: i64,
+    exact: bool,
+) -> String {
+    let occ_ms = reminder_occurrence_ms(rem, day_iso);
+    let diff = occ_ms - now_ms;
+    let today = today_iso_at(now_ms);
+    let days_left = day_diff_iso(day_iso, &today);
+
+    if rem.kind.is_annual() && days_left == 0 {
+        return "Today".to_owned();
+    }
+    if diff <= 0 {
+        let dur_ms = i64::from(rem.duration_min.unwrap_or(0)) * 60_000;
+        if rem.kind == ReminderType::Event && diff > -dur_ms {
+            return "In progress".to_owned();
+        }
+        if rem.kind == ReminderType::Task {
+            return if days_left < 0 {
+                format!("{}d overdue", days_left.abs())
+            } else {
+                "Overdue".to_owned()
+            };
+        }
+        if diff > -60_000 {
+            return "Due now".to_owned();
+        }
+        return if rem.kind == ReminderType::Event {
+            "Ended".to_owned()
+        } else {
+            "Passed".to_owned()
+        };
+    }
+    if exact {
+        let total_secs = (diff + 999) / 1_000;
+        let d = total_secs / 86_400;
+        let rem_ms = (total_secs % 86_400) * 1_000;
+        if d > 0 {
+            return format!("{d}d {}", format_clock_ms(rem_ms, true));
+        }
+        return format_clock_ms(rem_ms, true);
+    }
+    if days_left > 0 {
+        let unit = if days_left == 1 { " day" } else { " days" };
+        let tail = match rem.kind {
+            ReminderType::Birthday => " to birthday",
+            ReminderType::Anniversary => " to anniversary",
+            ReminderType::Event => " to event",
+            ReminderType::Task => " left",
+            ReminderType::Alarm => " to alarm",
+            ReminderType::Reminder => " to go",
+        };
+        return format!("{days_left}{unit}{tail}");
+    }
+    let ceil_ms = ((diff + 999) / 1_000) * 1_000;
+    format_clock_ms(ceil_ms, true)
+}
+
+/// Secondary detail line for a reminder (separated with ` | `, zero centered dots or em dashes).
+#[must_use]
+pub(crate) fn reminder_detail(rem: &ReminderItem, day_iso: &str, h24: bool) -> String {
+    if rem.kind.is_annual() {
+        let mut parts = Vec::new();
+        if let Some(y) = rem.year
+            && let Some(d) = parse_iso_date(day_iso)
+        {
+            let years = d.year - y;
+            if years > 0 {
+                if rem.kind == ReminderType::Birthday {
+                    parts.push(format!("Turns {years}"));
+                } else {
+                    parts.push(format!("{years} year{}", if years == 1 { "" } else { "s" }));
+                }
+            }
+        }
+        parts.push("Yearly".to_owned());
+        return parts.join(" | ");
+    }
+
+    let mut parts = Vec::new();
+    let start_min = parse_hm(&rem.time_hm);
+    let mut time_part = format_time_of_day(start_min, h24);
+    if let Some(dur) = rem.duration_min
+        && dur > 0
+        && let Some(sm) = start_min
+    {
+        let end_min = (sm + dur) % 1440;
+        time_part.push_str(&format!(" to {}", format_time_of_day(Some(end_min), h24)));
+    }
+    parts.push(time_part);
+    if !rem.location.trim().is_empty() {
+        parts.push(rem.location.trim().to_owned());
+    }
+    if rem.repeat.repeats() {
+        parts.push(rem.repeat.label().to_owned());
+    }
+    parts.join(" | ")
+}
+
+/// Returns active reminders occurring on `day_iso`, sorted by time of day.
+#[must_use]
+pub(crate) fn reminders_for_day(
+    reminders: &[ReminderItem],
+    tasks: &[TaskItem],
+    day_iso: &str,
+) -> Vec<ReminderItem> {
+    let mut list: Vec<ReminderItem> = reminders
+        .iter()
+        .filter(|r| {
+            !reminder_is_done(r, tasks) && day_on_or_after(r, day_iso).as_deref() == Some(day_iso)
+        })
+        .cloned()
+        .collect();
+    list.sort_by(|a, b| a.time_hm.cmp(&b.time_hm));
+    list
+}
+
+/// Returns up to 3 unique project tones for scheduled tasks on `day_iso`.
+#[must_use]
+pub(crate) fn day_project_dots(store: AppStore, day_iso: &str) -> Vec<ProjectTone> {
+    let mut seen = BTreeSet::new();
+    let mut tones = Vec::new();
+    for task in store.planned_tasks(day_iso) {
+        if seen.insert(task.project_id.clone()) {
+            tones.push(store.project_by_id(&task.project_id).tone);
+            if tones.len() == 3 {
+                break;
+            }
+        }
+    }
+    tones
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_task_parser_extracts_date_time_and_duration() {
+        let parsed = parse_quick_task(
+            "Review draft tomorrow at 2pm for 45m",
+            "2026-12-15",
+            "writing",
+        )
+        .expect("parse quick task");
+        assert_eq!(parsed.title, "Review draft");
+        assert_eq!(parsed.start_min, Some(14 * 60));
+        assert_eq!(parsed.len_min, 45);
+        assert_eq!(parsed.project_id, "writing");
+    }
+
+    #[test]
+    fn seed_snapshot_matches_v3_prototype_counts() {
+        let snap = seed_snapshot("2026-12-15", 1_797_339_600_000);
+        assert_eq!(snap.projects.len(), 4);
+        assert_eq!(snap.habits.len(), 3);
+        assert_eq!(snap.reminders.len(), 7);
+        assert_eq!(snap.timers.len(), 2);
+        assert_eq!(snap.world_cities.len(), 4);
+        assert_eq!(snap.logs.len(), 21);
+        let today_planned: Vec<_> = snap
+            .tasks
+            .iter()
+            .filter(|t| t.day == "2026-12-15" && t.start_min.is_some())
+            .collect();
+        let today_backlog: Vec<_> = snap
+            .tasks
+            .iter()
+            .filter(|t| t.day == "2026-12-15" && t.start_min.is_none())
+            .collect();
+        assert_eq!(today_planned.len(), 7);
+        assert_eq!(today_backlog.len(), 5);
+    }
+
+    #[test]
+    fn custom_annual_notifications_and_hm_parsing() {
+        assert_eq!(parse_hm("09:00"), Some(9 * 60));
+        assert_eq!(parse_hm("14:30"), Some(14 * 60 + 30));
+        assert_eq!(parse_hm("2:30 PM"), Some(14 * 60 + 30));
+        assert_eq!(parse_hm("12:00 AM"), Some(0));
+        assert_eq!(parse_hm("12:15 pm"), Some(12 * 60 + 15));
+        assert_eq!(parse_hm("13:00 PM"), None);
+
+        let bday = ReminderItem {
+            id: "b1".to_owned(),
+            kind: ReminderType::Birthday,
+            title: "Alex".to_owned(),
+            date: "2000-04-03".to_owned(),
+            time_hm: "00:00".to_owned(),
+            duration_min: None,
+            location: String::new(),
+            year: Some(1995),
+            repeat: RepeatRule::Yearly,
+            rules: vec![NoticeRule::custom("2027-03-25", "14:30")],
+            done: false,
             task_id: None,
-            project_id: Some(30),
-            client_id: None,
-            tags: vec!["admin".to_owned()],
-            billable: false,
-            billable_cents_per_hour: None,
-        },
-    ]
-}
-
-fn build_initial_leaves(today: NaiveDay) -> Vec<LeaveEntry> {
-    let holiday = today.add_days(14);
-    vec![LeaveEntry {
-        id: 1,
-        kind: LeaveKind::PublicHoliday,
-        start_day: holiday,
-        end_day: holiday,
-        day_fraction_bps: 10_000,
-        note: "Regional Public Holiday".to_owned(),
-    }]
-}
-
-fn build_initial_clients() -> Vec<Client> {
-    vec![
-        Client {
-            id: 1,
-            name: "Ecclesia Studio".to_owned(),
-            currency: CurrencyCode::Usd,
-            default_rate_cents_per_hour: Some(12_000),
-            billing_email: "billing@ecclesia.local".to_owned(),
-            billing_address: "Local Encrypted Vault Client #1".to_owned(),
-            rounding_rule: RoundingRule::default(),
-            archived: false,
-        },
-        Client {
-            id: 2,
-            name: "Meridian Security".to_owned(),
-            currency: CurrencyCode::Usd,
-            default_rate_cents_per_hour: Some(15_000),
-            billing_email: "ap@meridian.local".to_owned(),
-            billing_address: "Local Encrypted Vault Client #2".to_owned(),
-            rounding_rule: RoundingRule::default(),
-            archived: false,
-        },
-    ]
-}
-
-fn build_initial_project_billing() -> Vec<ProjectBillingConfig> {
-    vec![
-        ProjectBillingConfig {
-            project_id: 10,
-            client_id: Some(1),
-            default_billable: true,
-            billable_rate_cents_per_hour: Some(12_000),
-            cost_rate_cents_per_hour: Some(6_500),
-            budget_kind: BudgetKind::Hours,
-            budget_limit: 40,
-            alert_threshold_pct: 80,
-        },
-        ProjectBillingConfig {
-            project_id: 20,
-            client_id: Some(2),
-            default_billable: true,
-            billable_rate_cents_per_hour: Some(15_000),
-            cost_rate_cents_per_hour: Some(7_500),
-            budget_kind: BudgetKind::FixedFeeCents,
-            budget_limit: 450_000,
-            alert_threshold_pct: 80,
-        },
-        ProjectBillingConfig {
-            project_id: 30,
-            client_id: None,
-            default_billable: false,
-            billable_rate_cents_per_hour: None,
-            cost_rate_cents_per_hour: None,
-            budget_kind: BudgetKind::Hours,
-            budget_limit: 0,
-            alert_threshold_pct: 80,
-        },
-    ]
-}
-
-fn build_initial_tag_modifiers() -> Vec<TagModifierRule> {
-    vec![
-        TagModifierRule {
-            tag: "overtime".to_owned(),
-            modifier: TagModifier::RateMultiplierBps(15_000),
-        },
-        TagModifierRule {
-            tag: "callout".to_owned(),
-            modifier: TagModifier::FlatCents(5_000),
-        },
-    ]
-}
-
-fn build_initial_expenses(today: NaiveDay) -> Vec<ExpenseEntry> {
-    vec![ExpenseEntry {
-        id: 1,
-        project_id: Some(10),
-        client_id: Some(1),
-        day: today,
-        category: "Software".to_owned(),
-        description: "Hardware Security Key & Build Signing".to_owned(),
-        amount_cents: 12_500,
-        currency: CurrencyCode::Usd,
-        billable: true,
-        invoiced_ref: None,
-    }]
-}
-
-fn build_initial_activity_rules() -> Vec<ActivityRule> {
-    vec![
-        ActivityRule {
-            id: 1,
-            name: "Rust & Code IDE".to_owned(),
-            app_contains: Some("code".to_owned()),
-            title_contains: None,
-            category: ActivityCategoryKind::Productive,
-            project_id: Some(10),
-            tags: vec!["engineering".to_owned()],
-            priority: 20,
-        },
-        ActivityRule {
-            id: 2,
-            name: "Terminal & Build Shell".to_owned(),
-            app_contains: Some("terminal".to_owned()),
-            title_contains: None,
-            category: ActivityCategoryKind::Productive,
-            project_id: Some(10),
-            tags: vec!["dev".to_owned()],
-            priority: 15,
-        },
-        ActivityRule {
-            id: 3,
-            name: "Security Docs & Specs".to_owned(),
-            app_contains: None,
-            title_contains: Some("security".to_owned()),
-            category: ActivityCategoryKind::Productive,
-            project_id: Some(20),
-            tags: vec!["security".to_owned()],
-            priority: 10,
-        },
-    ]
+            skips: Vec::new(),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: 0,
+        };
+        assert_eq!(
+            resolve_custom_notice_date(&bday, "2027-04-03", "2026-03-25"),
+            "2027-03-25"
+        );
+        // Leap-year clamping for Feb 29 on non-leap year 2027
+        assert_eq!(
+            resolve_custom_notice_date(&bday, "2027-04-03", "2024-02-29"),
+            "2027-02-28"
+        );
+        // Cross-year wrap: Jan 5 birthday with Dec 28 notification fires in preceding Dec
+        let jan_bday = ReminderItem {
+            date: "2000-01-05".to_owned(),
+            ..bday.clone()
+        };
+        assert_eq!(
+            resolve_custom_notice_date(&jan_bday, "2027-01-05", "2026-12-28"),
+            "2026-12-28"
+        );
+        let next = reminder_next_notice(&bday, &bday.rules[0], 1_797_339_600_000)
+            .expect("annual custom notice should resolve");
+        assert_eq!(next.1, "2027-04-03");
+        assert_eq!(today_iso_at(next.0), "2027-03-25");
+        assert_eq!(local_hm_at(next.0), "14:30");
+    }
 }

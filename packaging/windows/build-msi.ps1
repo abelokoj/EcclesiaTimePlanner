@@ -8,7 +8,7 @@ built into Windows, so no external installer toolkit is required on developer ma
 
 Follows EcclesiaPDF's Windows Installer 5.0 Single Package Authoring architecture (ALLUSERS=2, MSIINSTALLPERUSER=1
 default, Page Count=500, Word Count Summary=2, Registry Root=-1) with a native 13-dialog interactive wizard UI:
-  - WelcomeDialog: branded intro with the Braun Swiss Chronometer emblem.
+  - WelcomeDialog: branded intro with the Ecclesia Time Planner World Clock emblem.
   - ScopeDialog: choose "Install just for me (Current User)" (default, %LOCALAPPDATA%\Programs\EcclesiaTimePlanner,
     no UAC) or "Install for all users on this computer (Administrator)" (%ProgramFiles%\EcclesiaTimePlanner, UAC).
   - FolderDialog + BrowseDialog: edit or browse to any target directory (DirectoryCombo, DirectoryList, PathEdit,
@@ -526,13 +526,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "makecab failed ($LASTEXITCODE)" }
     $cab = Join-Path $work 'product.cab'
 
-    # Branded wizard bitmaps & icons rendered from our Braun Swiss Chronometer default icon.
+    # Branded wizard bitmaps & icons rendered from our World Clock (Numbered) default icon.
     $bannerSidePath   = Join-Path $work 'BannerSide.bmp'
     $topBannerPath    = Join-Path $work 'TopBanner.bmp'
     $upIcoPath        = Join-Path $work 'UpIco.ico'
     $newFolderIcoPath = Join-Path $work 'NewFolderIco.ico'
     $appIconPath      = Join-Path $root 'packaging/windows/ecclesia-time-planner.ico'
-    $srcTilePath      = Join-Path $root 'crates/ecclesia-time-platform/assets/icons/tile/paper-chronometer.png'
+    $srcTilePath      = Join-Path $root 'crates/ecclesia-time-platform/assets/icons/tile/world-clock-numbered.png'
     $iconRgba         = if (Test-Path $srcTilePath) { Read-PngRgba ([IO.File]::ReadAllBytes($srcTilePath)) } else { $null }
     $appIcon32Path    = Join-Path $work 'AppIcon32.ico'
     New-BannerSideBmp $bannerSidePath $iconRgba

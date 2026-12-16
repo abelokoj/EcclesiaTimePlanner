@@ -1,1242 +1,1486 @@
-//! Today workspace screen: live NLP Quick-Add, Things 3 Morning / Afternoon /
-//! This Evening slate, Structured 24-hour Visual Day Timeline, Radial Day Dial,
-//! Daily Capacity Budget, and Morning Ritual / Evening Shutdown summaries.
+//! Today workspace screen: 2-column v3 planner layout with weekly day strip,
+//! vertical scheduled timeline with free-gap & overlap indicators, illustrated
+//! Focus Scene Card, unscheduled Pending Tasks panel, and Mini Habits toggle list.
 
-use ecclesia_temporal::{
-    RecurrenceRule, RecurrenceUnit, instant_to_local,
-    nlp::{ParsedTaskInput, TaskPriority, parse_task_input},
-    rrule::QuotaPeriod,
-};
-use ecclesia_time_core::{
-    CapacityStatus, ConflictScope, DayBucket, FreeGap, MINUTES_PER_DAY, Priority, RichTask,
-    TaskGraph, TaskStatus, TimeBlock, Weekday, build_evening_shutdown, build_morning_planning,
-    compute_daily_capacity, detect_conflicts, find_free_gaps,
-};
+use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::features::tasks::{format_deadline_tuple, parse_deadline_input};
-use crate::state::{AppStore, to_civil_date};
+use crate::state::{
+    AppStore, DialogKind, NavSection, TaskItem, add_days_iso, day_of_month, day_project_dots,
+    format_clock_ms, format_duration_min, format_long_date_with_year, format_short_date,
+    format_time_of_day, min_now_at, monday_of_iso, week_days_iso, weekday_long, weekday_short,
+};
 use crate::ui::{
-    clock_faces::radial_day_dial,
     controls::{
-        BadgeTone, ButtonTone, TaskRowSpec, ec_badge, ec_button, ec_card, ec_input, ec_pill_tab,
-        ec_progress_bar, ec_task_row,
+        checkbox_circle, count_pill, dark_pill_button, dot_badge, empty_state, icon_button,
+        page_header, panel_card, primary_button, section_head, subtle_button,
     },
-    format_clock_hm, format_minute_clock,
-    icons::{IconKind, icon},
-    theme::radius,
+    icons::{IconKind, icon, icon_with_tick, play_icon_filled, tickmark_glyph},
+    theme::{radius, rgb_alpha},
 };
 
-/// Active daily ritual drawer selection on the Today header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RitualView {
-    None,
-    Morning,
-    Evening,
-}
-
-/// Renders the primary Today workspace screen.
-pub(crate) fn today_view(store: AppStore) -> impl IntoElement {
-    let active_ritual = signal(RitualView::None);
-
-    view()
-        .w_full()
-        .gap(px(20.0))
-        .child(today_header(store, active_ritual))
-        .child(ritual_summary_drawer(store, active_ritual))
-        .child(nlp_quick_add_card(store))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_start()
-                .gap(px(20.0))
-                .child(today_slate_column(store))
-                .child(timeline_and_dial_column(store)),
-        )
-}
-
-fn today_header(store: AppStore, active_ritual: Signal<RitualView>) -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .child(
-            view()
-                .gap(px(4.0))
-                .child(
-                    text("Today")
-                        .text_size(crate::ui::fpx(28.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(move || store.theme.get().palette().ink),
-                )
-                .child(
-                    text(move || {
-                        let day = store.today.get();
-                        format!("{} | {day}", weekday_label(day.weekday()))
-                    })
-                    .text_size(crate::ui::fpx(13.5))
-                    .tabular_nums()
-                    .text_color(move || store.theme.get().palette().ink_55),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
-                .child(dynamic(move || {
-                    let today = store.today.get();
-                    let graph = store.task_graph.get();
-                    let blocks = store.time_blocks.get();
-                    let cap = store.daily_capacity_min.get();
-                    let morning =
-                        build_morning_planning(today, &graph, &blocks, cap, 7 * 60, 22 * 60);
-                    let evening = build_evening_shutdown(today, &graph, &blocks);
-                    let evening_total =
-                        evening.completed_task_ids.len() + evening.unfinished_today_task_ids.len();
-
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(ec_badge(
-                            store.theme,
-                            BadgeTone::Neutral,
-                            format!(
-                                "Morning Ritual | {} ready | {} blocks",
-                                morning.available_task_count, morning.scheduled_blocks
-                            ),
-                        ))
-                        .child(ec_badge(
-                            store.theme,
-                            if evening.unfinished_today_task_ids.is_empty() && evening_total > 0 {
-                                BadgeTone::Success
-                            } else {
-                                BadgeTone::Accent
-                            },
-                            format!(
-                                "Evening Shutdown | {}/{} done",
-                                evening.completed_task_ids.len(),
-                                evening_total
-                            ),
-                        ))
-                }))
-                .child(ec_pill_tab(
-                    store.theme,
-                    "Morning Ritual",
-                    move || active_ritual.get() == RitualView::Morning,
-                    move || {
-                        active_ritual.update(|cur| {
-                            *cur = if *cur == RitualView::Morning {
-                                RitualView::None
-                            } else {
-                                RitualView::Morning
-                            };
-                        });
-                    },
-                ))
-                .child(ec_pill_tab(
-                    store.theme,
-                    "Evening Shutdown",
-                    move || active_ritual.get() == RitualView::Evening,
-                    move || {
-                        active_ritual.update(|cur| {
-                            *cur = if *cur == RitualView::Evening {
-                                RitualView::None
-                            } else {
-                                RitualView::Evening
-                            };
-                        });
-                    },
-                )),
-        )
-}
-
-fn ritual_summary_drawer(store: AppStore, active_ritual: Signal<RitualView>) -> impl IntoElement {
-    dynamic(move || match active_ritual.get() {
-        RitualView::None => view(),
-        RitualView::Morning => {
-            let today = store.today.get();
-            let graph = store.task_graph.get();
-            let blocks = store.time_blocks.get();
-            let cap = store.daily_capacity_min.get();
-            let summary = build_morning_planning(today, &graph, &blocks, cap, 7 * 60, 22 * 60);
-
-            let top_titles: Vec<String> = summary
-                .suggested_top_task_ids
-                .iter()
-                .filter_map(|id| graph.task(*id).map(|t| t.title.clone()))
-                .collect();
-
-            ec_card(store.theme)
-                .w_full()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            text("Morning Planning Ritual")
-                                .text_size(crate::ui::fpx(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || store.theme.get().palette().ink),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(ec_badge(
-                                    store.theme,
-                                    BadgeTone::Accent,
-                                    format!("{} available", summary.available_task_count),
-                                ))
-                                .child(ec_badge(
-                                    store.theme,
-                                    BadgeTone::Neutral,
-                                    format!("{} free gaps", summary.free_gaps.len()),
-                                ))
-                                .child(ec_badge(
-                                    store.theme,
-                                    if summary.conflicts.is_empty() {
-                                        BadgeTone::Success
-                                    } else {
-                                        BadgeTone::Danger
-                                    },
-                                    if summary.conflicts.is_empty() {
-                                        "0 conflicts".to_owned()
-                                    } else {
-                                        format!("{} conflicts", summary.conflicts.len())
-                                    },
-                                )),
-                        ),
-                )
-                .child(
-                    text(if top_titles.is_empty() {
-                        "Your slate is clear. Capture top priorities with quick-add below."
-                            .to_owned()
-                    } else {
-                        format!("Suggested focus: {}", top_titles.join(" | "))
-                    })
-                    .text_size(crate::ui::fpx(13.0))
-                    .text_color(move || store.theme.get().palette().ink_70),
-                )
-        }
-        RitualView::Evening => {
-            let today = store.today.get();
-            let graph = store.task_graph.get();
-            let blocks = store.time_blocks.get();
-            let summary = build_evening_shutdown(today, &graph, &blocks);
-            let pct = (summary.completion_rate * 100.0).round() as u32;
-
-            ec_card(store.theme)
-                .w_full()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            text("Evening Shutdown Ritual")
-                                .text_size(crate::ui::fpx(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || store.theme.get().palette().ink),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(ec_badge(
-                                    store.theme,
-                                    BadgeTone::Success,
-                                    format!("{} completed", summary.completed_task_ids.len()),
-                                ))
-                                .child(ec_badge(
-                                    store.theme,
-                                    if summary.unfinished_today_task_ids.is_empty() {
-                                        BadgeTone::Success
-                                    } else {
-                                        BadgeTone::Neutral
-                                    },
-                                    format!(
-                                        "{} remaining",
-                                        summary.unfinished_today_task_ids.len()
-                                    ),
-                                ))
-                                .child(ec_badge(
-                                    store.theme,
-                                    BadgeTone::Accent,
-                                    format!(
-                                        "{pct}% | {}m / {}m",
-                                        summary.completed_minutes, summary.planned_minutes
-                                    ),
-                                )),
-                        ),
-                )
-                .child(
-                    text(summary.reflection_prompt)
-                        .text_size(crate::ui::fpx(13.0))
-                        .text_color(move || store.theme.get().palette().ink_70),
-                )
-        }
-    })
-}
-
-fn nlp_quick_add_card(store: AppStore) -> impl IntoElement {
-    let deadline_draft = signal(String::new());
+/// Renders the primary v3 Today workspace screen.
+pub(crate) fn render(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
 
-    ec_card(theme)
-        .w_full()
-        .gap(px(12.0))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.0))
-                .child(view().flex_1().min_w(px(240.0)).child(ec_input(
-                    theme,
-                    "Add task with natural language (e.g. Review sermon every fri 9am !p1 #work ~30m)",
-                    store.quick_add_text,
-                    move |submitted: &str| {
-                        let dl = deadline_draft.get_untracked();
-                        submit_quick_add(store, submitted, &dl);
-                        let _ = deadline_draft.try_set(String::new());
-                    },
-                )))
-                .child(view().w(px(184.0)).child(ec_input(
-                    theme,
-                    "Deadline (YYYY-MM-DD)",
-                    deadline_draft,
-                    move |_| {
-                        let raw = store.quick_add_text.get_untracked();
-                        let dl = deadline_draft.get_untracked();
-                        submit_quick_add(store, &raw, &dl);
-                        let _ = deadline_draft.try_set(String::new());
-                    },
-                )))
-                .child(ec_button(
-                    theme,
-                    ButtonTone::Primary,
-                    "Add",
-                    move || {
-                        let raw = store.quick_add_text.get_untracked();
-                        let dl = deadline_draft.get_untracked();
-                        submit_quick_add(store, &raw, &dl);
-                        let _ = deadline_draft.try_set(String::new());
-                    },
-                )),
-        )
-        .child(dynamic(move || {
-            let raw = store.quick_add_text.get();
-            let dl_raw = deadline_draft.get();
-            let today = store.today.get();
-            let parsed_dl = parse_deadline_input(&dl_raw, today);
-            if raw.trim().is_empty() && dl_raw.trim().is_empty() {
-                return view().flex_row().items_center().gap(px(8.0)).child(
-                    text("Live parser recognizes !p1–p4, #project, @context, ~30m, 9am..10am, recurrence, and optional YYYY-MM-DD deadline.")
-                        .text_size(crate::ui::fpx(12.0))
-                        .text_color(move || theme.get().palette().ink_55),
-                );
-            }
-
-            let parsed = parse_task_input(&raw, to_civil_date(today));
-            let mut pills = view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0));
-
-            if !parsed.clean_title.is_empty() {
-                pills = pills.child(ec_badge(
-                    theme,
-                    BadgeTone::Neutral,
-                    format!("Title: {}", parsed.clean_title),
-                ));
-            }
-            if let Some(dl) = parsed_dl {
-                pills = pills.child(ec_badge(
-                    theme,
-                    if dl <= today.to_tuple() {
-                        BadgeTone::Danger
-                    } else {
-                        BadgeTone::Accent
-                    },
-                    format!("Deadline: {}", format_deadline_tuple(dl)),
-                ));
-            } else if !dl_raw.trim().is_empty() {
-                pills = pills.child(ec_badge(
-                    theme,
-                    BadgeTone::Danger,
-                    "Deadline format: YYYY-MM-DD, tomorrow, or +3d",
-                ));
-            }
-            if let Some(prio) = parsed.priority {
-                let mapped = map_nlp_priority(prio);
-                let tone = if mapped == Priority::P1 {
-                    BadgeTone::Danger
-                } else {
-                    BadgeTone::Accent
-                };
-                pills = pills.child(ec_badge(
-                    store.theme,
-                    tone,
-                    format!("Priority: {}", mapped.badge()),
-                ));
-            }
-            if let Some(est) = parsed.estimate_minutes {
-                pills = pills.child(ec_badge(
-                    store.theme,
-                    BadgeTone::Accent,
-                    format!("Estimate: {}", format_duration_compact(est)),
-                ));
-            }
-            if let Some(project) = parsed.project.as_ref() {
-                pills = pills.child(ec_badge(
-                    store.theme,
-                    BadgeTone::Success,
-                    format!("Project: #{project}"),
-                ));
-            }
-            if let Some(due) = parsed.due_date {
-                pills = pills.child(ec_badge(
-                    store.theme,
-                    BadgeTone::Neutral,
-                    format!("Due: {due}"),
-                ));
-            }
-            if let Some(range) = parsed.time_range {
-                let use_24h = store.use_24h_clock.get();
-                let label = match range.end {
-                    Some(end) => {
-                        format!(
-                            "Time: {}–{}",
-                            format_clock_hm(range.start.hour, range.start.minute, use_24h),
-                            format_clock_hm(end.hour, end.minute, use_24h)
-                        )
-                    }
-                    None => format!(
-                        "Time: {}",
-                        format_clock_hm(range.start.hour, range.start.minute, use_24h)
-                    ),
-                };
-                pills = pills.child(ec_badge(store.theme, BadgeTone::Accent, label));
-            }
-            if let Some(rule) = parsed.recurrence.as_ref() {
-                pills = pills.child(ec_badge(
-                    store.theme,
-                    BadgeTone::Accent,
-                    format!("Recurrence: {}", format_recurrence(rule)),
-                ));
-            }
-            for ctx in &parsed.contexts {
-                pills = pills.child(ec_badge(
-                    store.theme,
-                    BadgeTone::Neutral,
-                    format!("@{ctx}"),
-                ));
-            }
-
-            pills
-        }))
-}
-
-fn submit_quick_add(store: AppStore, raw: &str, deadline_raw: &str) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-
-    let today = store.today.get_untracked();
-    let parsed = parse_task_input(trimmed, to_civil_date(today));
-    let explicit_deadline = parse_deadline_input(deadline_raw, today);
-    let title = if parsed.clean_title.trim().is_empty() {
-        trimmed.to_owned()
-    } else {
-        parsed.clean_title.clone()
+    let day_heading = move || -> SharedString {
+        let day = store.selected_day.get();
+        let today = store.today.get();
+        if day == today {
+            "Today".into()
+        } else if day == add_days_iso(&today, 1) {
+            "Tomorrow".into()
+        } else if day == add_days_iso(&today, -1) {
+            "Yesterday".into()
+        } else {
+            weekday_long(&day).into()
+        }
     };
 
-    let task_id = store.alloc_id();
-    let mut task = RichTask::new(task_id, title.clone());
-    task.status = TaskStatus::Active;
-    task.priority = parsed
-        .priority
-        .map(map_nlp_priority)
-        .unwrap_or(Priority::P4);
-    task.estimate_minutes = parsed
-        .estimate_minutes
-        .map(|mins| u16::try_from(mins).unwrap_or(u16::MAX))
-        .or(Some(30));
-    task.hard_deadline = explicit_deadline;
-    task.do_date = parsed
-        .due_date
-        .map(|d| (d.year, d.month, d.day))
-        .or_else(|| Some(today.to_tuple()));
-    task.bucket = infer_bucket_from_parsed(&parsed);
-
-    for ctx in &parsed.contexts {
-        if !task.has_tag(ctx) {
-            task.tags.push(ctx.clone());
-        }
-    }
-
-    let mut matched_project_title = None::<String>;
-    store.task_graph.update(|graph| {
-        if let Some(proj_name) = parsed.project.as_deref() {
-            let found = graph
-                .projects()
-                .find(|p| {
-                    p.title.eq_ignore_ascii_case(proj_name)
-                        || p.title
-                            .to_ascii_lowercase()
-                            .contains(&proj_name.to_ascii_lowercase())
-                })
-                .map(|p| (p.id, p.title.clone()));
-            if let Some((pid, ptitle)) = found {
-                task.project_id = Some(pid);
-                matched_project_title = Some(ptitle);
-            } else if !task.has_tag(proj_name) {
-                task.tags.push(proj_name.to_owned());
-            }
-        }
-        let _ = graph.add_task(task);
-    });
-
-    // If a wall-clock time was parsed for today, mirror it onto the 24h Visual Day Timeline.
-    let is_for_today = parsed
-        .due_date
-        .is_none_or(|d| (d.year, d.month, d.day) == today.to_tuple());
-    if is_for_today && let Some(range) = parsed.time_range {
-        let start_minute = range.start.minutes_since_midnight();
-        let fallback_len = parsed
-            .estimate_minutes
-            .map(|m| u16::try_from(m).unwrap_or(60))
-            .unwrap_or(30)
-            .max(15);
-        let end_minute = range
-            .end
-            .map(|e| e.minutes_since_midnight())
-            .unwrap_or_else(|| start_minute.saturating_add(fallback_len))
-            .min(MINUTES_PER_DAY);
-        if start_minute < end_minute {
-            let block_id = store.alloc_id();
-            let calendar_set = matched_project_title
-                .or_else(|| parsed.project.clone())
-                .unwrap_or_else(|| "Today".to_owned());
-            store.time_blocks.update(|blocks| {
-                blocks.push(TimeBlock {
-                    id: block_id,
-                    title: title.clone(),
-                    start_minute,
-                    end_minute,
-                    task_id: Some(task_id),
-                    calendar_set,
-                    buffer_before_min: 0,
-                    buffer_after_min: 0,
-                    color_hex: String::new(),
-                });
-                blocks.sort_by_key(|b| (b.start_minute, b.end_minute, b.id));
-            });
-        }
-    }
-
-    store.quick_add_text.set(String::new());
-}
-
-fn today_slate_column(store: AppStore) -> impl IntoElement {
-    ec_card(store.theme)
-        .flex_1()
-        .min_w(px(360.0))
-        .gap(px(16.0))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon(IconKind::CheckSquare, 17.0, move || {
-                            store.theme.get().palette().accent
-                        }))
-                        .child(
-                            text("Today's Slate")
-                                .text_size(crate::ui::fpx(17.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || store.theme.get().palette().ink),
-                        ),
-                )
-                .child(dynamic(move || {
-                    let today = store.today.get().to_tuple();
-                    let graph = store.task_graph.get();
-                    let blocks = store.time_blocks.get();
-                    let (done_min, total_min, done_count, total_count) =
-                        summarize_today_tasks(&graph, &blocks, today);
-                    let tone = if total_min > 0 && done_min >= total_min {
-                        BadgeTone::Success
-                    } else {
-                        BadgeTone::Accent
-                    };
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(ec_badge(
-                            store.theme,
-                            BadgeTone::Neutral,
-                            format!("{done_count}/{total_count}"),
-                        ))
-                        .child(ec_badge(
-                            store.theme,
-                            tone,
-                            format!("{done_min}m / {total_min}m planned"),
-                        ))
-                })),
-        )
-        .child(dynamic(move || {
-            let today = store.today.get().to_tuple();
-            let graph = store.task_graph.get();
-            let blocks = store.time_blocks.get();
-
-            let mut container = view().w_full().gap(px(18.0));
-            for bucket in [DayBucket::Morning, DayBucket::Afternoon, DayBucket::Evening] {
-                container = container.child(bucket_section(store, &graph, &blocks, today, bucket));
-            }
-            container
-        }))
-}
-
-fn bucket_section(
-    store: AppStore,
-    graph: &TaskGraph,
-    blocks: &[TimeBlock],
-    today: (i32, u8, u8),
-    bucket: DayBucket,
-) -> View {
-    let mut bucket_tasks: Vec<&RichTask> = graph
-        .tasks()
-        .filter(|task| {
-            task.status != TaskStatus::Dropped
-                && task.bucket == bucket
-                && is_task_for_today(task, blocks, today)
+    let date_picker_btn = button()
+        .accessibility_label("Choose date")
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.open_dialog(DialogKind::GoToDate))
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
         })
-        .collect();
-
-    bucket_tasks.sort_by_key(|t| {
-        (
-            t.status == TaskStatus::Completed,
-            t.priority,
-            t.sort_order,
-            t.id,
+        .child(
+            text(move || format_long_date_with_year(&store.selected_day.get()))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(move || theme.get().palette().muted),
         )
-    });
+        .child(icon(IconKind::ChevronDown, 14.0, move || {
+            theme.get().palette().muted
+        }))
+        .into_element();
 
-    let bucket_minutes: u32 = bucket_tasks
-        .iter()
-        .map(|t| u32::from(t.estimate_minutes.unwrap_or(0)))
-        .fold(0_u32, u32::saturating_add);
-
-    let mut section = view().w_full().gap(px(8.0)).child(
-        view()
-            .w_full()
-            .pb(px(6.0))
-            .border_b_1()
-            .border_color(move || store.theme.get().palette().line)
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(
-                text(bucket.label())
-                    .text_size(crate::ui::fpx(14.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || store.theme.get().palette().ink),
-            )
-            .child(
-                text(format!(
-                    "{} tasks | {}m",
-                    bucket_tasks.len(),
-                    bucket_minutes
-                ))
-                .text_size(crate::ui::fpx(11.5))
-                .tabular_nums()
-                .text_color(move || store.theme.get().palette().ink_55),
-            ),
-    );
-
-    if bucket_tasks.is_empty() {
-        section = section.child(
-            view()
-                .w_full()
-                .px(px(12.0))
-                .py(px(10.0))
-                .rounded(px(radius::WELL))
-                .bg(move || store.theme.get().palette().well.opacity(0.6))
-                .child(
-                    text("Open slate: no tasks scheduled in this window.")
-                        .text_size(crate::ui::fpx(12.5))
-                        .text_color(move || store.theme.get().palette().ink_55),
-                ),
-        );
-        return section;
-    }
-
-    let use_24h = store.use_24h_clock.get();
-    for task in bucket_tasks {
-        let task_id = task.id;
-        let time_slot = blocks.iter().find(|b| b.task_id == Some(task_id)).map(|b| {
-            SharedString::from(format!(
-                "{}–{}",
-                format_minute_clock(b.start_minute, use_24h),
-                format_minute_clock(b.end_minute, use_24h)
-            ))
+    let new_task_btn = primary_button(theme, Some(IconKind::Plus), "New task", move || {
+        store.open_dialog(DialogKind::Task {
+            task_id: None,
+            day: store.selected_day.get_untracked(),
+            start_min: None,
+            len_min: 30,
+            schedule_mode: false,
         });
-        let project_label = match task.hard_deadline {
-            Some(dl) => format!(
-                "{} | Due {}",
-                resolve_project_label(graph, task),
-                format_deadline_tuple(dl)
-            ),
-            None => resolve_project_label(graph, task),
-        };
-
-        section = section.child(ec_task_row(
-            store.theme,
-            TaskRowSpec {
-                title: task.title.clone().into(),
-                time_slot,
-                project: project_label.into(),
-                priority: task.priority,
-                estimate_minutes: task.estimate_minutes.unwrap_or(0),
-            },
-            move || {
-                store.task_graph.with(|g| {
-                    g.task(task_id)
-                        .is_some_and(|t| t.status == TaskStatus::Completed)
-                })
-            },
-            move || toggle_task_completion(store, task_id),
-        ));
-    }
-
-    section
-}
-
-fn timeline_and_dial_column(store: AppStore) -> impl IntoElement {
-    let now_minute = move || {
-        let local = instant_to_local(store.clock_now.get());
-        u16::from(local.hour) * 60 + u16::from(local.minute)
-    };
+    });
 
     view()
-        .flex_1()
-        .min_w(px(360.0))
-        .gap(px(20.0))
+        .w_full()
+        .child(page_header(
+            theme,
+            day_heading,
+            Some(date_picker_btn),
+            new_task_btn,
+        ))
         .child(
-            ec_card(store.theme)
+            view()
                 .w_full()
-                .gap(px(16.0))
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(icon(IconKind::Clock, 17.0, move || {
-                                    store.theme.get().palette().accent
-                                }))
-                                .child(
-                                    text("24-Hour Day Dial")
-                                        .text_size(crate::ui::fpx(17.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || store.theme.get().palette().ink),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(ec_badge(store.theme, BadgeTone::Accent, move || {
-                                    let local = instant_to_local(store.clock_now.get());
-                                    format!(
-                                        "Now {}",
-                                        format_clock_hm(
-                                            local.hour,
-                                            local.minute,
-                                            store.use_24h_clock.get()
-                                        )
-                                    )
-                                }))
-                                .child(dynamic(move || {
-                                    let blocks = store.time_blocks.get();
-                                    let conflicts =
-                                        detect_conflicts(&blocks, ConflictScope::IncludeBuffers);
-                                    if conflicts.is_empty() {
-                                        view().child(ec_badge(
-                                            store.theme,
-                                            BadgeTone::Success,
-                                            "0 conflicts",
-                                        ))
-                                    } else {
-                                        view().child(ec_badge(
-                                            store.theme,
-                                            BadgeTone::Danger,
-                                            format!("{} conflict(s)", conflicts.len()),
-                                        ))
-                                    }
-                                })),
-                        ),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(20.0))
-                        .child(radial_day_dial(
-                            store.theme,
-                            store.time_blocks,
-                            now_minute,
-                            168.0,
-                        ))
-                        .child(daily_capacity_panel(store)),
-                ),
+                .flex_row()
+                .items_start()
+                .gap(px(24.0))
+                .child(agenda_panel(store))
+                .child(side_column(store)),
         )
-        .child(visual_day_timeline_card(store))
 }
 
-fn daily_capacity_panel(store: AppStore) -> impl IntoElement {
-    dynamic(move || {
-        let blocks = store.time_blocks.get();
-        let cap = store.daily_capacity_min.get();
-        let budget = compute_daily_capacity(&blocks, cap);
-        let fraction = if budget.capacity_minutes == 0 {
-            0.0
-        } else {
-            (budget.planned_minutes as f32) / (budget.capacity_minutes as f32)
-        };
-        let bar_tone = match budget.status {
-            CapacityStatus::UnderCapacity => BadgeTone::Accent,
-            CapacityStatus::AtCapacity => BadgeTone::Success,
-            CapacityStatus::Overbooked => BadgeTone::Danger,
-        };
-        let status_label = match budget.status {
-            CapacityStatus::UnderCapacity => {
-                format!(
-                    "{} remaining",
-                    format_duration_compact(budget.remaining_minutes)
-                )
-            }
-            CapacityStatus::AtCapacity => "At daily capacity".to_owned(),
-            CapacityStatus::Overbooked => {
-                format!(
-                    "Overbooked by {}",
-                    format_duration_compact(budget.overbooked_minutes)
-                )
-            }
-        };
+fn agenda_panel(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
 
-        let mut panel = view()
-            .flex_1()
-            .min_w(px(180.0))
-            .gap(px(10.0))
-            .child(
-                text("Daily Capacity Budget")
-                    .text_size(crate::ui::fpx(14.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || store.theme.get().palette().ink),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_baseline()
-                    .gap(px(6.0))
+    let planned_meta = view()
+        .border_l_1()
+        .border_color(move || theme.get().palette().line)
+        .pl(px(11.0))
+        .child(
+            text(move || {
+                let day = store.selected_day.get();
+                let total_min: u32 = store
+                    .planned_tasks(&day)
+                    .iter()
+                    .map(|t| u32::from(t.len_min))
+                    .sum();
+                format!("{} planned", format_duration_min(total_min))
+            })
+            .text_size(px(12.0))
+            .tabular_nums()
+            .text_color(move || theme.get().palette().muted),
+        )
+        .into_element();
+
+    let week_steps = view()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(icon_button(
+            theme,
+            IconKind::ChevronLeft,
+            16.0,
+            "Previous week",
+            true,
+            move || {
+                let next = add_days_iso(&store.selected_day.get_untracked(), -7);
+                store.selected_day.set(next);
+            },
+        ))
+        .child(icon_button(
+            theme,
+            IconKind::ChevronRight,
+            16.0,
+            "Next week",
+            true,
+            move || {
+                let next = add_days_iso(&store.selected_day.get_untracked(), 7);
+                store.selected_day.set(next);
+            },
+        ))
+        .into_element();
+
+    panel_card(theme)
+        .flex_1()
+        .min_w(px(0.0))
+        .px(px(23.0))
+        .py(px(20.0))
+        .child(section_head(
+            theme,
+            "Schedule",
+            Some(planned_meta),
+            Some(week_steps),
+        ))
+        .child(week_strip(store))
+        .child(timeline(store))
+}
+
+fn week_strip(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    dynamic(move || {
+        let selected = store.selected_day.get();
+        let today = store.today.get();
+        let mon = monday_of_iso(&selected);
+        let dates = week_days_iso(&mon);
+        // Track task mutations so project indicator dots stay live.
+        store.tasks.with(|_| {});
+
+        let mut row = view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .pt(px(17.0))
+            .pb(px(20.0))
+            .mb(px(22.0))
+            .border_b_1()
+            .border_color(move || theme.get().palette().line);
+
+        for d in dates {
+            let is_chosen = d == selected;
+            let is_today = d == today;
+            let dots = day_project_dots(store, &d);
+            let label = format_long_date_with_year(&d);
+            let wd = weekday_short(&d);
+            let dom = day_of_month(&d).to_string();
+            let click_day = d.clone();
+
+            let mut dots_row = view()
+                .h(px(6.0))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(3.0));
+            for tone in dots {
+                dots_row =
+                    dots_row.child(view().w(px(5.0)).h(px(5.0)).rounded(px(radius::PILL)).bg(
+                        move || {
+                            if is_chosen {
+                                theme.get().palette().on.opacity(0.84)
+                            } else {
+                                tone.tone()
+                            }
+                        },
+                    ));
+            }
+
+            row = row.child(
+                button()
+                    .accessibility_label(label)
+                    .selected(is_chosen)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || store.selected_day.set(click_day.clone()))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .py(px(10.0))
+                    .rounded(px(radius::BLOCK))
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_chosen {
+                            p.accent
+                        } else {
+                            p.panel.opacity(0.0)
+                        }
+                    })
+                    .hover(move |s| {
+                        s.bg(move || {
+                            let p = theme.get().palette();
+                            if is_chosen { p.accent } else { p.well }
+                        })
+                    })
+                    .focus_visible(move |s| {
+                        s.outline(px(2.0))
+                            .outline_color(move || theme.get().palette().accent)
+                    })
                     .child(
-                        text(format_duration_compact(budget.planned_minutes))
-                            .text_size(crate::ui::fpx(24.0))
-                            .font_weight(FontWeight::BOLD)
-                            .tabular_nums()
-                            .text_color(move || store.theme.get().palette().ink),
+                        text(wd)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || {
+                                let p = theme.get().palette();
+                                if is_chosen {
+                                    p.on
+                                } else if is_today {
+                                    p.accent
+                                } else {
+                                    p.muted
+                                }
+                            }),
                     )
                     .child(
-                        text(format!(
-                            "/ {} cap",
-                            format_duration_compact(budget.capacity_minutes)
-                        ))
-                        .text_size(crate::ui::fpx(13.0))
-                        .tabular_nums()
-                        .text_color(move || store.theme.get().palette().ink_55),
-                    ),
-            )
-            .child(ec_progress_bar(store.theme, move || fraction, bar_tone))
-            .child(
-                text(status_label)
-                    .text_size(crate::ui::fpx(12.0))
-                    .tabular_nums()
-                    .text_color(move || store.theme.get().palette().ink_70),
+                        text(dom)
+                            .text_size(px(19.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || {
+                                let p = theme.get().palette();
+                                if is_chosen {
+                                    p.on
+                                } else if is_today {
+                                    p.accent
+                                } else {
+                                    p.ink
+                                }
+                            }),
+                    )
+                    .child(dots_row),
             );
-
-        if let Some(warning) = budget.warning {
-            panel = panel.child(ec_badge(store.theme, BadgeTone::Danger, warning));
         }
-
-        panel
+        row
     })
 }
 
-/// Unified chronological timeline item pairing scheduled blocks with open free gaps.
-enum TimelineEntry {
-    Block {
-        block: TimeBlock,
-        has_conflict: bool,
-    },
-    Gap(FreeGap),
-}
+fn timeline(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
 
-fn visual_day_timeline_card(store: AppStore) -> impl IntoElement {
-    ec_card(store.theme)
-        .w_full()
-        .gap(px(14.0))
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    text("Visual Day Timeline")
-                        .text_size(crate::ui::fpx(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || store.theme.get().palette().ink),
-                )
-                .child(dynamic(move || {
-                    let blocks = store.time_blocks.get();
-                    let gaps =
-                        find_free_gaps(&blocks, 7 * 60, 22 * 60, 15, ConflictScope::IncludeBuffers);
-                    view().child(ec_badge(
-                        store.theme,
-                        BadgeTone::Neutral,
-                        format!("{} blocks | {} free gaps", blocks.len(), gaps.len()),
-                    ))
-                })),
-        )
-        .child(dynamic(move || {
-            let blocks = store.time_blocks.get();
-            let conflicts = detect_conflicts(&blocks, ConflictScope::IncludeBuffers);
-            let gaps = find_free_gaps(&blocks, 7 * 60, 22 * 60, 15, ConflictScope::IncludeBuffers);
+    dynamic(move || {
+        let day = store.selected_day.get();
+        let today = store.today.get();
+        let now_min = min_now_at(store.now_ms.get());
+        let h24 = store.settings.with(|s| s.h24);
+        let events = store.planned_tasks(&day);
 
-            let mut entries: Vec<(u16, u8, TimelineEntry)> =
-                Vec::with_capacity(blocks.len() + gaps.len());
-            for block in blocks {
-                let has_conflict = conflicts
-                    .iter()
-                    .any(|c| c.first_block_id == block.id || c.second_block_id == block.id);
-                entries.push((
-                    block.start_minute,
-                    0,
-                    TimelineEntry::Block {
-                        block,
-                        has_conflict,
-                    },
+        let mut col = view().w_full();
+
+        if events.is_empty() {
+            col = col.child(empty_state(
+                theme,
+                store.tickmark_style,
+                "Open day",
+                "Schedule a task or drop one here.",
+            ));
+        } else {
+            let count = events.len();
+            for (idx, task) in events.iter().enumerate() {
+                let start = task.start_min.unwrap_or(0);
+                let end = start.saturating_add(task.len_min);
+                let is_now = task.day == today && !task.done && now_min >= start && now_min < end;
+                let is_first = idx == 0;
+                let is_last = idx + 1 == count;
+                let next_task = events.get(idx + 1);
+                let gap_min: i32 = next_task.map_or(0, |nxt| {
+                    i32::from(nxt.start_min.unwrap_or(0))
+                        - i32::from(start)
+                        - i32::from(task.len_min)
+                });
+                let has_gap_row = next_task.is_some() && !(0..30).contains(&gap_min);
+
+                col = col.child(timeline_slot(
+                    store,
+                    task.clone(),
+                    h24,
+                    is_now,
+                    is_first,
+                    is_last && !has_gap_row,
+                    idx > 0,
                 ));
-            }
-            for gap in gaps {
-                entries.push((gap.start_minute, 1, TimelineEntry::Gap(gap)));
-            }
-            entries.sort_by_key(|(start, kind, _)| (*start, *kind));
 
-            let mut list = view().w_full().gap(px(8.0));
-            if entries.is_empty() {
-                list = list.child(
-                    text("No time blocks scheduled yet. Add a time range like 14:00..15:30 above.")
-                        .text_size(crate::ui::fpx(13.0))
-                        .text_color(move || store.theme.get().palette().ink_55),
-                );
-                return list;
-            }
-
-            for (_, _, entry) in entries {
-                match entry {
-                    TimelineEntry::Block {
-                        block,
-                        has_conflict,
-                    } => {
-                        list = list.child(timeline_block_row(store, &block, has_conflict));
-                    }
-                    TimelineEntry::Gap(gap) => {
-                        list = list.child(timeline_gap_row(store, gap));
+                if next_task.is_some() {
+                    if gap_min >= 30 {
+                        let gap_u16 = (gap_min as u16).min(1440);
+                        let plan_len = gap_u16.min(60);
+                        let gap_day = day.clone();
+                        let label = format!("{} free", format_duration_min(gap_min as u32));
+                        col = col.child(gap_row(
+                            theme,
+                            IconKind::Plus,
+                            13.0,
+                            label,
+                            false,
+                            "Plan this gap",
+                            move || {
+                                store.open_dialog(DialogKind::Task {
+                                    task_id: None,
+                                    day: gap_day.clone(),
+                                    start_min: Some(end),
+                                    len_min: plan_len,
+                                    schedule_mode: true,
+                                });
+                            },
+                        ));
+                    } else if gap_min < 0 {
+                        let overlap_mins = (-gap_min) as u32;
+                        let edit_task = task.clone();
+                        let label = format!("{} overlap", format_duration_min(overlap_mins));
+                        col = col.child(gap_row(
+                            theme,
+                            IconKind::CircleAlert,
+                            14.0,
+                            label,
+                            true,
+                            "Resolve overlap",
+                            move || {
+                                store.open_dialog(DialogKind::Task {
+                                    task_id: Some(edit_task.id.clone()),
+                                    day: edit_task.day.clone(),
+                                    start_min: edit_task.start_min,
+                                    len_min: edit_task.len_min,
+                                    schedule_mode: false,
+                                });
+                            },
+                        ));
                     }
                 }
             }
-            list
-        }))
+        }
+
+        let add_day = day.clone();
+        col = col.child(
+            button()
+                .accessibility_label("Add time block")
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    let slot = store.next_free_slot(&add_day, 45);
+                    store.open_dialog(DialogKind::Task {
+                        task_id: None,
+                        day: add_day.clone(),
+                        start_min: Some(slot),
+                        len_min: 45,
+                        schedule_mode: true,
+                    });
+                })
+                .ml(px(91.0))
+                .mt(px(12.0))
+                .min_h(px(32.0))
+                .px(px(6.0))
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .rounded(px(radius::CHIP))
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(icon(IconKind::Plus, 16.0, move || {
+                    theme.get().palette().muted
+                }))
+                .child(
+                    text("Add time block")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+
+        col
+    })
 }
 
-fn timeline_block_row(store: AppStore, block: &TimeBlock, has_conflict: bool) -> View {
-    let use_24h = store.use_24h_clock.get();
-    let time_range = format!(
-        "{}–{}",
-        format_minute_clock(block.start_minute, use_24h),
-        format_minute_clock(block.end_minute, use_24h)
+fn timeline_slot(
+    store: AppStore,
+    task: TaskItem,
+    h24: bool,
+    is_now: bool,
+    is_first: bool,
+    is_last: bool,
+    pad_top: bool,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let proj = store.project_by_id(&task.project_id);
+    let tone = proj.tone;
+    let start = task.start_min.unwrap_or(0);
+    let end = start.saturating_add(task.len_min);
+    let start_label = format_time_of_day(Some(start), h24);
+    let range_meta = format!(
+        "{} - {} | {}",
+        start_label,
+        format_time_of_day(Some(end), h24),
+        proj.title
     );
-    let duration_label = format_duration_compact(u32::from(block.duration_minutes()));
-    let buffer_total = block
-        .buffer_before_min
-        .saturating_add(block.buffer_after_min);
-    let subtitle = if buffer_total > 0 {
-        format!("{} | +{}m buffer", block.calendar_set, buffer_total)
+    let dur_label = format_duration_min(u32::from(task.len_min));
+    let is_done = task.done;
+    let block_icon = if is_done {
+        IconKind::CircleCheck
     } else {
-        block.calendar_set.clone()
+        IconKind::from_name(&task.icon)
+            .or_else(|| IconKind::from_name(&proj.icon))
+            .unwrap_or(IconKind::Folder)
     };
 
-    let mut badges = view().flex_row().items_center().gap(px(6.0));
-    if has_conflict {
-        badges = badges.child(ec_badge(store.theme, BadgeTone::Danger, "Conflict"));
-    }
-    badges = badges.child(ec_badge(store.theme, BadgeTone::Accent, duration_label));
+    let edit_task = task.clone();
+    let action_id = task.id.clone();
+    let action_title = task.title.clone();
 
-    view()
-        .w_full()
-        .px(px(14.0))
-        .py(px(11.0))
-        .rounded(px(radius::WELL))
-        .bg(move || store.theme.get().palette().card)
-        .border_1()
-        .border_color(move || {
-            let p = store.theme.get().palette();
-            if has_conflict { p.danger } else { p.line }
-        })
-        .border_l(px(3.0))
-        .border_l_color(move || {
-            let p = store.theme.get().palette();
-            if has_conflict { p.danger } else { p.accent }
-        })
+    let mut title_el = text(task.title.clone())
+        .text_size(px(15.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .truncate()
+        .text_color(move || {
+            let p = theme.get().palette();
+            if is_done { p.muted } else { p.ink }
+        });
+    if is_done {
+        title_el = title_el.line_through();
+    }
+
+    let mut track = view().w(px(25.0)).flex_shrink(0.0).relative();
+    if !(is_first && is_last) {
+        let mut line = view()
+            .absolute()
+            .left(px(6.0))
+            .w(px(1.0))
+            .bg(move || theme.get().palette().line);
+        if is_first {
+            line = line.top(px(20.0)).bottom(px(0.0));
+        } else if is_last {
+            line = line
+                .top(px(if pad_top { -13.0 } else { 0.0 }))
+                .h(px(if pad_top { 35.0 } else { 22.0 }));
+        } else {
+            line = line
+                .top(px(if pad_top { -13.0 } else { 0.0 }))
+                .bottom(px(0.0));
+        }
+        track = track.child(line);
+    }
+
+    // Colored dot on track
+    track = track.child(
+        view()
+            .absolute()
+            .top(px(16.0))
+            .left(px(0.0))
+            .w(px(13.0))
+            .h(px(13.0))
+            .rounded(px(radius::PILL))
+            .items_center()
+            .justify_center()
+            .bg(move || {
+                let p = theme.get().palette();
+                if is_now { p.tint } else { p.panel }
+            })
+            .child(
+                view()
+                    .w(px(9.0))
+                    .h(px(9.0))
+                    .rounded(px(radius::PILL))
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_now { p.accent } else { tone.tone() }
+                    }),
+            ),
+    );
+
+    let mut card = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(79.0))
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(12.0))
+        .gap(px(13.0))
+        .rounded(px(radius::BLOCK))
+        .px(px(16.0))
+        .py(px(12.0))
+        .bg(move || tone.wash_for(&theme.get().palette()));
+
+    if is_now {
+        card = card.border(px(1.5)).border_color(tone.tone());
+    } else {
+        card = card
+            .border_1()
+            .border_color(move || tone.wash_for(&theme.get().palette()));
+    }
+    if is_done {
+        card = card.opacity(0.84);
+    }
+
+    let action_btn = if is_done {
+        let tid = action_id.clone();
+        button()
+            .accessibility_label(format!("Reopen {action_title}"))
+            .cursor(Cursor::Pointer)
+            .on_press(move || store.toggle_task_done(&tid))
+            .w(px(32.0))
+            .h(px(32.0))
+            .flex_shrink(0.0)
+            .items_center()
+            .justify_center()
+            .rounded(px(radius::PILL))
+            .bg(tone.tone())
+            .focus_visible(move |s| {
+                s.outline(px(2.0))
+                    .outline_color(move || theme.get().palette().accent)
+            })
+            .child(tickmark_glyph(
+                move || store.tickmark_style.get(),
+                15.0,
+                white,
+            ))
+            .into_element()
+    } else {
+        play_focus_button(store, action_id, action_title, Some(tone), 32.0).into_element()
+    };
+
+    card = card
         .child(
-            view()
+            button()
+                .accessibility_label(format!("Edit {}", edit_task.title))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.open_dialog(DialogKind::Task {
+                        task_id: Some(edit_task.id.clone()),
+                        day: edit_task.day.clone(),
+                        start_min: edit_task.start_min,
+                        len_min: edit_task.len_min,
+                        schedule_mode: false,
+                    });
+                })
                 .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
                 .child(
-                    text(time_range)
-                        .text_size(crate::ui::fpx(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .tabular_nums()
-                        .text_color(move || store.theme.get().palette().ink_70),
+                    view()
+                        .w(px(33.0))
+                        .h(px(33.0))
+                        .flex_shrink(0.0)
+                        .rounded(px(10.0))
+                        .items_center()
+                        .justify_center()
+                        .bg(move || tone.icon_box_for(&theme.get().palette()))
+                        .child(icon_with_tick(
+                            block_icon,
+                            19.0,
+                            move || tone.deep_for(&theme.get().palette()),
+                            move || store.tickmark_style.get(),
+                        )),
                 )
                 .child(
                     view()
                         .flex_1()
-                        .gap(px(2.0))
+                        .min_w(px(0.0))
+                        .gap(px(4.0))
+                        .child(title_el)
                         .child(
-                            text(block.title.clone())
-                                .text_size(crate::ui::fpx(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || store.theme.get().palette().ink),
-                        )
-                        .child(
-                            text(subtitle)
-                                .text_size(crate::ui::fpx(11.5))
+                            text(range_meta)
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::NORMAL)
                                 .tabular_nums()
-                                .text_color(move || store.theme.get().palette().ink_55),
+                                .truncate()
+                                .text_color(move || tone.deep_for(&theme.get().palette())),
                         ),
                 ),
         )
-        .child(badges)
-}
-
-fn timeline_gap_row(store: AppStore, gap: FreeGap) -> View {
-    let use_24h = store.use_24h_clock.get();
-    let window = format!(
-        "{}–{}",
-        format_minute_clock(gap.start_minute, use_24h),
-        format_minute_clock(gap.end_minute, use_24h)
-    );
-    let free_label = format!(
-        "{} free",
-        format_duration_compact(u32::from(gap.duration_minutes))
-    );
+        .child(
+            text(dur_label)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .tabular_nums()
+                .flex_shrink(0.0)
+                .text_color(move || tone.deep_for(&theme.get().palette())),
+        )
+        .child(action_btn);
 
     view()
         .w_full()
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(px(radius::WELL))
-        .bg(move || store.theme.get().palette().well.opacity(0.75))
+        .flex_row()
+        .items_stretch()
+        .pt(px(if pad_top { 13.0 } else { 0.0 }))
+        .child(
+            view().w(px(66.0)).flex_shrink(0.0).pt(px(14.0)).child(
+                text(start_label)
+                    .text_size(px(12.0))
+                    .font_weight(if is_now {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .tabular_nums()
+                    .text_color(move || {
+                        let p = theme.get().palette();
+                        if is_now { p.accent } else { p.muted }
+                    }),
+            ),
+        )
+        .child(track)
+        .child(card)
+}
+
+fn gap_row(
+    theme: Signal<crate::ui::theme::ThemeId>,
+    icon_kind: IconKind,
+    icon_px: f32,
+    label: String,
+    is_warning: bool,
+    a11y: &'static str,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_row()
+        .items_stretch()
+        .child(view().w(px(66.0)).flex_shrink(0.0))
+        .child(
+            view().w(px(25.0)).flex_shrink(0.0).relative().child(
+                view()
+                    .absolute()
+                    .left(px(6.0))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(1.0))
+                    .bg(move || theme.get().palette().line),
+            ),
+        )
+        .child(
+            button()
+                .accessibility_label(a11y)
+                .cursor(Cursor::Pointer)
+                .on_press(on_press)
+                .min_h(px(34.0))
+                .ml(px(8.0))
+                .px(px(6.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(radius::CHIP))
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .child(icon(icon_kind, icon_px, move || {
+                    let p = theme.get().palette();
+                    if is_warning { p.danger } else { p.muted }
+                }))
+                .child(
+                    text(label)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_warning { p.danger } else { p.muted }
+                        }),
+                ),
+        )
+}
+
+fn side_column(store: AppStore) -> impl IntoElement {
+    view()
+        .w(px(370.0))
+        .flex_shrink(0.0)
+        .gap(px(20.0))
+        .child(focus_scene_card(store))
+        .child(pending_tasks_panel(store))
+        .child(mini_habits_panel(store))
+}
+
+fn focus_scene_card(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+    let light_ink = rgb(0x262A21).to_hsla();
+    let scene_ink = move || {
+        if theme.get().is_dark() {
+            white()
+        } else {
+            light_ink
+        }
+    };
+
+    let countdown_text = move || -> SharedString {
+        let now = store.now_ms.get();
+        let rem = store.focus.with(|f| f.remaining_ms(now));
+        format_clock_ms(rem, false).into()
+    };
+
+    let task_label = move || -> SharedString {
+        let (mode, task_id) = store.focus.with(|f| (f.mode, f.task_id.clone()));
+        if mode != 0 {
+            return "Rest and recharge".into();
+        }
+        store
+            .task_by_id(&task_id)
+            .map_or_else(|| "Choose a task".into(), |t| t.title.into())
+    };
+
+    view()
+        .w_full()
+        .min_h(px(276.0))
+        .rounded(px(radius::PANEL))
+        .relative()
+        .overflow_hidden()
+        .bg(rgb(0xFAE6C2).to_hsla())
+        .border_1()
+        .border_color(move || {
+            if theme.get().is_dark() {
+                theme.get().palette().line
+            } else {
+                rgb_alpha(0x63380A, 0.08).to_hsla()
+            }
+        })
+        // Dynamic illustrated / photography scene background (supports slideshow loop)
+        .child(dynamic(move || {
+            image(store.active_scene.get().data_uri())
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(ResizeMode::Cover)
+                .pointer_events(PointerEvents::None)
+        }))
+        // Adaptive light/dark & photo-aware scrim overlay for crisp text contrast
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+                .bg_linear_to_b()
+                .gradient_from(move || {
+                    let dark = theme.get().is_dark();
+                    let photo = store.active_scene.get().is_photo();
+                    if dark {
+                        rgb_alpha(0x12261F, 0.91).to_hsla()
+                    } else if photo {
+                        rgb_alpha(0xFFF9ED, 0.78).to_hsla()
+                    } else {
+                        rgb_alpha(0xFFF9ED, 0.42).to_hsla()
+                    }
+                })
+                .gradient_via(move || {
+                    let dark = theme.get().is_dark();
+                    let photo = store.active_scene.get().is_photo();
+                    if dark {
+                        rgb_alpha(0x233525, 0.68).to_hsla()
+                    } else if photo {
+                        rgb_alpha(0xFFF9ED, 0.56).to_hsla()
+                    } else {
+                        rgb_alpha(0xFFF9ED, 0.08).to_hsla()
+                    }
+                })
+                .gradient_to(move || {
+                    let dark = theme.get().is_dark();
+                    let photo = store.active_scene.get().is_photo();
+                    if dark {
+                        rgb_alpha(0x132218, 0.34).to_hsla()
+                    } else if photo {
+                        rgb_alpha(0xFFF9ED, 0.24).to_hsla()
+                    } else {
+                        transparent_black()
+                    }
+                }),
+        )
+        // Foreground layout
+        .child(
+            view()
+                .relative()
+                .w_full()
+                .min_h(px(276.0))
+                .px(px(19.0))
+                .py(px(15.0))
+                .items_center()
+                .justify_between()
+                // Header row
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(icon(IconKind::Scan, 19.0, scene_ink))
+                        .child(
+                            text("Focus timer")
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(scene_ink),
+                        )
+                        .child(view().flex_1())
+                        .child(
+                            button()
+                                .accessibility_label("Previous scene")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.step_scene(false))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::CHIP))
+                                .hover(|s| s.bg(rgb_alpha(0xFFFFFF, 0.36).to_hsla()))
+                                .child(icon(IconKind::ChevronLeft, 14.0, scene_ink)),
+                        )
+                        .child(
+                            button()
+                                .accessibility_label("Scene slideshow loop")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.cycle_scene_loop_secs())
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .rounded(px(radius::PILL))
+                                .bg(move || {
+                                    let looping = store.settings.with(|s| s.scene_loop_secs > 0);
+                                    if looping {
+                                        theme.get().palette().accent
+                                    } else if theme.get().is_dark() {
+                                        rgb_alpha(0x182123, 0.45).to_hsla()
+                                    } else {
+                                        rgb_alpha(0xFFFFFF, 0.48).to_hsla()
+                                    }
+                                })
+                                .hover(|s| s.opacity(0.90))
+                                .child(icon(IconKind::RotateCcw, 12.0, move || {
+                                    if store.settings.with(|s| s.scene_loop_secs > 0) {
+                                        theme.get().palette().on
+                                    } else {
+                                        scene_ink()
+                                    }
+                                }))
+                                .child(
+                                    text(move || {
+                                        let secs = store.settings.with(|s| s.scene_loop_secs);
+                                        if secs == 0 {
+                                            SharedString::from("Loop")
+                                        } else {
+                                            SharedString::from(crate::data::format_loop_interval(
+                                                secs,
+                                            ))
+                                        }
+                                    })
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        if store.settings.with(|s| s.scene_loop_secs > 0) {
+                                            theme.get().palette().on
+                                        } else {
+                                            scene_ink()
+                                        }
+                                    }),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .accessibility_label("Next scene")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.step_scene(true))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::CHIP))
+                                .hover(|s| s.bg(rgb_alpha(0xFFFFFF, 0.36).to_hsla()))
+                                .child(icon(IconKind::ChevronRight, 14.0, scene_ink)),
+                        )
+                        .child(
+                            button()
+                                .accessibility_label("Open focus studio")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.go(NavSection::Focus))
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::CHIP))
+                                .hover(|s| s.bg(rgb_alpha(0xFFFFFF, 0.36).to_hsla()))
+                                .child(icon(IconKind::Maximize2, 16.0, scene_ink)),
+                        ),
+                )
+                // Center countdown and task picker
+                .child(
+                    view()
+                        .w_full()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            button()
+                                .accessibility_label("Set duration")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.open_dialog(DialogKind::FocusDuration))
+                                .px(px(8.0))
+                                .rounded(px(10.0))
+                                .hover(|s| s.bg(rgb_alpha(0xFFFFFF, 0.24).to_hsla()))
+                                .child(
+                                    text(countdown_text)
+                                        .text_size(px(56.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .tabular_nums()
+                                        .text_color(scene_ink),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .accessibility_label("Choose focus task")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.open_dialog(DialogKind::PickFocusTask))
+                                .max_w(px(300.0))
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(move || {
+                                    if theme.get().is_dark() {
+                                        rgb_alpha(0x182123, 0.39).to_hsla()
+                                    } else {
+                                        transparent_black()
+                                    }
+                                })
+                                .hover(|s| s.bg(rgb_alpha(0xFFFFFF, 0.28).to_hsla()))
+                                .child(
+                                    text(task_label)
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .text_color(scene_ink),
+                                )
+                                .child(when(
+                                    move || store.focus.with(|f| f.mode == 0),
+                                    move || icon(IconKind::ChevronDown, 14.0, scene_ink),
+                                )),
+                        ),
+                )
+                // Bottom pill controls
+                .child(dynamic(move || {
+                    let (running, used, mode) =
+                        store.focus.with(|f| (f.is_running(), f.is_used(), f.mode));
+                    let cta_label = if running {
+                        "Pause"
+                    } else if used {
+                        "Resume"
+                    } else if mode != 0 {
+                        "Start break"
+                    } else {
+                        "Start focus"
+                    };
+                    let cta_icon = if running {
+                        IconKind::Pause
+                    } else {
+                        IconKind::Play
+                    };
+
+                    let mut controls = view()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.0))
+                        .pb(px(6.0))
+                        .child(dark_pill_button(
+                            theme,
+                            Some(cta_icon),
+                            !running,
+                            cta_label,
+                            move || store.toggle_focus_play(),
+                        ));
+
+                    if used {
+                        controls = controls.child(
+                            button()
+                                .accessibility_label("Finish and log session")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.request_finish_focus())
+                                .w(px(40.0))
+                                .h(px(40.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::PILL))
+                                .bg(move || theme.get().palette().scene_end_bg)
+                                .hover(|s| s.opacity(0.90))
+                                .child(icon(IconKind::Square, 16.0, move || {
+                                    theme.get().palette().scene_end_ink
+                                })),
+                        );
+                    }
+                    controls
+                }))
+                .child(
+                    view()
+                        .test_id("today-scene-caption")
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            if theme.get().is_dark() {
+                                rgb_alpha(0x182123, 0.48).to_hsla()
+                            } else {
+                                rgb_alpha(0xFFF9ED, 0.62).to_hsla()
+                            }
+                        })
+                        .child(
+                            text(move || {
+                                let scene = store.active_scene.get();
+                                SharedString::from(format!(
+                                    "{} | {}",
+                                    scene.category().label(),
+                                    scene.label()
+                                ))
+                            })
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(scene_ink),
+                        ),
+                ),
+        )
+}
+
+fn pending_tasks_panel(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    let count_badge = count_pill(theme, move || {
+        let day = store.selected_day.get();
+        let list = store.backlog_tasks(&day);
+        let done = list.iter().filter(|t| t.done).count();
+        format!("{done}/{}", list.len())
+    })
+    .into_element();
+
+    let right_actions = view()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            text(window)
-                .text_size(crate::ui::fpx(11.5))
-                .tabular_nums()
-                .text_color(move || store.theme.get().palette().ink_55),
-        )
-        .child(ec_badge(store.theme, BadgeTone::Success, free_label))
-}
+        .gap(px(2.0))
+        .child(icon_button(
+            theme,
+            IconKind::ArrowUpRight,
+            17.0,
+            "View all tasks",
+            false,
+            move || store.go(NavSection::Tasks),
+        ))
+        .child(icon_button(
+            theme,
+            IconKind::Plus,
+            17.0,
+            "Add task",
+            false,
+            move || {
+                store.open_dialog(DialogKind::Task {
+                    task_id: None,
+                    day: store.selected_day.get_untracked(),
+                    start_min: None,
+                    len_min: 30,
+                    schedule_mode: false,
+                });
+            },
+        ))
+        .into_element();
 
-fn toggle_task_completion(store: AppStore, task_id: u64) {
-    store.task_graph.update(|graph| {
-        if let Some(task) = graph.task_mut(task_id) {
-            task.status = if task.status == TaskStatus::Completed {
-                TaskStatus::Active
+    panel_card(theme)
+        .w_full()
+        .px(px(20.0))
+        .pt(px(16.0))
+        .pb(px(12.0))
+        .child(view().pb(px(10.0)).child(section_head(
+            theme,
+            "Tasks",
+            Some(count_badge),
+            Some(right_actions),
+        )))
+        .child(dynamic(move || {
+            let day = store.selected_day.get();
+            let items = store.backlog_tasks(&day);
+            let mut list_col = view().w_full();
+            if items.is_empty() {
+                list_col = list_col.child(empty_state(
+                    theme,
+                    store.tickmark_style,
+                    "No unscheduled tasks",
+                    "",
+                ));
             } else {
-                TaskStatus::Completed
-            };
-        }
-    });
-}
-
-fn is_task_for_today(task: &RichTask, blocks: &[TimeBlock], today: (i32, u8, u8)) -> bool {
-    task.do_date == Some(today)
-        || task.hard_deadline == Some(today)
-        || blocks.iter().any(|b| b.task_id == Some(task.id))
-}
-
-fn summarize_today_tasks(
-    graph: &TaskGraph,
-    blocks: &[TimeBlock],
-    today: (i32, u8, u8),
-) -> (u32, u32, usize, usize) {
-    let mut done_min = 0_u32;
-    let mut total_min = 0_u32;
-    let mut done_count = 0_usize;
-    let mut total_count = 0_usize;
-
-    for task in graph.tasks() {
-        if task.status == TaskStatus::Dropped || !is_task_for_today(task, blocks, today) {
-            continue;
-        }
-        let est = u32::from(task.estimate_minutes.unwrap_or(0));
-        total_min = total_min.saturating_add(est);
-        total_count = total_count.saturating_add(1);
-        if task.status == TaskStatus::Completed {
-            done_min = done_min.saturating_add(est);
-            done_count = done_count.saturating_add(1);
-        }
-    }
-
-    (done_min, total_min, done_count, total_count)
-}
-
-fn resolve_project_label(graph: &TaskGraph, task: &RichTask) -> String {
-    if let Some(pid) = task.project_id
-        && let Some(project) = graph.project(pid)
-    {
-        return project.title.clone();
-    }
-    if let Some(tag) = task.tags.first() {
-        return format!("#{tag}");
-    }
-    "Inbox".to_owned()
-}
-
-fn map_nlp_priority(priority: TaskPriority) -> Priority {
-    match priority {
-        TaskPriority::P1 => Priority::P1,
-        TaskPriority::P2 => Priority::P2,
-        TaskPriority::P3 => Priority::P3,
-        TaskPriority::P4 => Priority::P4,
-    }
-}
-
-fn infer_bucket_from_parsed(parsed: &ParsedTaskInput) -> DayBucket {
-    match parsed.time_range {
-        Some(range) if range.start.hour < 12 => DayBucket::Morning,
-        Some(range) if range.start.hour < 17 => DayBucket::Afternoon,
-        Some(_) => DayBucket::Evening,
-        None => DayBucket::Morning,
-    }
-}
-
-fn format_duration_compact(minutes: u32) -> String {
-    let hours = minutes / 60;
-    let rem = minutes % 60;
-    match (hours, rem) {
-        (0, m) => format!("{m}m"),
-        (h, 0) => format!("{h}h"),
-        (h, m) => format!("{h}h {m}m"),
-    }
-}
-
-fn format_recurrence(rule: &RecurrenceRule) -> String {
-    match rule {
-        RecurrenceRule::RRule(spec) => spec.to_rfc5545(),
-        RecurrenceRule::AfterCompletion { amount, unit } => {
-            let unit_label = match unit {
-                RecurrenceUnit::Days => "d",
-                RecurrenceUnit::Weeks => "w",
-                RecurrenceUnit::Months => "mo",
-                RecurrenceUnit::Years => "y",
-            };
-            format!("every! {amount}{unit_label}")
-        }
-        RecurrenceRule::TimesPerPeriod { count, period } => {
-            let p = match period {
-                QuotaPeriod::Week => "week",
-                QuotaPeriod::Month => "month",
-            };
-            format!("{count}x/{p}")
-        }
-        RecurrenceRule::SolarAnchor {
-            event,
-            offset_minutes,
-        } => {
-            if *offset_minutes == 0 {
-                format!("{event:?}")
-            } else {
-                format!("{event:?} ({offset_minutes:+}m)")
+                for (idx, task) in items.into_iter().enumerate() {
+                    list_col = list_col.child(task_row(store, task, false, idx == 0));
+                }
             }
-        }
-    }
+
+            list_col.child(
+                view()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(move || theme.get().palette().line)
+                    .pt(px(10.0))
+                    .mt(px(2.0))
+                    .child(
+                        button()
+                            .accessibility_label("Add task")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || {
+                                store.open_dialog(DialogKind::Task {
+                                    task_id: None,
+                                    day: store.selected_day.get_untracked(),
+                                    start_min: None,
+                                    len_min: 30,
+                                    schedule_mode: false,
+                                });
+                            })
+                            .w_full()
+                            .min_h(px(32.0))
+                            .px(px(4.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .rounded(px(radius::CHIP))
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .child(icon(IconKind::Plus, 16.0, move || {
+                                theme.get().palette().muted
+                            }))
+                            .child(
+                                text("Add task")
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme.get().palette().muted),
+                            ),
+                    ),
+            )
+        }))
 }
 
-const fn weekday_label(weekday: Weekday) -> &'static str {
-    match weekday {
-        Weekday::Mon => "Monday",
-        Weekday::Tue => "Tuesday",
-        Weekday::Wed => "Wednesday",
-        Weekday::Thu => "Thursday",
-        Weekday::Fri => "Friday",
-        Weekday::Sat => "Saturday",
-        Weekday::Sun => "Sunday",
+fn mini_habits_panel(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    let open_habits_btn = icon_button(
+        theme,
+        IconKind::ArrowUpRight,
+        17.0,
+        "View habits",
+        false,
+        move || store.go(NavSection::Habits),
+    )
+    .into_element();
+
+    panel_card(theme)
+        .w_full()
+        .px(px(23.0))
+        .py(px(20.0))
+        .child(
+            view()
+                .pb(px(6.0))
+                .child(section_head(theme, "Habits", None, Some(open_habits_btn))),
+        )
+        .child(dynamic(move || {
+            let day = store.selected_day.get();
+            let habits = store.habits.get();
+            if habits.is_empty() {
+                return view()
+                    .pt(px(8.0))
+                    .child(subtle_button(
+                        theme,
+                        None,
+                        "Create habit",
+                        false,
+                        move || store.open_dialog(DialogKind::Habit { habit_id: None }),
+                    ))
+                    .into_element();
+            }
+
+            let mut list = view().w_full();
+            for habit in habits {
+                let is_on = habit.is_checked(&day);
+                let hid = habit.id.clone();
+                let toggle_day = day.clone();
+                let title = habit.title.clone();
+                let icon_kind = if is_on {
+                    IconKind::CircleCheck
+                } else {
+                    IconKind::Circle
+                };
+
+                list = list.child(
+                    button()
+                        .accessibility_label(format!("Toggle habit {title}"))
+                        .selected(is_on)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || store.toggle_habit_check(&hid, &toggle_day))
+                        .w_full()
+                        .py(px(9.0))
+                        .px(px(4.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .rounded(px(radius::CHIP))
+                        .hover(move |s| s.bg(move || theme.get().palette().well))
+                        .child(icon_with_tick(
+                            icon_kind,
+                            18.0,
+                            move || {
+                                let p = theme.get().palette();
+                                if is_on { p.green } else { p.muted }
+                            },
+                            move || store.tickmark_style.get(),
+                        ))
+                        .child(
+                            text(title)
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_on { p.green } else { p.text }
+                                }),
+                        ),
+                );
+            }
+            list.into_element()
+        }))
+}
+
+/// Shared circular play-focus button used in Today timeline blocks, Pending Tasks, and Tasks rows.
+pub(crate) fn play_focus_button(
+    store: AppStore,
+    task_id: String,
+    task_title: String,
+    tone: Option<crate::ui::theme::ProjectTone>,
+    size_px: f32,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let label = if store
+        .focus
+        .with_untracked(|f| f.task_id == task_id && f.is_used())
+    {
+        format!("Open focus session for {task_title}")
+    } else {
+        format!("Start {task_title}")
+    };
+    let live_id = task_id.clone();
+    let is_live = move || store.focus.with(|f| f.task_id == live_id && f.is_used());
+    let press_id = task_id;
+
+    button()
+        .accessibility_label(label)
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.start_focus_for_task(&press_id))
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::PILL))
+        .border_1()
+        .border_color(move || {
+            let p = theme.get().palette();
+            match tone {
+                Some(t) => t.deep_for(&p).opacity(0.24),
+                None => p.line,
+            }
+        })
+        .bg(move || {
+            let p = theme.get().palette();
+            match tone {
+                Some(_) => p.panel.opacity(0.55),
+                None => p.panel.opacity(0.0),
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                let p = theme.get().palette();
+                match tone {
+                    Some(t) => t.deep_for(&p).opacity(0.14),
+                    None => p.well,
+                }
+            })
+        })
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(dynamic(move || {
+            let color_fn = move || {
+                let p = theme.get().palette();
+                match tone {
+                    Some(t) => t.deep_for(&p),
+                    None => p.muted,
+                }
+            };
+            if is_live() {
+                icon(IconKind::AudioLines, 15.0, color_fn).into_element()
+            } else {
+                play_icon_filled(13.0, color_fn).into_element()
+            }
+        }))
+}
+
+/// Shared v3 task row used by both Today's Pending Tasks panel and the full Tasks screen.
+pub(crate) fn task_row(
+    store: AppStore,
+    task: TaskItem,
+    show_date_and_schedule: bool,
+    is_first: bool,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let proj = store.project_by_id(&task.project_id);
+    let tone = proj.tone;
+    let is_done = task.done;
+    let h24 = store.settings.with(|s| s.h24);
+    let today = store.today.get();
+
+    let check_id = task.id.clone();
+    let check_label = if is_done {
+        format!("Reopen {}", task.title)
+    } else {
+        format!("Complete {}", task.title)
+    };
+
+    let edit_task = task.clone();
+    let sched_task = task.clone();
+    let play_id = task.id.clone();
+    let play_title = task.title.clone();
+    let dur_str = format_duration_min(u32::from(task.len_min));
+
+    let mut title_el = text(task.title.clone())
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
+        .truncate()
+        .text_color(move || {
+            let p = theme.get().palette();
+            if is_done { p.muted } else { p.ink }
+        });
+    if is_done {
+        title_el = title_el.line_through();
     }
+
+    let meta_suffix = if show_date_and_schedule {
+        let day_part = if task.day == today {
+            "Today".to_owned()
+        } else {
+            format_short_date(&task.day)
+        };
+        match task.start_min {
+            Some(sm) => format!(" / {day_part}, {}", format_time_of_day(Some(sm), h24)),
+            None => format!(" / {day_part}"),
+        }
+    } else {
+        String::new()
+    };
+
+    let mut row = view()
+        .w_full()
+        .min_h(px(58.0))
+        .py(px(11.0))
+        .flex_row()
+        .items_center()
+        .gap(px(12.0));
+
+    if !is_first {
+        row = row
+            .border_t_1()
+            .border_color(move || theme.get().palette().line);
+    }
+
+    row = row
+        .child(checkbox_circle(
+            theme,
+            store.tickmark_style,
+            Some(tone),
+            move || is_done,
+            check_label,
+            move || store.toggle_task_done(&check_id),
+        ))
+        .child(
+            button()
+                .accessibility_label(format!("Edit {}", edit_task.title))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.open_dialog(DialogKind::Task {
+                        task_id: Some(edit_task.id.clone()),
+                        day: edit_task.day.clone(),
+                        start_min: edit_task.start_min,
+                        len_min: edit_task.len_min,
+                        schedule_mode: false,
+                    });
+                })
+                .flex_1()
+                .min_w(px(0.0))
+                .items_start()
+                .gap(px(4.0))
+                .child(title_el)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(dot_badge(tone, 7.0))
+                        .child(
+                            text(format!("{}{}", proj.title, meta_suffix))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .tabular_nums()
+                                .truncate()
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(9.0))
+                .flex_shrink(0.0)
+                .child(
+                    text(dur_str)
+                        .text_size(px(12.0))
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().muted),
+                )
+                .child(if is_done {
+                    None
+                } else {
+                    Some(play_focus_button(store, play_id, play_title, None, 28.0))
+                }),
+        );
+
+    if show_date_and_schedule {
+        row = row.child(icon_button(
+            theme,
+            IconKind::CalendarPlus,
+            16.0,
+            "Schedule task",
+            false,
+            move || {
+                let start = sched_task
+                    .start_min
+                    .unwrap_or_else(|| store.next_free_slot(&sched_task.day, sched_task.len_min));
+                store.open_dialog(DialogKind::Task {
+                    task_id: Some(sched_task.id.clone()),
+                    day: sched_task.day.clone(),
+                    start_min: Some(start),
+                    len_min: sched_task.len_min,
+                    schedule_mode: true,
+                });
+            },
+        ));
+    }
+
+    row
 }

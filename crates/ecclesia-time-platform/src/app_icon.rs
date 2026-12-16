@@ -20,7 +20,7 @@
 //! - **iOS / Android**: exposes deterministic alternate-icon and activity-alias
 //!   identifiers consumed by `native-extensions/{ios-widgets,android-widgets}/`.
 //!
-//! Only a fixed allowlist of 12 bundled [`AppIconId`] presets is accepted; no
+//! Only a fixed allowlist of 21 bundled [`AppIconId`] presets is accepted; no
 //! caller-supplied path or untrusted image bytes ever cross the icon-switching boundary.
 
 use std::path::PathBuf;
@@ -35,6 +35,10 @@ use thiserror::Error;
 /// Visual grouping used by the Settings UI icon picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppIconGroup {
+    /// Featured numbered and classic Ecclesia Time Planner editions (6 variants).
+    EcclesiaEditions,
+    /// Scenic illustrated background editions (3 variants).
+    BackgroundEditions,
     /// Swiss / Braun chronometer dials (5 variants).
     Chronometer,
     /// Horological hourglass + background clock-hand editions (2 variants).
@@ -43,42 +47,83 @@ pub enum AppIconGroup {
     Tango,
 }
 
-/// The 12 bundled official app icon presets for Ecclesia Time Planner.
+impl AppIconGroup {
+    /// Human-readable group heading shown in the Settings UI icon picker.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EcclesiaEditions => "Ecclesia Editions",
+            Self::BackgroundEditions => "Background Editions",
+            Self::Chronometer => "Chronometer",
+            Self::Hourglass => "Hourglass",
+            Self::Tango => "Tango",
+        }
+    }
+}
+
+/// The 21 bundled official app icon presets for Ecclesia Time Planner.
 ///
-/// Default is [`AppIconId::PaperChronometer`]: the Braun Swiss Chronometer
-/// (Warm Paper, Cobalt & Vermilion).
+/// Default is [`AppIconId::WorldClockNumbered`]: the numbered World Clock
+/// metallic squircle edition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum AppIconId {
-    /// Default: Braun Swiss Chronometer (Warm Paper, Cobalt & Vermilion).
+    /// Default: Numbered World Clock dial in brushed metallic steel with meridian orbit.
     #[default]
-    PaperChronometer = 0,
+    WorldClockNumbered = 0,
+    /// Numbered Day Planner calendar (14) and navy analog dial on teal stitched leather.
+    DayPlannerNumbered = 1,
+    /// Numbered precision stopwatch timer with knurled orange crown and cobalt hands.
+    TimerNumbered = 2,
+    /// Classic golden hourglass with glowing amber sand on deep brushed teal.
+    ClassicHourglass = 3,
+    /// Classic twin-bell alarm clock on dark teal stitched leather.
+    ClassicAlarmClock = 4,
+    /// Classic retro 10:08 mechanical flip clock on warm bronze and slate metal.
+    ClassicFlipClock = 5,
+    /// Golden hourglass set against a twilight constellation starfield.
+    ConstellationsHourglass = 6,
+    /// Twin-bell alarm clock over a warm coral mountain sunrise horizon.
+    SunriseAlarmClock = 7,
+    /// Mechanical 10:08 flip clock on a lime checkered speedway backdrop.
+    SpeedwayFlipClock = 8,
+    /// Braun Swiss Chronometer (Warm Paper, Cobalt & Vermilion).
+    PaperChronometer = 9,
     /// Exact same Swiss Chronometer geometry recolored in Obsidian Ink Dark.
-    ObsidianChronometer = 1,
+    ObsidianChronometer = 10,
     /// Warm Paper Chronometer with inlaid cobalt/emerald schedule focus arcs.
-    FocusArcChronometer = 2,
+    FocusArcChronometer = 11,
     /// Brushed machined titanium bezel with midnight-navy dial and gold hands.
-    TitaniumNavyChronometer = 3,
+    TitaniumNavyChronometer = 12,
     /// Warm dawn-sandstone ceramic bezel with forest-emerald hands & brass sweep.
-    SandstoneEmeraldChronometer = 4,
+    SandstoneEmeraldChronometer = 13,
     /// Forged charcoal-slate & antique-brass 12-notch dial with brass hourglass & hands.
-    BrassVaultHourglass = 5,
+    BrassVaultHourglass = 14,
     /// Midnight navy meridian orbit with realistic blown-glass hourglass & silver hands.
-    MeridianHourglass = 6,
+    MeridianHourglass = 15,
     /// Tango Desktop style sky-blue wall calendar paired with a brushed desk clock.
-    TangoClockCalendar = 7,
+    TangoClockCalendar = 16,
     /// Tango Desktop style pocket stopwatch with a blue-green focus wedge & orange sweep.
-    TangoFocusChronometer = 8,
+    TangoFocusChronometer = 17,
     /// Tango Desktop style brass hourglass paired with a green completion badge.
-    TangoHourglassCheck = 9,
+    TangoHourglassCheck = 18,
     /// Tango Desktop style globe on a brass meridian arc with a precision dial.
-    TangoWorldClock = 10,
+    TangoWorldClock = 19,
     /// Tango Desktop style brass sundial arch with a sunlit daylight arc tracker.
-    TangoSolarArch = 11,
+    TangoSolarArch = 20,
 }
 
-/// All 12 bundled presets in display order.
-pub const ALL_APP_ICONS: [AppIconId; 12] = [
+/// All 21 bundled presets in display order.
+pub const ALL_APP_ICONS: [AppIconId; 21] = [
+    AppIconId::WorldClockNumbered,
+    AppIconId::DayPlannerNumbered,
+    AppIconId::TimerNumbered,
+    AppIconId::ClassicHourglass,
+    AppIconId::ClassicAlarmClock,
+    AppIconId::ClassicFlipClock,
+    AppIconId::ConstellationsHourglass,
+    AppIconId::SunriseAlarmClock,
+    AppIconId::SpeedwayFlipClock,
     AppIconId::PaperChronometer,
     AppIconId::ObsidianChronometer,
     AppIconId::FocusArcChronometer,
@@ -94,9 +139,9 @@ pub const ALL_APP_ICONS: [AppIconId; 12] = [
 ];
 
 impl AppIconId {
-    /// Returns all 12 bundled icon presets in display order.
+    /// Returns all 21 bundled icon presets in display order.
     #[must_use]
-    pub const fn all() -> [Self; 12] {
+    pub const fn all() -> [Self; 21] {
         ALL_APP_ICONS
     }
 
@@ -104,7 +149,16 @@ impl AppIconId {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
-            "paper-chronometer" | "default" => Some(Self::PaperChronometer),
+            "world-clock-numbered" | "default" => Some(Self::WorldClockNumbered),
+            "day-planner-numbered" => Some(Self::DayPlannerNumbered),
+            "timer-numbered" => Some(Self::TimerNumbered),
+            "classic-hourglass" => Some(Self::ClassicHourglass),
+            "classic-alarm-clock" => Some(Self::ClassicAlarmClock),
+            "classic-flip-clock" => Some(Self::ClassicFlipClock),
+            "constellations-hourglass" => Some(Self::ConstellationsHourglass),
+            "sunrise-alarm-clock" => Some(Self::SunriseAlarmClock),
+            "speedway-flip-clock" => Some(Self::SpeedwayFlipClock),
+            "paper-chronometer" => Some(Self::PaperChronometer),
             "obsidian-chronometer" => Some(Self::ObsidianChronometer),
             "focus-arc-chronometer" => Some(Self::FocusArcChronometer),
             "titanium-navy-chronometer" => Some(Self::TitaniumNavyChronometer),
@@ -124,6 +178,15 @@ impl AppIconId {
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::WorldClockNumbered => "world-clock-numbered",
+            Self::DayPlannerNumbered => "day-planner-numbered",
+            Self::TimerNumbered => "timer-numbered",
+            Self::ClassicHourglass => "classic-hourglass",
+            Self::ClassicAlarmClock => "classic-alarm-clock",
+            Self::ClassicFlipClock => "classic-flip-clock",
+            Self::ConstellationsHourglass => "constellations-hourglass",
+            Self::SunriseAlarmClock => "sunrise-alarm-clock",
+            Self::SpeedwayFlipClock => "speedway-flip-clock",
             Self::PaperChronometer => "paper-chronometer",
             Self::ObsidianChronometer => "obsidian-chronometer",
             Self::FocusArcChronometer => "focus-arc-chronometer",
@@ -143,6 +206,15 @@ impl AppIconId {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::WorldClockNumbered => "World Clock (Numbered)",
+            Self::DayPlannerNumbered => "Day Planner (Numbered)",
+            Self::TimerNumbered => "Timer (Numbered)",
+            Self::ClassicHourglass => "Classic Hourglass",
+            Self::ClassicAlarmClock => "Classic Alarm Clock",
+            Self::ClassicFlipClock => "Classic Flip Clock",
+            Self::ConstellationsHourglass => "Constellations Hourglass",
+            Self::SunriseAlarmClock => "Sunrise Alarm Clock",
+            Self::SpeedwayFlipClock => "Speedway Flip Clock",
             Self::PaperChronometer => "Swiss Chronometer",
             Self::ObsidianChronometer => "Obsidian Dark",
             Self::FocusArcChronometer => "Planner Focus Arc",
@@ -162,7 +234,16 @@ impl AppIconId {
     #[must_use]
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::PaperChronometer => "Default | Paper, Cobalt & Vermilion",
+            Self::WorldClockNumbered => "Default | Steel Bezel & World Dial",
+            Self::DayPlannerNumbered => "Teal Leather | Calendar & Dial",
+            Self::TimerNumbered => "Brushed Steel | Orange Crown",
+            Self::ClassicHourglass => "Brushed Teal | Golden Sand",
+            Self::ClassicAlarmClock => "Stitched Teal | Twin Bells",
+            Self::ClassicFlipClock => "Bronze & Slate | Retro Flip",
+            Self::ConstellationsHourglass => "Night Sky | Starfield Edition",
+            Self::SunriseAlarmClock => "Coral Dawn | Mountain Edition",
+            Self::SpeedwayFlipClock => "Lime Grid | Track Edition",
+            Self::PaperChronometer => "Warm Paper | Cobalt & Vermilion",
             Self::ObsidianChronometer => "Ink Dark | Cobalt & Coral",
             Self::FocusArcChronometer => "Paper | Schedule Arcs",
             Self::TitaniumNavyChronometer => "Brushed Steel | Gold Hands",
@@ -181,6 +262,15 @@ impl AppIconId {
     #[must_use]
     pub const fn group(self) -> AppIconGroup {
         match self {
+            Self::WorldClockNumbered
+            | Self::DayPlannerNumbered
+            | Self::TimerNumbered
+            | Self::ClassicHourglass
+            | Self::ClassicAlarmClock
+            | Self::ClassicFlipClock => AppIconGroup::EcclesiaEditions,
+            Self::ConstellationsHourglass | Self::SunriseAlarmClock | Self::SpeedwayFlipClock => {
+                AppIconGroup::BackgroundEditions
+            }
             Self::PaperChronometer
             | Self::ObsidianChronometer
             | Self::FocusArcChronometer
@@ -198,14 +288,23 @@ impl AppIconId {
     /// Returns whether this preset is the built-in default icon.
     #[must_use]
     pub const fn is_default(self) -> bool {
-        matches!(self, Self::PaperChronometer)
+        matches!(self, Self::WorldClockNumbered)
     }
 
     /// iOS `UIApplication.shared.setAlternateIconName(...)` asset name (`None` restores primary).
     #[must_use]
     pub const fn ios_alternate_icon_name(self) -> Option<&'static str> {
         match self {
-            Self::PaperChronometer => None,
+            Self::WorldClockNumbered => None,
+            Self::DayPlannerNumbered => Some("AppIconDayPlannerNumbered"),
+            Self::TimerNumbered => Some("AppIconTimerNumbered"),
+            Self::ClassicHourglass => Some("AppIconClassicHourglass"),
+            Self::ClassicAlarmClock => Some("AppIconClassicAlarmClock"),
+            Self::ClassicFlipClock => Some("AppIconClassicFlipClock"),
+            Self::ConstellationsHourglass => Some("AppIconConstellationsHourglass"),
+            Self::SunriseAlarmClock => Some("AppIconSunriseAlarmClock"),
+            Self::SpeedwayFlipClock => Some("AppIconSpeedwayFlipClock"),
+            Self::PaperChronometer => Some("AppIconPaperChronometer"),
             Self::ObsidianChronometer => Some("AppIconObsidianChronometer"),
             Self::FocusArcChronometer => Some("AppIconFocusArcChronometer"),
             Self::TitaniumNavyChronometer => Some("AppIconTitaniumNavyChronometer"),
@@ -224,6 +323,15 @@ impl AppIconId {
     #[must_use]
     pub const fn android_activity_alias(self) -> &'static str {
         match self {
+            Self::WorldClockNumbered => ".LauncherWorldClockNumbered",
+            Self::DayPlannerNumbered => ".LauncherDayPlannerNumbered",
+            Self::TimerNumbered => ".LauncherTimerNumbered",
+            Self::ClassicHourglass => ".LauncherClassicHourglass",
+            Self::ClassicAlarmClock => ".LauncherClassicAlarmClock",
+            Self::ClassicFlipClock => ".LauncherClassicFlipClock",
+            Self::ConstellationsHourglass => ".LauncherConstellationsHourglass",
+            Self::SunriseAlarmClock => ".LauncherSunriseAlarmClock",
+            Self::SpeedwayFlipClock => ".LauncherSpeedwayFlipClock",
             Self::PaperChronometer => ".LauncherPaperChronometer",
             Self::ObsidianChronometer => ".LauncherObsidianChronometer",
             Self::FocusArcChronometer => ".LauncherFocusArcChronometer",
@@ -239,10 +347,31 @@ impl AppIconId {
         }
     }
 
-    /// Bundled 192×192 RGBA PNG bytes (UI preview + Linux launcher).
+    /// Bundled 192x192 RGBA PNG bytes (UI preview + Linux launcher).
     #[must_use]
     pub const fn tile_png(self) -> &'static [u8] {
         match self {
+            Self::WorldClockNumbered => {
+                include_bytes!("../assets/icons/tile/world-clock-numbered.png")
+            }
+            Self::DayPlannerNumbered => {
+                include_bytes!("../assets/icons/tile/day-planner-numbered.png")
+            }
+            Self::TimerNumbered => include_bytes!("../assets/icons/tile/timer-numbered.png"),
+            Self::ClassicHourglass => include_bytes!("../assets/icons/tile/classic-hourglass.png"),
+            Self::ClassicAlarmClock => {
+                include_bytes!("../assets/icons/tile/classic-alarm-clock.png")
+            }
+            Self::ClassicFlipClock => include_bytes!("../assets/icons/tile/classic-flip-clock.png"),
+            Self::ConstellationsHourglass => {
+                include_bytes!("../assets/icons/tile/constellations-hourglass.png")
+            }
+            Self::SunriseAlarmClock => {
+                include_bytes!("../assets/icons/tile/sunrise-alarm-clock.png")
+            }
+            Self::SpeedwayFlipClock => {
+                include_bytes!("../assets/icons/tile/speedway-flip-clock.png")
+            }
             Self::PaperChronometer => {
                 include_bytes!("../assets/icons/tile/paper-chronometer.png")
             }
@@ -300,6 +429,27 @@ impl AppIconId {
     #[must_use]
     pub const fn win_ico(self) -> &'static [u8] {
         match self {
+            Self::WorldClockNumbered => {
+                include_bytes!("../assets/icons/win/world-clock-numbered.ico")
+            }
+            Self::DayPlannerNumbered => {
+                include_bytes!("../assets/icons/win/day-planner-numbered.ico")
+            }
+            Self::TimerNumbered => include_bytes!("../assets/icons/win/timer-numbered.ico"),
+            Self::ClassicHourglass => include_bytes!("../assets/icons/win/classic-hourglass.ico"),
+            Self::ClassicAlarmClock => {
+                include_bytes!("../assets/icons/win/classic-alarm-clock.ico")
+            }
+            Self::ClassicFlipClock => include_bytes!("../assets/icons/win/classic-flip-clock.ico"),
+            Self::ConstellationsHourglass => {
+                include_bytes!("../assets/icons/win/constellations-hourglass.ico")
+            }
+            Self::SunriseAlarmClock => {
+                include_bytes!("../assets/icons/win/sunrise-alarm-clock.ico")
+            }
+            Self::SpeedwayFlipClock => {
+                include_bytes!("../assets/icons/win/speedway-flip-clock.ico")
+            }
             Self::PaperChronometer => {
                 include_bytes!("../assets/icons/win/paper-chronometer.ico")
             }
@@ -339,11 +489,32 @@ impl AppIconId {
         }
     }
 
-    /// Bundled 512×512 macOS PNG on Apple's 824/1024 grid with soft drop shadow.
+    /// Bundled 512x512 macOS PNG on Apple's 824/1024 grid with soft drop shadow.
     #[cfg(any(target_os = "macos", test))]
     #[must_use]
     pub const fn mac_png(self) -> &'static [u8] {
         match self {
+            Self::WorldClockNumbered => {
+                include_bytes!("../assets/icons/mac/world-clock-numbered.png")
+            }
+            Self::DayPlannerNumbered => {
+                include_bytes!("../assets/icons/mac/day-planner-numbered.png")
+            }
+            Self::TimerNumbered => include_bytes!("../assets/icons/mac/timer-numbered.png"),
+            Self::ClassicHourglass => include_bytes!("../assets/icons/mac/classic-hourglass.png"),
+            Self::ClassicAlarmClock => {
+                include_bytes!("../assets/icons/mac/classic-alarm-clock.png")
+            }
+            Self::ClassicFlipClock => include_bytes!("../assets/icons/mac/classic-flip-clock.png"),
+            Self::ConstellationsHourglass => {
+                include_bytes!("../assets/icons/mac/constellations-hourglass.png")
+            }
+            Self::SunriseAlarmClock => {
+                include_bytes!("../assets/icons/mac/sunrise-alarm-clock.png")
+            }
+            Self::SpeedwayFlipClock => {
+                include_bytes!("../assets/icons/mac/speedway-flip-clock.png")
+            }
             Self::PaperChronometer => include_bytes!("../assets/icons/mac/paper-chronometer.png"),
             Self::ObsidianChronometer => {
                 include_bytes!("../assets/icons/mac/obsidian-chronometer.png")
@@ -383,18 +554,27 @@ impl AppIconId {
 
     const fn from_u8(v: u8) -> Self {
         match v {
-            1 => Self::ObsidianChronometer,
-            2 => Self::FocusArcChronometer,
-            3 => Self::TitaniumNavyChronometer,
-            4 => Self::SandstoneEmeraldChronometer,
-            5 => Self::BrassVaultHourglass,
-            6 => Self::MeridianHourglass,
-            7 => Self::TangoClockCalendar,
-            8 => Self::TangoFocusChronometer,
-            9 => Self::TangoHourglassCheck,
-            10 => Self::TangoWorldClock,
-            11 => Self::TangoSolarArch,
-            _ => Self::PaperChronometer,
+            1 => Self::DayPlannerNumbered,
+            2 => Self::TimerNumbered,
+            3 => Self::ClassicHourglass,
+            4 => Self::ClassicAlarmClock,
+            5 => Self::ClassicFlipClock,
+            6 => Self::ConstellationsHourglass,
+            7 => Self::SunriseAlarmClock,
+            8 => Self::SpeedwayFlipClock,
+            9 => Self::PaperChronometer,
+            10 => Self::ObsidianChronometer,
+            11 => Self::FocusArcChronometer,
+            12 => Self::TitaniumNavyChronometer,
+            13 => Self::SandstoneEmeraldChronometer,
+            14 => Self::BrassVaultHourglass,
+            15 => Self::MeridianHourglass,
+            16 => Self::TangoClockCalendar,
+            17 => Self::TangoFocusChronometer,
+            18 => Self::TangoHourglassCheck,
+            19 => Self::TangoWorldClock,
+            20 => Self::TangoSolarArch,
+            _ => Self::WorldClockNumbered,
         }
     }
 }
@@ -470,7 +650,7 @@ pub enum AppIconError {
     Native(String),
 }
 
-static CURRENT_ICON: AtomicU8 = AtomicU8::new(AppIconId::PaperChronometer as u8);
+static CURRENT_ICON: AtomicU8 = AtomicU8::new(AppIconId::WorldClockNumbered as u8);
 
 /// Returns the currently active in-process [`AppIconId`].
 #[must_use]
@@ -509,11 +689,11 @@ pub fn local_app_data_dir() -> Option<PathBuf> {
     }
 }
 
-/// Loads the device-local saved [`AppIconId`], defaulting to [`AppIconId::PaperChronometer`].
+/// Loads the device-local saved [`AppIconId`], defaulting to [`AppIconId::WorldClockNumbered`].
 #[must_use]
 pub fn load_saved_app_icon() -> AppIconId {
     let Some(dir) = local_app_data_dir() else {
-        return AppIconId::PaperChronometer;
+        return AppIconId::WorldClockNumbered;
     };
     let path = dir.join("app_icon.txt");
     let loaded = std::fs::read_to_string(path)
@@ -1156,12 +1336,19 @@ mod tests {
     };
 
     #[test]
-    fn allowlist_parses_all_twelve_presets_and_rejects_untrusted_inputs() {
-        assert_eq!(AppIconId::all().len(), 12);
-        assert_eq!(AppIconId::default(), AppIconId::PaperChronometer);
+    fn allowlist_parses_all_twenty_one_presets_and_rejects_untrusted_inputs() {
+        assert_eq!(AppIconId::all().len(), 21);
+        assert_eq!(AppIconId::default(), AppIconId::WorldClockNumbered);
+        assert_eq!(AppIconId::all()[0], AppIconId::WorldClockNumbered);
+        assert!(AppIconId::WorldClockNumbered.is_default());
+        assert!(!AppIconId::PaperChronometer.is_default());
         assert_eq!(
             AppIconId::parse("default"),
-            Some(AppIconId::PaperChronometer)
+            Some(AppIconId::WorldClockNumbered)
+        );
+        assert_eq!(
+            AppIconId::parse("world-clock-numbered"),
+            Some(AppIconId::WorldClockNumbered)
         );
 
         let mut seen_slugs = std::collections::HashSet::new();
@@ -1175,6 +1362,17 @@ mod tests {
             assert_eq!(AppIconId::from_u8(id as u8), id);
             assert!(!id.label().is_empty());
             assert!(!id.subtitle().is_empty());
+            assert!(!id.group().label().is_empty());
+            assert!(
+                !id.label().contains('\u{00B7}') && !id.label().contains('\u{2014}'),
+                "forbidden punctuation in label: {}",
+                id.label()
+            );
+            assert!(
+                !id.subtitle().contains('\u{00B7}') && !id.subtitle().contains('\u{2014}'),
+                "forbidden punctuation in subtitle: {}",
+                id.subtitle()
+            );
             assert!(id.tile_data_uri().starts_with("data:image/png;base64,"));
             assert!(id.android_activity_alias().starts_with(".Launcher"));
             if id.is_default() {
@@ -1189,6 +1387,14 @@ mod tests {
             }
         }
 
+        let ecclesia_count = AppIconId::all()
+            .into_iter()
+            .filter(|id| id.group() == AppIconGroup::EcclesiaEditions)
+            .count();
+        let bg_count = AppIconId::all()
+            .into_iter()
+            .filter(|id| id.group() == AppIconGroup::BackgroundEditions)
+            .count();
         let chrono_count = AppIconId::all()
             .into_iter()
             .filter(|id| id.group() == AppIconGroup::Chronometer)
@@ -1201,6 +1407,8 @@ mod tests {
             .into_iter()
             .filter(|id| id.group() == AppIconGroup::Tango)
             .count();
+        assert_eq!(ecclesia_count, 6);
+        assert_eq!(bg_count, 3);
         assert_eq!(chrono_count, 5);
         assert_eq!(hourglass_count, 2);
         assert_eq!(tango_count, 5);
@@ -1209,6 +1417,12 @@ mod tests {
             "",
             "../evil",
             "/etc/passwd",
+            "world-clock",
+            "day-planner",
+            "timer",
+            "v1-world-clock",
+            "world-clock-numbered.png",
+            "WORLD-CLOCK-NUMBERED",
             "paper-chronometer.png",
             "PAPER-CHRONOMETER",
             "tango-clock-calendar.png",

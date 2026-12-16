@@ -15,20 +15,22 @@ name = "ecclesia-time-planner"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 ecclesia-audio.workspace = true
-ecclesia-calinterop.workspace = true
 ecclesia-clocks.workspace = true
 ecclesia-crypto.workspace = true
-ecclesia-storage.workspace = true
-ecclesia-sync.workspace = true
 ecclesia-temporal.workspace = true
-ecclesia-time-core.workspace = true
 ecclesia-time-platform.workspace = true
 env_logger.workspace = true
+hex.workspace = true
+jiff.workspace = true
 nsh-base.workspace = true
 nsh-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+zstd.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows.workspace = true

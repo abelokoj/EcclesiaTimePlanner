@@ -19,15 +19,15 @@ all = { level = "warn", priority = -1 }
 
 # Every dependency is declared once here; workspace crates reference `name.workspace = true`.
 [workspace.dependencies]
-# UI: Native Shell (NSH) 0.8+ (AGENTS.md D2 — caret-tracked, not hard-pinned to 0.7.2).
-# Pure Rust mode: no JavaScript VM, native audio enabled, no unused heavy SVG rasterizer.
-nsh-core = { version = "0.8", default-features = false }
-nsh-base = { version = "0.8", default-features = false }
-nsh-platform-windows = { version = "0.8", default-features = false, features = ["media"] }
-nsh-platform-macos = { version = "0.8", default-features = false }
-nsh-platform-linux = { version = "0.8", default-features = false, features = ["sound"] }
-nsh-engine = { version = "0.8", default-features = false }
-nsh-testing = { version = "0.8", default-features = false }
+# UI: Native Shell (NSH) 0.9+ (AGENTS.md D2 - caret-tracked).
+# Pure Rust mode: no JavaScript VM, native audio & WebP enabled, no unused heavy SVG rasterizer.
+nsh-core = { version = "0.9", default-features = false }
+nsh-base = { version = "0.9", default-features = false }
+nsh-platform-windows = { version = "0.9", default-features = false, features = ["media", "webp"] }
+nsh-platform-macos = { version = "0.9", default-features = false }
+nsh-platform-linux = { version = "0.9", default-features = false, features = ["sound", "webp"] }
+nsh-engine = { version = "0.9", default-features = false }
+nsh-testing = { version = "0.9", default-features = false }
 
 # Core utilities
 base64 = "0.23"
@@ -79,11 +79,8 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Workspace crates
 ecclesia-audio = { path = "crates/ecclesia-audio" }
-ecclesia-calinterop = { path = "crates/ecclesia-calinterop" }
 ecclesia-clocks = { path = "crates/ecclesia-clocks" }
 ecclesia-crypto = { path = "crates/ecclesia-crypto" }
-ecclesia-storage = { path = "crates/ecclesia-storage" }
-ecclesia-sync = { path = "crates/ecclesia-sync" }
 ecclesia-temporal = { path = "crates/ecclesia-temporal" }
 ecclesia-time-core = { path = "crates/ecclesia-time-core" }
 ecclesia-time-platform = { path = "crates/ecclesia-time-platform" }

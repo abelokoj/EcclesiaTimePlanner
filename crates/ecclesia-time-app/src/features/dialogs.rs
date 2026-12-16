@@ -1,0 +1,2816 @@
+//! Modal dialog renderer for every [`DialogKind`] in [`AppStore`].
+//!
+//! Covers Task CRUD (with live overlap/midnight preview and quick actions),
+//! Project, Habit, Track Time (with concurrent start sync), Time Entry,
+//! Countdown Timer, full 6-type Reminder with multi-notification rules,
+//! Focus/Goal duration pickers, Focus Task picker, Go To Date, Ambient Sound,
+//! Search Command Palette, Confirmation prompts, Ringing Alerts, and
+//! Argon2id encrypted `.ecclesia` Export/Import dialogs.
+
+use std::collections::BTreeSet;
+
+use nsh_base::{SelectEntry, SelectItem, button, input, select};
+use nsh_core::{
+    file_dialog::{FileFilter, OpenDialog, SaveDialog},
+    prelude::*,
+};
+
+use crate::features::command_palette;
+use crate::persistence::{export_encrypted_copy, import_encrypted_copy};
+use crate::state::{
+    AppStore, ConfirmAction, DialogKind, FocusSound, NoticeRule, NoticeUnit, ReminderItem,
+    ReminderType, RepeatRule, add_days_iso, day_diff_iso, format_date_clock, format_hm,
+    format_long_date, format_short_date, format_time_of_day, local_hm_at, month_days, month_name,
+    notification_defaults, parse_hm, parse_iso_date, reminder_alert_instant_ms, reminder_next_day,
+    resolve_custom_notice_date, time_to_reminder, today_iso_at,
+};
+use crate::ui::{
+    controls::{
+        count_pill, dot_badge, icon_button, numeric_input, primary_button, segmented_control,
+        subtle_button, text_input,
+    },
+    icons::{IconKind, icon},
+    theme::{ProjectTone, ThemeId, radius},
+};
+
+fn dialog_shell(
+    store: AppStore,
+    title: impl Into<SharedString>,
+    body: impl IntoElement,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let title: SharedString = title.into();
+    view()
+        .w_full()
+        .child(
+            view()
+                .w_full()
+                .px(px(22.0))
+                .pt(px(19.0))
+                .pb(px(14.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    text(title)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(20.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(icon_button(
+                    theme,
+                    IconKind::X,
+                    17.0,
+                    "Close",
+                    false,
+                    move || store.close_dialog(),
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .px(px(22.0))
+                .pb(px(22.0))
+                .gap(px(14.0))
+                .child(body),
+        )
+}
+
+fn field_group(
+    theme: Signal<ThemeId>,
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    view()
+        .w_full()
+        .gap(px(5.0))
+        .child(
+            text(label)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().text),
+        )
+        .child(control)
+}
+
+fn error_banner(theme: Signal<ThemeId>, err: Signal<String>) -> impl IntoElement {
+    when(
+        move || !err.with(String::is_empty),
+        move || {
+            text(move || err.get())
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme.get().palette().danger)
+        },
+    )
+}
+
+fn action_footer(
+    store: AppStore,
+    left: Option<AnyElement>,
+    ok_label: &'static str,
+    on_ok: impl Fn() + 'static,
+) -> impl IntoElement {
+    let theme = store.theme;
+    view()
+        .w_full()
+        .pt(px(13.0))
+        .mt(px(4.0))
+        .border_t_1()
+        .border_color(move || theme.get().palette().line)
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(left)
+        .child(view().flex_1())
+        .child(subtle_button(theme, None, "Cancel", false, move || {
+            store.close_dialog();
+        }))
+        .child(primary_button(theme, None, ok_label, on_ok))
+}
+
+fn danger_delete_button(
+    theme: Signal<ThemeId>,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    button()
+        .accessibility_label(label)
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .w(px(36.0))
+        .h(px(36.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::CONTROL))
+        .hover(move |s| s.bg(move || theme.get().palette().danger.opacity(0.14)))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().danger)
+        })
+        .child(icon(IconKind::Trash2, 16.0, move || {
+            theme.get().palette().danger
+        }))
+        .into_element()
+}
+
+fn project_picker_chips(store: AppStore, selected: Signal<String>) -> impl IntoElement {
+    let theme = store.theme;
+    let projects = store.projects.get_untracked();
+    let mut row = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+    for proj in projects {
+        let pid_check = proj.id.clone();
+        let pid_set = proj.id.clone();
+        let is_sel = move || selected.get() == pid_check;
+        let is_sel_border = is_sel.clone();
+        let is_sel_bg = is_sel.clone();
+        let is_sel_text = is_sel.clone();
+        row = row.child(
+            button()
+                .accessibility_label(format!("Project {}", proj.title))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || selected.set(pid_set.clone()))
+                .px(px(10.0))
+                .py(px(6.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(radius::CHIP))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel_border() {
+                        proj.tone.tone()
+                    } else {
+                        p.line
+                    }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel_bg() {
+                        proj.tone.wash_for(&p)
+                    } else {
+                        p.base
+                    }
+                })
+                .child(dot_badge(proj.tone, 8.0))
+                .child(
+                    text(proj.title)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel_text() {
+                                proj.tone.deep_for(&p)
+                            } else {
+                                p.text
+                            }
+                        }),
+                ),
+        );
+    }
+    row
+}
+
+fn masked_input(
+    theme: Signal<ThemeId>,
+    placeholder: &'static str,
+    value: Signal<String>,
+) -> impl IntoElement {
+    input()
+        .value(move || value.get())
+        .on_change(move |raw: &str| value.set(raw.to_owned()))
+        .masked(true)
+        .placeholder(placeholder)
+        .placeholder_color(move || theme.get().palette().muted)
+        .caret_color(move || theme.get().palette().accent)
+        .min_h(px(40.0))
+        .px(px(13.0))
+        .py(px(9.0))
+        .text_size(px(14.0))
+        .text_color(move || theme.get().palette().ink)
+        .bg(move || theme.get().palette().base)
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .focus(move |s| s.border_color(move || theme.get().palette().accent))
+}
+
+fn render_task_dialog(
+    store: AppStore,
+    task_id: Option<String>,
+    init_day: String,
+    init_start: Option<u16>,
+    init_len: u16,
+    schedule_mode: bool,
+) -> AnyElement {
+    let theme = store.theme;
+    let existing = task_id.as_deref().and_then(|id| store.task_by_id(id));
+    let is_edit = existing.is_some();
+
+    let resolved_day = existing.as_ref().map_or(init_day, |t| t.day.clone());
+    let resolved_len = existing.as_ref().map_or(init_len.max(1), |t| t.len_min);
+    let resolved_start = match (&existing, schedule_mode) {
+        (Some(t), true) => Some(
+            t.start_min
+                .unwrap_or_else(|| store.next_free_slot(&t.day, t.len_min)),
+        ),
+        (Some(t), false) => t.start_min,
+        (None, _) => init_start,
+    };
+
+    let heading = match (&existing, schedule_mode, resolved_start) {
+        (Some(_), true, _) => "Schedule task",
+        (Some(_), false, _) => "Edit task",
+        (None, _, None) => "New task",
+        (None, _, Some(_)) => "New time block",
+    };
+    let ok_label = if is_edit {
+        "Save changes"
+    } else if resolved_start.is_none() {
+        "Add task"
+    } else {
+        "Schedule"
+    };
+
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |t| t.title.clone()),
+    );
+    let project_sig = signal(existing.as_ref().map_or_else(
+        || {
+            store
+                .project_filter
+                .get_untracked()
+                .unwrap_or_else(|| "work".to_owned())
+        },
+        |t| t.project_id.clone(),
+    ));
+    let day_sig = signal(resolved_day);
+    let start_sig = signal(resolved_start.map_or_else(String::new, format_hm));
+    let len_sig = signal(resolved_len.to_string());
+    let note_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |t| t.note.clone()),
+    );
+    let err_sig = signal(String::new());
+
+    let tid_submit = task_id.clone();
+    let submit = move || {
+        let trimmed = title_sig.get_untracked().trim().to_owned();
+        if trimmed.is_empty() {
+            err_sig.set("Enter a name.".to_owned());
+            return;
+        }
+        let d = day_sig.get_untracked().trim().to_owned();
+        if parse_iso_date(&d).is_none() {
+            err_sig.set("Choose a valid date (YYYY-MM-DD).".to_owned());
+            return;
+        }
+        let Ok(len_val) = len_sig.get_untracked().trim().parse::<u16>() else {
+            err_sig.set("Enter minutes between 1 and 1440.".to_owned());
+            return;
+        };
+        if !(1..=1440).contains(&len_val) {
+            err_sig.set("Enter minutes between 1 and 1440.".to_owned());
+            return;
+        }
+        let start_raw = start_sig.get_untracked();
+        let parsed_start = if start_raw.trim().is_empty() {
+            None
+        } else {
+            let Some(m) = parse_hm(&start_raw) else {
+                err_sig.set("Use HH:MM format for start time.".to_owned());
+                return;
+            };
+            if u32::from(m) + u32::from(len_val) > 1440 {
+                err_sig.set("End the block by midnight.".to_owned());
+                return;
+            }
+            Some(m)
+        };
+        store.upsert_task(
+            tid_submit.as_deref(),
+            trimmed,
+            project_sig.get_untracked(),
+            d,
+            parsed_start,
+            len_val,
+            note_sig.get_untracked(),
+        );
+        store.close_dialog();
+    };
+
+    let tid_preview = task_id.clone();
+    let preview_text = text(move || {
+        let start_raw = start_sig.get();
+        if start_raw.trim().is_empty() {
+            return "Leave the time blank to keep this in Tasks.".to_owned();
+        }
+        let Some(start) = parse_hm(&start_raw) else {
+            return "Enter start time as HH:MM (for example 09:30).".to_owned();
+        };
+        let len = len_sig.get().trim().parse::<u16>().unwrap_or(30).max(1);
+        let end = u32::from(start) + u32::from(len);
+        if end > 1440 {
+            return "Choose a time that ends by midnight.".to_owned();
+        }
+        let d = day_sig.get();
+        let overlap = store.planned_tasks(&d).into_iter().find(|t| {
+            tid_preview.as_deref() != Some(t.id.as_str())
+                && t.start_min.is_some_and(|ts| {
+                    u32::from(start) < u32::from(ts) + u32::from(t.len_min) && end > u32::from(ts)
+                })
+        });
+        if let Some(other) = overlap {
+            return format!(
+                "Overlaps with {}. Change the time or keep both.",
+                other.title
+            );
+        }
+        let h24 = store.settings.with(|s| s.h24);
+        format!(
+            "Scheduled from {} to {}",
+            format_time_of_day(Some(start), h24),
+            format_time_of_day(Some((end % 1440) as u16), h24)
+        )
+    })
+    .text_size(px(12.0))
+    .text_color(move || theme.get().palette().muted);
+
+    let quick_actions = existing.as_ref().map(|t| {
+        let tid_done = t.id.clone();
+        let tid_focus = t.id.clone();
+        let tid_track = t.id.clone();
+        let done = t.done;
+        let mut row = view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(subtle_button(
+                theme,
+                Some(if done {
+                    IconKind::RotateCcw
+                } else {
+                    IconKind::Check
+                }),
+                if done { "Reopen" } else { "Complete" },
+                true,
+                move || {
+                    store.toggle_task_done(&tid_done);
+                    store.close_dialog();
+                },
+            ));
+        if !done {
+            row = row
+                .child(subtle_button(
+                    theme,
+                    Some(IconKind::Play),
+                    "Start focus",
+                    true,
+                    move || {
+                        store.close_dialog();
+                        store.start_focus_for_task(&tid_focus);
+                    },
+                ))
+                .child(subtle_button(
+                    theme,
+                    Some(IconKind::Timer),
+                    "Track time",
+                    true,
+                    move || {
+                        store.open_dialog(DialogKind::TrackTime {
+                            preselect_task_id: Some(tid_track.clone()),
+                        });
+                    },
+                ));
+        }
+        row
+    });
+
+    let delete_btn = task_id.clone().map(|tid| {
+        danger_delete_button(theme, "Delete task", move || {
+            store.delete_task(&tid);
+            store.close_dialog();
+        })
+    });
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Task",
+            text_input(theme, "Task name", title_sig, |_| {}),
+        ))
+        .child(field_group(
+            theme,
+            "Project",
+            project_picker_chips(store, project_sig),
+        ))
+        .child(field_group(
+            theme,
+            "Date",
+            text_input(theme, "YYYY-MM-DD", day_sig, |_| {}),
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(12.0))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    "Start time",
+                    text_input(theme, "HH:MM (optional)", start_sig, |_| {}),
+                )))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    "Minutes",
+                    text_input(theme, "30", len_sig, |_| {}),
+                ))),
+        )
+        .child(preview_text)
+        .child(field_group(
+            theme,
+            "Notes",
+            input()
+                .value(move || note_sig.get())
+                .on_change(move |raw: &str| note_sig.set(raw.to_owned()))
+                .multiline(true)
+                .placeholder("Optional details")
+                .placeholder_color(move || theme.get().palette().muted)
+                .caret_color(move || theme.get().palette().accent)
+                .min_h(px(64.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .text_size(px(13.5))
+                .text_color(move || theme.get().palette().ink)
+                .bg(move || theme.get().palette().base)
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .focus(move |s| s.border_color(move || theme.get().palette().accent)),
+        ))
+        .child(quick_actions)
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, delete_btn, ok_label, submit));
+
+    dialog_shell(store, heading, body).into_element()
+}
+
+fn render_project_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let default_idx = store.projects.with_untracked(Vec::len) % 6;
+    let title_sig = signal(String::new());
+    let tone_sig = signal(ProjectTone::all()[default_idx]);
+    let err_sig = signal(String::new());
+
+    let submit =
+        move || match store.add_project(title_sig.get_untracked(), tone_sig.get_untracked()) {
+            Ok(()) => store.close_dialog(),
+            Err(msg) => err_sig.set(msg),
+        };
+
+    let mut tone_row = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+    for tone in ProjectTone::all() {
+        let is_sel = move || tone_sig.get() == tone;
+        tone_row = tone_row.child(
+            button()
+                .accessibility_label(tone.label())
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || tone_sig.set(tone))
+                .px(px(10.0))
+                .py(px(7.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(radius::CHIP))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { tone.tone() } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { tone.wash_for(&p) } else { p.base }
+                })
+                .child(dot_badge(tone, 9.0))
+                .child(
+                    text(tone.label())
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink),
+                ),
+        );
+    }
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Project name",
+            text_input(theme, "Project name", title_sig, move |_| submit()),
+        ))
+        .child(field_group(theme, "Color", tone_row))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Create project", submit));
+
+    dialog_shell(store, "New project", body).into_element()
+}
+
+fn render_habit_dialog(store: AppStore, habit_id: Option<String>) -> AnyElement {
+    let theme = store.theme;
+    let existing = habit_id.as_deref().and_then(|id| {
+        store
+            .habits
+            .with_untracked(|list| list.iter().find(|h| h.id == id).cloned())
+    });
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |h| h.title.clone()),
+    );
+    let err_sig = signal(String::new());
+    let heading = if existing.is_some() {
+        "Edit habit"
+    } else {
+        "New habit"
+    };
+
+    let hid_submit = habit_id.clone();
+    let submit = move || {
+        let trimmed = title_sig.get_untracked().trim().to_owned();
+        if trimmed.is_empty() {
+            err_sig.set("Enter a name.".to_owned());
+            return;
+        }
+        store.upsert_habit(hid_submit.as_deref(), trimmed);
+        store.close_dialog();
+    };
+
+    let del_btn = habit_id.map(|hid| {
+        danger_delete_button(theme, "Delete habit", move || {
+            store.delete_habit(&hid);
+            store.close_dialog();
+        })
+    });
+
+    let submit_input = submit.clone();
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Daily habit",
+            text_input(theme, "Daily habit", title_sig, move |_| submit_input()),
+        ))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, del_btn, "Save habit", submit));
+
+    dialog_shell(store, heading, body).into_element()
+}
+
+fn render_track_time_dialog(store: AppStore, preselect_task_id: Option<String>) -> AnyElement {
+    let theme = store.theme;
+    let selected_task: Signal<Option<String>> = signal(preselect_task_id);
+    let title_sig = signal(String::new());
+    let project_sig = signal(
+        store
+            .project_filter
+            .get_untracked()
+            .unwrap_or_else(|| "work".to_owned()),
+    );
+    let sync_first = signal(false);
+    let err_sig = signal(String::new());
+
+    let today = store.today.get_untracked();
+    let mut open_tasks = store.tasks.with_untracked(|list| {
+        list.iter()
+            .filter(|t| !t.done || selected_task.get_untracked().as_deref() == Some(t.id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    open_tasks.sort_by_key(|t| day_diff_iso(&t.day, &today).abs());
+    open_tasks.truncate(8);
+
+    let mut task_list = view().w_full().gap(px(4.0));
+    let is_new = move || selected_task.get().is_none();
+    task_list = task_list.child(
+        button()
+            .accessibility_label("New activity")
+            .selected(is_new)
+            .cursor(Cursor::Pointer)
+            .on_press(move || selected_task.set(None))
+            .w_full()
+            .px(px(11.0))
+            .py(px(8.0))
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .rounded(px(radius::CHIP))
+            .bg(move || {
+                let p = theme.get().palette();
+                if is_new() { p.tint } else { p.base }
+            })
+            .border_1()
+            .border_color(move || {
+                let p = theme.get().palette();
+                if is_new() { p.accent } else { p.line }
+            })
+            .child(icon(IconKind::Plus, 14.0, move || {
+                theme.get().palette().accent
+            }))
+            .child(
+                text("New activity")
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme.get().palette().ink),
+            ),
+    );
+
+    for t in open_tasks {
+        let tid_chk = t.id.clone();
+        let tid_set = t.id.clone();
+        let is_sel = move || selected_task.get().as_deref() == Some(tid_chk.as_str());
+        let is_sel_bg = is_sel.clone();
+        let is_sel_border = is_sel.clone();
+        let label = format!("{} | {}", t.title, format_short_date(&t.day));
+        task_list = task_list.child(
+            button()
+                .accessibility_label(label.clone())
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || selected_task.set(Some(tid_set.clone())))
+                .w_full()
+                .px(px(11.0))
+                .py(px(7.0))
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .rounded(px(radius::CHIP))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel_bg() { p.tint } else { p.base }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel_border() { p.accent } else { p.line }
+                })
+                .child(
+                    text(label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(move || theme.get().palette().ink),
+                ),
+        );
+    }
+
+    let has_running = store.running.with_untracked(|list| !list.is_empty());
+
+    let submit = move || {
+        let chosen = selected_task.get_untracked();
+        let (tid, title, proj) = if let Some(ref id) = chosen {
+            if let Some(t) = store.task_by_id(id) {
+                (Some(t.id), t.title, t.project_id)
+            } else {
+                err_sig.set("Choose a valid task.".to_owned());
+                return;
+            }
+        } else {
+            let trimmed = title_sig.get_untracked().trim().to_owned();
+            if trimmed.is_empty() {
+                err_sig.set("Enter a name.".to_owned());
+                return;
+            }
+            (None, trimmed, project_sig.get_untracked())
+        };
+        match store.start_running_counter(tid, title, proj, sync_first.get_untracked()) {
+            Ok(()) => store.close_dialog(),
+            Err(msg) => err_sig.set(msg),
+        }
+    };
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(theme, "Task", task_list))
+        .child(when(
+            move || selected_task.get().is_none(),
+            move || {
+                view()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(field_group(
+                        theme,
+                        "Activity name",
+                        text_input(theme, "What are you working on?", title_sig, |_| {}),
+                    ))
+                    .child(field_group(
+                        theme,
+                        "Project",
+                        project_picker_chips(store, project_sig),
+                    ))
+            },
+        ))
+        .child(when(
+            move || has_running,
+            move || {
+                field_group(
+                    theme,
+                    "Start from",
+                    segmented_control(
+                        theme,
+                        vec![(false, "Now"), (true, "Same start as first counter")],
+                        move || sync_first.get(),
+                        move |v| sync_first.set(v),
+                    ),
+                )
+            },
+        ))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Start counter", submit));
+
+    dialog_shell(store, "Track time", body).into_element()
+}
+
+fn render_time_entry_dialog(
+    store: AppStore,
+    log_id: Option<String>,
+    init_project: Option<String>,
+    init_day: Option<String>,
+) -> AnyElement {
+    let theme = store.theme;
+    let existing = log_id.as_deref().and_then(|id| {
+        store
+            .logs
+            .with_untracked(|list| list.iter().find(|l| l.id == id).cloned())
+    });
+
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |l| l.title.clone()),
+    );
+    let project_sig = signal(existing.as_ref().map_or_else(
+        || init_project.unwrap_or_else(|| "work".to_owned()),
+        |l| l.project_id.clone(),
+    ));
+    let day_sig = signal(existing.as_ref().map_or_else(
+        || init_day.unwrap_or_else(|| store.selected_day.get_untracked()),
+        |l| l.day.clone(),
+    ));
+    let start_sig = signal(format_hm(existing.as_ref().map_or(540, |l| l.start_min)));
+    let mins_sig = signal(
+        existing
+            .as_ref()
+            .map_or(30_i64, |l| (l.duration_ms / 60_000).max(1))
+            .to_string(),
+    );
+    let err_sig = signal(String::new());
+
+    let lid_submit = log_id.clone();
+    let submit = move || {
+        let trimmed = title_sig.get_untracked().trim().to_owned();
+        if trimmed.is_empty() {
+            err_sig.set("Enter a name.".to_owned());
+            return;
+        }
+        let d = day_sig.get_untracked().trim().to_owned();
+        if parse_iso_date(&d).is_none() {
+            err_sig.set("Choose a valid date (YYYY-MM-DD).".to_owned());
+            return;
+        }
+        let Some(start) = parse_hm(&start_sig.get_untracked()) else {
+            err_sig.set("Use HH:MM format for start time.".to_owned());
+            return;
+        };
+        let Ok(mins) = mins_sig.get_untracked().trim().parse::<u16>() else {
+            err_sig.set("Enter minutes between 1 and 1440.".to_owned());
+            return;
+        };
+        if !(1..=1440).contains(&mins) {
+            err_sig.set("Enter minutes between 1 and 1440.".to_owned());
+            return;
+        }
+        store.upsert_time_log(
+            lid_submit.as_deref(),
+            trimmed,
+            project_sig.get_untracked(),
+            d,
+            start,
+            mins,
+        );
+        store.close_dialog();
+    };
+
+    let del_btn = log_id.map(|lid| {
+        danger_delete_button(theme, "Delete entry", move || {
+            store.delete_time_log(&lid);
+            store.close_dialog();
+        })
+    });
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Activity",
+            text_input(theme, "Activity name", title_sig, |_| {}),
+        ))
+        .child(field_group(
+            theme,
+            "Project",
+            project_picker_chips(store, project_sig),
+        ))
+        .child(field_group(
+            theme,
+            "Date",
+            text_input(theme, "YYYY-MM-DD", day_sig, |_| {}),
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(12.0))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    "Start time",
+                    text_input(theme, "09:00", start_sig, |_| {}),
+                )))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    "Minutes",
+                    text_input(theme, "30", mins_sig, |_| {}),
+                ))),
+        )
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, del_btn, "Save entry", submit));
+
+    dialog_shell(store, "Time entry", body).into_element()
+}
+
+fn render_timer_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let title_sig = signal(String::new());
+    let mins_sig = signal("5".to_owned());
+    let secs_sig = signal("0".to_owned());
+    let err_sig = signal(String::new());
+
+    let submit = move || {
+        let trimmed = title_sig.get_untracked().trim().to_owned();
+        if trimmed.is_empty() {
+            err_sig.set("Enter a name.".to_owned());
+            return;
+        }
+        let mins = mins_sig.get_untracked().trim().parse::<u64>().unwrap_or(0);
+        let secs = secs_sig.get_untracked().trim().parse::<u64>().unwrap_or(0);
+        let total = mins.saturating_mul(60).saturating_add(secs);
+        if total == 0 {
+            err_sig.set("Set at least one second.".to_owned());
+            return;
+        }
+        store.add_countdown_timer(trimmed, total);
+        store.close_dialog();
+    };
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Timer name",
+            text_input(theme, "Tea break", title_sig, move |_| submit()),
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(12.0))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    "Minutes",
+                    text_input(theme, "5", mins_sig, |_| {}),
+                )))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    "Seconds",
+                    text_input(theme, "0", secs_sig, |_| {}),
+                ))),
+        )
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Add timer", submit));
+
+    dialog_shell(store, "New timer", body).into_element()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct DraftNoticeRule {
+    id: u64,
+    rule: Signal<NoticeRule>,
+    day_text: Signal<String>,
+    time_text: Signal<String>,
+}
+
+fn make_draft_rule(id: u64, rule: NoticeRule) -> DraftNoticeRule {
+    let day_str = rule
+        .custom_date
+        .as_deref()
+        .and_then(parse_iso_date)
+        .map_or_else(|| "1".to_owned(), |d| format!("{:02}", d.day));
+    let time_str = rule.time_hm.clone();
+    DraftNoticeRule {
+        id,
+        rule: signal(rule),
+        day_text: signal(day_str),
+        time_text: signal(time_str),
+    }
+}
+
+fn month_select_items() -> Vec<SelectItem> {
+    (1_u8..=12)
+        .map(|m| SelectItem::new(m.to_string(), month_name(m)))
+        .collect()
+}
+
+fn styled_select_dropdown<FVal, FLabel, FChange>(
+    theme: Signal<ThemeId>,
+    a11y_label: impl Into<SharedString>,
+    items: Vec<SelectItem>,
+    selected_value: FVal,
+    display_label: FLabel,
+    compact: bool,
+    on_pick: FChange,
+) -> impl IntoElement
+where
+    FVal: Fn() -> SharedString + Copy + 'static,
+    FLabel: Fn() -> SharedString + Copy + 'static,
+    FChange: Fn(SharedString) + 'static,
+{
+    let min_h = if compact { 34.0 } else { 40.0 };
+    let font_sz = if compact { 12.5 } else { 13.0 };
+    let px_pad = if compact { 9.0 } else { 11.0 };
+
+    let trigger = view()
+        .w_full()
+        .min_h(px(min_h))
+        .px(px(px_pad))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .rounded(px(if compact { 8.0 } else { radius::CONTROL }))
+        .bg(move || {
+            let p = theme.get().palette();
+            if compact { p.panel } else { p.base }
+        })
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .cursor(Cursor::Pointer)
+        .transition_colors()
+        .hover(move |s| s.border_color(move || theme.get().palette().muted))
+        .child(
+            text(display_label)
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(font_sz))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(icon(IconKind::ChevronDown, 14.0, move || {
+            theme.get().palette().muted
+        }));
+
+    select()
+        .w_full()
+        .items(items)
+        .value(move || Some(selected_value()))
+        .cover(false)
+        .offset(px(4.0))
+        .accessibility_label(a11y_label.into())
+        .trigger(trigger)
+        .popup_style(move |s| {
+            s.bg(move || theme.get().palette().panel)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .rounded(px(radius::CONTROL))
+                .p(px(4.0))
+                .shadow_md()
+        })
+        .list_style(|s| s.max_h(px(248.0)))
+        .item_style(move |s| {
+            s.rounded(px(7.0))
+                .cursor(Cursor::Pointer)
+                .text_size(px(13.0))
+                .text_color(move || theme.get().palette().ink)
+        })
+        .render_item(move |entry: &SelectEntry| {
+            let entry_val = entry.value.clone();
+            let entry_title = entry.title.clone();
+            let is_sel = computed(move || selected_value() == entry_val);
+            view()
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel.get() {
+                        p.tint
+                    } else {
+                        p.panel.opacity(0.0)
+                    }
+                })
+                .hover(move |s| {
+                    s.bg(move || {
+                        let p = theme.get().palette();
+                        if is_sel.get() { p.tint } else { p.well }
+                    })
+                })
+                .child(
+                    text(entry_title)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel.get() { p.accent } else { p.ink }
+                        }),
+                )
+                .child(when(
+                    move || is_sel.get(),
+                    move || icon(IconKind::Check, 13.0, move || theme.get().palette().accent),
+                ))
+        })
+        .on_change(move |val: &Option<SharedString>| {
+            if let Some(chosen) = val {
+                on_pick(chosen.clone());
+            }
+        })
+}
+
+fn month_dropdown<FMonth, FPick>(
+    theme: Signal<ThemeId>,
+    a11y_label: impl Into<SharedString>,
+    current_month: FMonth,
+    compact: bool,
+    on_pick: FPick,
+) -> impl IntoElement
+where
+    FMonth: Fn() -> u8 + Copy + 'static,
+    FPick: Fn(u8) + 'static,
+{
+    styled_select_dropdown(
+        theme,
+        a11y_label,
+        month_select_items(),
+        move || SharedString::from(current_month().clamp(1, 12).to_string()),
+        move || SharedString::from(month_name(current_month().clamp(1, 12))),
+        compact,
+        move |val| {
+            if let Ok(m) = val.parse::<u8>()
+                && (1..=12).contains(&m)
+            {
+                on_pick(m);
+            }
+        },
+    )
+}
+
+fn notice_timing_options(kind: ReminderType) -> Vec<(SharedString, NoticeRule)> {
+    if kind.is_annual() {
+        vec![
+            (SharedString::from("on"), NoticeRule::on("09:00")),
+            (
+                SharedString::from("d1"),
+                NoticeRule::before_days(1, "09:00"),
+            ),
+            (
+                SharedString::from("d3"),
+                NoticeRule::before_days(3, "09:00"),
+            ),
+            (
+                SharedString::from("d7"),
+                NoticeRule::before_days(7, "09:00"),
+            ),
+            (
+                SharedString::from("w2"),
+                NoticeRule::before_weeks(2, "09:00"),
+            ),
+        ]
+    } else if kind == ReminderType::Alarm {
+        vec![
+            (SharedString::from("at"), NoticeRule::at()),
+            (SharedString::from("m5"), NoticeRule::before_minutes(5)),
+            (SharedString::from("m15"), NoticeRule::before_minutes(15)),
+            (SharedString::from("a5"), NoticeRule::after_minutes(5)),
+        ]
+    } else {
+        vec![
+            (SharedString::from("at"), NoticeRule::at()),
+            (SharedString::from("m5"), NoticeRule::before_minutes(5)),
+            (SharedString::from("m15"), NoticeRule::before_minutes(15)),
+            (SharedString::from("m30"), NoticeRule::before_minutes(30)),
+            (SharedString::from("h1"), NoticeRule::before_hours(1)),
+            (
+                SharedString::from("d1"),
+                NoticeRule::before_days(1, "09:00"),
+            ),
+        ]
+    }
+}
+
+fn notice_rule_option_key(kind: ReminderType, rule: &NoticeRule) -> SharedString {
+    if rule.unit == NoticeUnit::Custom {
+        return SharedString::from("custom");
+    }
+    if let Some((key, _)) = notice_timing_options(kind)
+        .into_iter()
+        .find(|(_, preset)| preset == rule)
+    {
+        return key;
+    }
+    SharedString::from("current")
+}
+
+fn render_reminder_dialog(
+    store: AppStore,
+    reminder_id: Option<String>,
+    default_date: Option<String>,
+) -> AnyElement {
+    let theme = store.theme;
+    let existing = reminder_id.as_deref().and_then(|id| {
+        store
+            .reminders
+            .with_untracked(|list| list.iter().find(|r| r.id == id).cloned())
+    });
+
+    let now = store.now_ms.get_untracked();
+    let fallback_date = default_date
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| add_days_iso(&today_iso_at(now), 1));
+    let init_kind = existing.as_ref().map_or(ReminderType::Reminder, |r| r.kind);
+    let init_date = existing.as_ref().map_or(fallback_date, |r| r.date.clone());
+    let init_time = existing
+        .as_ref()
+        .map_or_else(|| "09:00".to_owned(), |r| r.time_hm.clone());
+    let init_month = parse_iso_date(&init_date).map_or(1_u8, |d| d.month);
+    let init_md = parse_iso_date(&init_date).map_or(1_u8, |d| d.day);
+
+    let kind_sig = signal(init_kind);
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |r| r.title.clone()),
+    );
+    let date_sig = signal(init_date);
+    let time_sig = signal(init_time);
+    let month_sig = signal(init_month);
+    let md_sig = signal(init_md.to_string());
+    let year_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|r| r.year)
+            .map_or_else(String::new, |y| y.to_string()),
+    );
+    let duration_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|r| r.duration_min)
+            .unwrap_or(60)
+            .to_string(),
+    );
+    let location_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |r| r.location.clone()),
+    );
+    let repeat_sig = signal(existing.as_ref().map_or(RepeatRule::Once, |r| r.repeat));
+    let next_rule_id = stored(1_u64);
+    let alloc_rule = move |rule: NoticeRule| -> DraftNoticeRule {
+        let id = next_rule_id.get();
+        next_rule_id.replace(id + 1);
+        make_draft_rule(id, rule)
+    };
+    let initial_rules: Vec<NoticeRule> = existing.as_ref().map_or_else(
+        || notification_defaults(init_kind),
+        |r| {
+            if r.rules.is_empty() {
+                notification_defaults(r.kind)
+            } else {
+                r.rules.clone()
+            }
+        },
+    );
+    let rules_sig = signal(
+        initial_rules
+            .into_iter()
+            .map(alloc_rule)
+            .collect::<Vec<_>>(),
+    );
+    let err_sig = signal(String::new());
+
+    let heading = if existing.is_some() {
+        "Edit reminder"
+    } else {
+        "New reminder"
+    };
+    let ok_label = if existing.is_some() {
+        "Save changes"
+    } else {
+        "Save reminder"
+    };
+
+    // 6-type grid picker
+    let mut type_grid = view().w_full().flex_row().gap(px(6.0));
+    for kind in ReminderType::all() {
+        let is_sel = move || kind_sig.get() == kind;
+        let tone = kind.tone();
+        type_grid = type_grid.child(
+            button()
+                .accessibility_label(kind.label())
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    if kind_sig.get_untracked() != kind {
+                        kind_sig.set(kind);
+                        if kind.is_annual() {
+                            repeat_sig.set(RepeatRule::Yearly);
+                        } else if repeat_sig.get_untracked() == RepeatRule::Yearly {
+                            repeat_sig.set(RepeatRule::Once);
+                        }
+                        rules_sig.set(
+                            notification_defaults(kind)
+                                .into_iter()
+                                .map(alloc_rule)
+                                .collect(),
+                        );
+                    }
+                })
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(60.0))
+                .py(px(8.0))
+                .px(px(4.0))
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .rounded(px(11.0))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { tone.tone() } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { tone.wash_for(&p) } else { p.base }
+                })
+                .child(icon(kind.icon(), 18.0, move || {
+                    let p = theme.get().palette();
+                    if is_sel() { tone.deep_for(&p) } else { p.muted }
+                }))
+                .child(
+                    text(kind.label())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { tone.deep_for(&p) } else { p.muted }
+                        }),
+                ),
+        );
+    }
+
+    let existing_id = existing.as_ref().map(|r| r.id.clone());
+    let build_draft = move || -> ReminderItem {
+        let kind = kind_sig.get_untracked();
+        let annual = kind.is_annual();
+        let date = if annual {
+            let m = month_sig.get_untracked().clamp(1, 12);
+            let max_d = month_days(2000, m);
+            let day = md_sig
+                .get_untracked()
+                .trim()
+                .parse::<u8>()
+                .unwrap_or(1)
+                .clamp(1, max_d);
+            format!("2000-{m:02}-{day:02}")
+        } else {
+            date_sig.get_untracked().trim().to_owned()
+        };
+        let time_hm = if annual {
+            "00:00".to_owned()
+        } else {
+            let raw = time_sig.get_untracked();
+            parse_hm(&raw).map_or_else(|| raw.trim().to_owned(), format_hm)
+        };
+        let year = if annual {
+            year_sig.get_untracked().trim().parse::<i32>().ok()
+        } else {
+            None
+        };
+        let duration_min = if kind == ReminderType::Event {
+            duration_sig.get_untracked().trim().parse::<u16>().ok()
+        } else {
+            None
+        };
+        let title_raw = title_sig.get_untracked().trim().to_owned();
+        let title = if title_raw.is_empty() && kind == ReminderType::Alarm {
+            "Alarm".to_owned()
+        } else {
+            title_raw
+        };
+        ReminderItem {
+            id: reminder_id.clone().unwrap_or_default(),
+            kind,
+            title,
+            date,
+            time_hm,
+            duration_min,
+            location: if kind == ReminderType::Event {
+                location_sig.get_untracked().trim().to_owned()
+            } else {
+                String::new()
+            },
+            year,
+            repeat: if annual {
+                RepeatRule::Yearly
+            } else if kind == ReminderType::Task {
+                RepeatRule::Once
+            } else {
+                repeat_sig.get_untracked()
+            },
+            rules: rules_sig
+                .get_untracked()
+                .into_iter()
+                .map(|draft_rule| {
+                    let mut r = draft_rule.rule.get_untracked();
+                    if let Some(min) = parse_hm(&r.time_hm) {
+                        r.time_hm = format_hm(min);
+                    }
+                    r
+                })
+                .collect(),
+            done: existing.as_ref().is_some_and(|r| r.done),
+            task_id: existing.as_ref().and_then(|r| r.task_id.clone()),
+            skips: existing.as_ref().map_or_else(Vec::new, |r| r.skips.clone()),
+            snooze_at_ms: None,
+            snooze_day: None,
+            cursor_ms: store.now_ms.get_untracked(),
+        }
+    };
+
+    // Dynamic fields area per reminder type
+    let dynamic_fields = dynamic(move || {
+        let kind = kind_sig.get();
+        let annual = kind.is_annual();
+
+        let title_field = field_group(
+            theme,
+            if kind == ReminderType::Alarm {
+                "Alarm label (optional)"
+            } else {
+                kind.title_prompt()
+            },
+            text_input(
+                theme,
+                if kind == ReminderType::Alarm {
+                    "Alarm"
+                } else {
+                    kind.title_prompt()
+                },
+                title_sig,
+                |_| {},
+            ),
+        );
+
+        let schedule_fields = if annual {
+            let month_picker = month_dropdown(
+                theme,
+                "Month",
+                move || month_sig.get(),
+                false,
+                move |m| {
+                    month_sig.set(m);
+                    let max_d = month_days(2000, m);
+                    if let Ok(cur_d) = md_sig.get_untracked().trim().parse::<u8>()
+                        && cur_d > max_d
+                    {
+                        md_sig.set(format!("{max_d:02}"));
+                    }
+                },
+            );
+
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(field_group(theme, "Month", month_picker)),
+                )
+                .child(view().w(px(76.0)).child(field_group(
+                    theme,
+                    "Day",
+                    text_input(theme, "15", md_sig, |_| {}),
+                )))
+                .child(view().flex_1().child(field_group(
+                    theme,
+                    if kind == ReminderType::Birthday {
+                        "Birth year (optional)"
+                    } else {
+                        "First year (optional)"
+                    },
+                    text_input(theme, "YYYY", year_sig, |_| {}),
+                )))
+                .into_element()
+        } else {
+            let mut repeat_chips = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+            for rule in RepeatRule::all() {
+                let is_sel = move || repeat_sig.get() == rule;
+                repeat_chips = repeat_chips.child(
+                    button()
+                        .accessibility_label(rule.label())
+                        .selected(is_sel)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || repeat_sig.set(rule))
+                        .px(px(9.0))
+                        .py(px(5.0))
+                        .rounded(px(radius::CHIP))
+                        .border_1()
+                        .border_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { p.accent } else { p.line }
+                        })
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { p.tint } else { p.base }
+                        })
+                        .child(
+                            text(rule.label())
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_sel() { p.accent } else { p.text }
+                                }),
+                        ),
+                );
+            }
+
+            let mut col = view().w_full().gap(px(10.0)).child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .gap(px(10.0))
+                    .child(view().flex_1().child(field_group(
+                        theme,
+                        if kind == ReminderType::Task {
+                            "Due date"
+                        } else {
+                            "Date"
+                        },
+                        text_input(theme, "YYYY-MM-DD", date_sig, |_| {}),
+                    )))
+                    .child(view().flex_1().child(field_group(
+                        theme,
+                        if kind == ReminderType::Task {
+                            "Due time"
+                        } else if kind == ReminderType::Event {
+                            "Start time"
+                        } else {
+                            "Time"
+                        },
+                        text_input(theme, "09:00", time_sig, |_| {}),
+                    ))),
+            );
+            if kind == ReminderType::Event {
+                col = col
+                    .child(field_group(
+                        theme,
+                        "Duration (minutes)",
+                        text_input(theme, "60", duration_sig, |_| {}),
+                    ))
+                    .child(field_group(
+                        theme,
+                        "Location (optional)",
+                        text_input(theme, "Room or meeting link", location_sig, |_| {}),
+                    ));
+            }
+            if kind != ReminderType::Task {
+                col = col.child(field_group(theme, "Repeat", repeat_chips));
+            }
+            col.into_element()
+        };
+
+        view()
+            .w_full()
+            .gap(px(10.0))
+            .child(title_field)
+            .child(schedule_fields)
+    });
+
+    // Live reminder preview line
+    let build_draft_preview = build_draft.clone();
+    let preview_row = view()
+        .flex_row()
+        .items_center()
+        .gap(px(7.0))
+        .child(icon(IconKind::CalendarClock, 15.0, move || {
+            theme.get().palette().accent
+        }))
+        .child(
+            text(move || {
+                // Subscribe to signals so preview updates live
+                let _ = (
+                    kind_sig.get(),
+                    date_sig.get(),
+                    time_sig.get(),
+                    month_sig.get(),
+                    md_sig.get(),
+                    repeat_sig.get(),
+                );
+                let draft = build_draft_preview();
+                if parse_iso_date(&draft.date).is_none()
+                    || (!draft.kind.is_annual() && parse_hm(&draft.time_hm).is_none())
+                {
+                    return "Choose a valid date and time.".to_owned();
+                }
+                let now = store.now_ms.get();
+                let d = reminder_next_day(&draft, now).unwrap_or_else(|| draft.date.clone());
+                format!(
+                    "{} | {}",
+                    time_to_reminder(&draft, &d, now, false),
+                    format_long_date(&d)
+                )
+            })
+            .text_size(px(12.5))
+            .text_color(move || theme.get().palette().text),
+        );
+
+    // Multi-notification rules list (with dropdown presets + manual Month / Day / Time)
+    let build_draft_add = build_draft.clone();
+    let build_draft_rules = build_draft.clone();
+    let notifications_section = view()
+        .w_full()
+        .pt(px(10.0))
+        .border_t_1()
+        .border_color(move || theme.get().palette().line)
+        .gap(px(9.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(
+                    text("Notifications")
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(count_pill(theme, move || {
+                    rules_sig.with(Vec::len).to_string()
+                }))
+                .child(view().flex_1())
+                .child(
+                    button()
+                        .accessibility_label("Add notification")
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            let draft = build_draft_add();
+                            let now_val = store.now_ms.get_untracked();
+                            let occ = reminder_next_day(&draft, now_val)
+                                .unwrap_or_else(|| draft.date.clone());
+                            let used: BTreeSet<i64> = draft
+                                .rules
+                                .iter()
+                                .map(|r| reminder_alert_instant_ms(&draft, &occ, r))
+                                .collect();
+                            let candidates: Vec<NoticeRule> = if draft.kind.is_annual() {
+                                vec![
+                                    NoticeRule::before_days(1, "09:00"),
+                                    NoticeRule::before_days(3, "09:00"),
+                                    NoticeRule::before_weeks(1, "09:00"),
+                                    NoticeRule::on("09:00"),
+                                ]
+                            } else if draft.kind == ReminderType::Alarm {
+                                vec![
+                                    NoticeRule::before_minutes(5),
+                                    NoticeRule::after_minutes(5),
+                                    NoticeRule::before_minutes(15),
+                                    NoticeRule::at(),
+                                ]
+                            } else {
+                                vec![
+                                    NoticeRule::before_minutes(15),
+                                    NoticeRule::before_hours(1),
+                                    NoticeRule::before_days(1, "09:00"),
+                                    NoticeRule::before_minutes(30),
+                                    NoticeRule::at(),
+                                ]
+                            };
+                            let seed_rule = candidates
+                                .into_iter()
+                                .find(|cand| {
+                                    !used.contains(&reminder_alert_instant_ms(&draft, &occ, cand))
+                                })
+                                .unwrap_or_else(|| {
+                                    let n = (draft.rules.len() as u32 + 2) * 2;
+                                    if draft.kind.is_annual() {
+                                        NoticeRule::before_days(n, "09:00")
+                                    } else {
+                                        NoticeRule::before_minutes(n * 5)
+                                    }
+                                });
+                            let fire_ms = reminder_alert_instant_ms(&draft, &occ, &seed_rule);
+                            let custom_rule =
+                                NoticeRule::custom(today_iso_at(fire_ms), local_hm_at(fire_ms));
+                            let entry = alloc_rule(custom_rule);
+                            rules_sig.update(|list| list.push(entry));
+                        })
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .rounded(px(radius::CHIP))
+                        .hover(move |s| s.bg(move || theme.get().palette().tint))
+                        .child(icon(IconKind::Plus, 14.0, move || {
+                            theme.get().palette().accent
+                        }))
+                        .child(
+                            text("Add notification")
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().accent),
+                        ),
+                ),
+        )
+        .child(view().w_full().gap(px(8.0)).child(each(
+            move || rules_sig.get(),
+            |item| item.id,
+            move |item_sig, _idx| {
+                let entry = item_sig.get_untracked();
+                let entry_id = entry.id;
+                let rule_sig = entry.rule;
+                let day_text = entry.day_text;
+                let time_text = entry.time_text;
+                let build_draft_pick = build_draft_rules.clone();
+                let build_draft_fire = build_draft_rules.clone();
+                let build_draft_month = build_draft_rules.clone();
+                let build_draft_day = build_draft_rules.clone();
+
+                let timing_dropdown = dynamic(move || {
+                    let kind = kind_sig.get();
+                    let cur_rule = rule_sig.get_untracked();
+                    let presets = notice_timing_options(kind);
+                    let mut select_items: Vec<SelectItem> = presets
+                        .iter()
+                        .map(|(k, r)| SelectItem::new(k.clone(), r.label(kind)))
+                        .collect();
+                    if notice_rule_option_key(kind, &cur_rule) == "current" {
+                        select_items.insert(0, SelectItem::new("current", cur_rule.label(kind)));
+                    }
+                    select_items.push(SelectItem::new("custom", "Custom date & time"));
+
+                    let build_draft_pick = build_draft_pick.clone();
+                    let presets_for_pick = presets.clone();
+                    styled_select_dropdown(
+                        theme,
+                        "Notification timing",
+                        select_items,
+                        move || {
+                            let k = kind_sig.get();
+                            rule_sig.with(|r| notice_rule_option_key(k, r))
+                        },
+                        move || {
+                            let k = kind_sig.get();
+                            SharedString::from(rule_sig.with(|r| r.label(k)))
+                        },
+                        true,
+                        move |chosen_key| {
+                            if chosen_key == "custom" {
+                                let draft = build_draft_pick();
+                                let now_val = store.now_ms.get_untracked();
+                                let occ = reminder_next_day(&draft, now_val)
+                                    .unwrap_or_else(|| draft.date.clone());
+                                let cur = rule_sig.get_untracked();
+                                let (iso, hm) = if cur.unit == NoticeUnit::Custom
+                                    && let Some(cd) = cur.custom_date.clone()
+                                {
+                                    (cd, cur.time_hm)
+                                } else {
+                                    let fire_ms = reminder_alert_instant_ms(&draft, &occ, &cur);
+                                    (today_iso_at(fire_ms), local_hm_at(fire_ms))
+                                };
+                                let day_num = parse_iso_date(&iso).map_or(1_u8, |d| d.day);
+                                day_text.set(format!("{day_num:02}"));
+                                time_text.set(hm.clone());
+                                rule_sig.set(NoticeRule::custom(iso, hm));
+                            } else if let Some((_, preset)) =
+                                presets_for_pick.iter().find(|(k, _)| *k == chosen_key)
+                            {
+                                rule_sig.set(preset.clone());
+                            }
+                        },
+                    )
+                });
+
+                let custom_editor = when(
+                    move || rule_sig.with(|r| r.unit == NoticeUnit::Custom),
+                    move || {
+                        let build_draft_month = build_draft_month.clone();
+                        let build_draft_day = build_draft_day.clone();
+
+                        let custom_month_picker = month_dropdown(
+                            theme,
+                            "Notification month",
+                            move || {
+                                rule_sig.with(|r| {
+                                    r.custom_date
+                                        .as_deref()
+                                        .and_then(parse_iso_date)
+                                        .map_or(1_u8, |d| d.month)
+                                })
+                            },
+                            true,
+                            move |new_m| {
+                                let draft = build_draft_month();
+                                let occ = reminder_next_day(&draft, store.now_ms.get_untracked())
+                                    .unwrap_or_else(|| draft.date.clone());
+                                let fallback_year = parse_iso_date(&occ).map_or(2026, |d| d.year);
+                                let mut cur_r = rule_sig.get_untracked();
+                                let cur_date =
+                                    cur_r.custom_date.as_deref().and_then(parse_iso_date);
+                                let y = cur_date.map_or(fallback_year, |d| d.year);
+                                let max_d = month_days(y, new_m);
+                                let raw_d = day_text
+                                    .get_untracked()
+                                    .trim()
+                                    .parse::<u8>()
+                                    .unwrap_or_else(|_| cur_date.map_or(1, |d| d.day));
+                                let clamped_d = raw_d.clamp(1, max_d);
+                                if raw_d > max_d {
+                                    day_text.set(format!("{clamped_d:02}"));
+                                }
+                                cur_r.custom_date =
+                                    Some(format!("{y:04}-{new_m:02}-{clamped_d:02}"));
+                                rule_sig.set(cur_r);
+                            },
+                        );
+
+                        let custom_day_input = input()
+                            .label("Notification day")
+                            .placeholder("01")
+                            .value(move || day_text.get())
+                            .select_text_on_focus(true)
+                            .on_change(move |v: &str| {
+                                let s = v.to_owned();
+                                day_text.set(s.clone());
+                                if let Ok(d_val) = s.trim().parse::<u8>()
+                                    && (1..=31).contains(&d_val)
+                                {
+                                    let draft = build_draft_day();
+                                    let occ =
+                                        reminder_next_day(&draft, store.now_ms.get_untracked())
+                                            .unwrap_or_else(|| draft.date.clone());
+                                    let fallback = parse_iso_date(&occ);
+                                    let mut cur_r = rule_sig.get_untracked();
+                                    let cur_date = cur_r
+                                        .custom_date
+                                        .as_deref()
+                                        .and_then(parse_iso_date)
+                                        .or(fallback);
+                                    let y = cur_date.map_or(2026, |d| d.year);
+                                    let m = cur_date.map_or(1, |d| d.month);
+                                    let clamped = d_val.clamp(1, month_days(y, m));
+                                    cur_r.custom_date = Some(format!("{y:04}-{m:02}-{clamped:02}"));
+                                    rule_sig.set(cur_r);
+                                }
+                            })
+                            .w_full()
+                            .h(px(34.0))
+                            .px(px(9.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme.get().palette().panel)
+                            .border_1()
+                            .border_color(move || theme.get().palette().line)
+                            .text_size(px(12.5))
+                            .text_color(move || theme.get().palette().ink)
+                            .placeholder_color(move || theme.get().palette().muted);
+
+                        let custom_time_input = input()
+                            .label("Notification time")
+                            .placeholder("09:00")
+                            .value(move || time_text.get())
+                            .select_text_on_focus(true)
+                            .on_change(move |v: &str| {
+                                let s = v.to_owned();
+                                time_text.set(s.clone());
+                                if let Some(min) = parse_hm(&s) {
+                                    rule_sig.update(|r| r.time_hm = format_hm(min));
+                                }
+                            })
+                            .w_full()
+                            .h(px(34.0))
+                            .px(px(9.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme.get().palette().panel)
+                            .border_1()
+                            .border_color(move || theme.get().palette().line)
+                            .text_size(px(12.5))
+                            .text_color(move || theme.get().palette().ink)
+                            .placeholder_color(move || theme.get().palette().muted);
+
+                        view()
+                            .w_full()
+                            .pl(px(22.0))
+                            .pt(px(4.0))
+                            .flex_row()
+                            .items_end()
+                            .gap(px(8.0))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(120.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        text("Month")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme.get().palette().muted),
+                                    )
+                                    .child(custom_month_picker),
+                            )
+                            .child(
+                                view()
+                                    .w(px(64.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        text("Day")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme.get().palette().muted),
+                                    )
+                                    .child(custom_day_input),
+                            )
+                            .child(
+                                view()
+                                    .w(px(108.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        text("Time")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme.get().palette().muted),
+                                    )
+                                    .child(custom_time_input),
+                            )
+                    },
+                );
+
+                view()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .gap(px(5.0))
+                    .rounded(px(radius::CONTROL))
+                    .bg(move || theme.get().palette().well)
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon(IconKind::Bell, 14.0, move || {
+                                theme.get().palette().muted
+                            }))
+                            .child(view().flex_1().min_w(px(0.0)).child(timing_dropdown))
+                            .child(when(
+                                move || rules_sig.with(Vec::len) > 1,
+                                move || {
+                                    icon_button(
+                                        theme,
+                                        IconKind::X,
+                                        14.0,
+                                        "Remove notification",
+                                        false,
+                                        move || {
+                                            rules_sig.update(|list| {
+                                                if list.len() > 1 {
+                                                    list.retain(|x| x.id != entry_id);
+                                                }
+                                            });
+                                        },
+                                    )
+                                },
+                            )),
+                    )
+                    .child(custom_editor)
+                    .child(
+                        text(move || {
+                            let _ = (
+                                kind_sig.get(),
+                                date_sig.get(),
+                                time_sig.get(),
+                                month_sig.get(),
+                                md_sig.get(),
+                                repeat_sig.get(),
+                            );
+                            let r = rule_sig.get();
+                            let draft = build_draft_fire();
+                            let now = store.now_ms.get();
+                            let h24 = store.settings.with(|s| s.h24);
+                            let occ_day = reminder_next_day(&draft, now)
+                                .unwrap_or_else(|| draft.date.clone());
+                            if r.unit == NoticeUnit::Custom {
+                                let raw_day = day_text.get();
+                                let raw_time = time_text.get();
+                                let parsed_day = raw_day.trim().parse::<u8>().ok();
+                                let custom_iso =
+                                    r.custom_date.as_deref().unwrap_or(occ_day.as_str());
+                                let resolved =
+                                    resolve_custom_notice_date(&draft, &occ_day, custom_iso);
+                                let max_d = parse_iso_date(&resolved)
+                                    .map_or(31, |d| month_days(d.year, d.month));
+                                if parsed_day.is_none_or(|d| d == 0 || d > max_d)
+                                    || parse_hm(&raw_time).is_none()
+                                {
+                                    return "Enter a valid day and time (HH:MM or H:MM AM/PM)."
+                                        .to_owned();
+                                }
+                            }
+                            let fire_ms = reminder_alert_instant_ms(&draft, &occ_day, &r);
+                            format_date_clock(fire_ms, h24)
+                        })
+                        .pl(px(22.0))
+                        .text_size(px(11.5))
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().muted),
+                    )
+            },
+        )));
+
+    let submit = move || {
+        let draft = build_draft();
+        if draft.title.trim().is_empty() && draft.kind != ReminderType::Alarm {
+            err_sig.set("Enter a name.".to_owned());
+            return;
+        }
+        if parse_iso_date(&draft.date).is_none() {
+            err_sig.set("Choose a valid date (YYYY-MM-DD).".to_owned());
+            return;
+        }
+        if !draft.kind.is_annual() && parse_hm(&draft.time_hm).is_none() {
+            err_sig.set("Choose a valid time (HH:MM or H:MM AM/PM).".to_owned());
+            return;
+        }
+        if draft.rules.is_empty() {
+            err_sig.set("Choose at least one notification.".to_owned());
+            return;
+        }
+        for entry in rules_sig.get_untracked() {
+            let r = entry.rule.get_untracked();
+            if r.unit == NoticeUnit::Custom {
+                let raw_day = entry.day_text.get_untracked();
+                let raw_time = entry.time_text.get_untracked();
+                let Some(cd) = r.custom_date.as_deref().and_then(parse_iso_date) else {
+                    err_sig.set("Choose a valid notification month and day.".to_owned());
+                    return;
+                };
+                let max_d = month_days(cd.year, cd.month);
+                if raw_day.trim().parse::<u8>().is_err_and(|_| true)
+                    || raw_day
+                        .trim()
+                        .parse::<u8>()
+                        .is_ok_and(|d| d == 0 || d > max_d)
+                {
+                    err_sig.set(format!(
+                        "Enter a day between 1 and {max_d} for {}.",
+                        month_name(cd.month)
+                    ));
+                    return;
+                }
+                if parse_hm(&raw_time).is_none() {
+                    err_sig
+                        .set("Choose a valid notification time (HH:MM or H:MM AM/PM).".to_owned());
+                    return;
+                }
+            }
+        }
+        store.upsert_reminder(draft);
+        store.close_dialog();
+    };
+
+    let del_btn = existing_id.map(|rid| {
+        danger_delete_button(theme, "Delete reminder", move || {
+            store.delete_reminder(&rid);
+            store.close_dialog();
+        })
+    });
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(type_grid)
+        .child(dynamic_fields)
+        .child(preview_row)
+        .child(notifications_section)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(icon(IconKind::Info, 14.0, move || {
+                    theme.get().palette().muted
+                }))
+                .child(
+                    text("Alerts work while the planner is open and active.")
+                        .text_size(px(12.0))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        )
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, del_btn, ok_label, submit));
+
+    dialog_shell(store, heading, body).into_element()
+}
+
+struct NumberDialogSpec {
+    title: &'static str,
+    field_label: &'static str,
+    initial: u16,
+    min_val: u16,
+    max_val: u16,
+    show_presets: bool,
+    warning_note: Option<&'static str>,
+}
+
+fn render_number_dialog(
+    store: AppStore,
+    spec: NumberDialogSpec,
+    on_apply: impl Fn(u16) + Copy + 'static,
+) -> AnyElement {
+    let NumberDialogSpec {
+        title,
+        field_label,
+        initial,
+        min_val,
+        max_val,
+        show_presets,
+        warning_note,
+    } = spec;
+    let theme = store.theme;
+    let val_sig = signal(initial.to_string());
+    let err_sig = signal(String::new());
+
+    let submit = move || {
+        let Ok(parsed) = val_sig.get_untracked().trim().parse::<u16>() else {
+            err_sig.set(format!("Enter a number between {min_val} and {max_val}."));
+            return;
+        };
+        if parsed < min_val || parsed > max_val {
+            err_sig.set(format!("Enter a number between {min_val} and {max_val}."));
+            return;
+        }
+        on_apply(parsed);
+        store.close_dialog();
+    };
+
+    let presets = when(
+        move || show_presets,
+        move || {
+            let mut row = view().flex_row().gap(px(8.0));
+            for n in [5_u16, 15, 25, 50] {
+                row = row.child(subtle_button(
+                    theme,
+                    None,
+                    format!("{n}m"),
+                    true,
+                    move || {
+                        val_sig.set(n.to_string());
+                    },
+                ));
+            }
+            row
+        },
+    );
+
+    let note = warning_note.map(|msg| {
+        text(msg)
+            .text_size(px(12.5))
+            .text_color(move || theme.get().palette().muted)
+    });
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            field_label,
+            numeric_input(theme, field_label, val_sig, move |_| submit()),
+        ))
+        .child(presets)
+        .child(note)
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Apply", submit));
+
+    dialog_shell(store, title, body).into_element()
+}
+
+fn render_pick_focus_task_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let current_id = store.focus.with_untracked(|f| f.task_id.clone());
+    let is_used = store.focus.with_untracked(|f| f.is_used());
+    let tasks = store.tasks.with_untracked(|list| {
+        list.iter()
+            .filter(|t| !t.done || t.id == current_id)
+            .take(15)
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+
+    let mut list_col = view().w_full().gap(px(4.0));
+    let is_open_sel = current_id.is_empty();
+    list_col = list_col.child(
+        button()
+            .accessibility_label("Open focus session")
+            .cursor(Cursor::Pointer)
+            .on_press(move || {
+                store.set_focus_task(String::new());
+                store.close_dialog();
+            })
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .rounded(px(radius::CONTROL))
+            .bg(move || {
+                let p = theme.get().palette();
+                if is_open_sel { p.tint } else { p.panel }
+            })
+            .hover(move |s| s.bg(move || theme.get().palette().well))
+            .child(icon(
+                if is_open_sel {
+                    IconKind::CircleCheck
+                } else {
+                    IconKind::Circle
+                },
+                16.0,
+                move || {
+                    let p = theme.get().palette();
+                    if is_open_sel { p.accent } else { p.muted }
+                },
+            ))
+            .child(
+                text("Open focus session")
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme.get().palette().ink),
+            ),
+    );
+
+    for t in tasks {
+        let is_sel = t.id == current_id;
+        let tid = t.id.clone();
+        let label = format!("{} | {}", t.title, format_short_date(&t.day));
+        list_col = list_col.child(
+            button()
+                .accessibility_label(label.clone())
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.set_focus_task(tid.clone());
+                    store.close_dialog();
+                })
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(radius::CONTROL))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel { p.tint } else { p.panel }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .child(icon(
+                    if is_sel {
+                        IconKind::CircleCheck
+                    } else {
+                        IconKind::Circle
+                    },
+                    16.0,
+                    move || {
+                        let p = theme.get().palette();
+                        if is_sel { p.accent } else { p.muted }
+                    },
+                ))
+                .child(
+                    text(label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(13.5))
+                        .text_color(move || theme.get().palette().ink),
+                ),
+        );
+    }
+
+    let body = view().w_full().gap(px(10.0)).child(list_col).child(when(
+        move || is_used,
+        move || {
+            text("Switching saves the current session.")
+                .text_size(px(12.5))
+                .text_color(move || theme.get().palette().muted)
+        },
+    ));
+
+    dialog_shell(store, "Focus on", body).into_element()
+}
+
+fn render_go_to_date_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let date_sig = signal(store.selected_day.get_untracked());
+    let err_sig = signal(String::new());
+
+    let submit = move || {
+        let d = date_sig.get_untracked().trim().to_owned();
+        if parse_iso_date(&d).is_none() {
+            err_sig.set("Choose a valid date (YYYY-MM-DD).".to_owned());
+            return;
+        }
+        store.selected_day.set(d);
+        store.close_dialog();
+    };
+
+    let today_btn = subtle_button(theme, None, "Today", true, move || {
+        let t = store.today.get_untracked();
+        store.selected_day.set(t);
+        store.close_dialog();
+    })
+    .into_element();
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Date",
+            text_input(theme, "YYYY-MM-DD", date_sig, move |_| submit()),
+        ))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, Some(today_btn), "Go", submit));
+
+    dialog_shell(store, "Go to date", body).into_element()
+}
+
+fn render_ambient_sound_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let mut col = view().w_full().gap(px(6.0));
+    for sound in FocusSound::all() {
+        let is_sel = move || store.focus.get().sound == sound;
+        col = col.child(
+            button()
+                .accessibility_label(sound.label())
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.set_focus_sound(sound);
+                    store.close_dialog();
+                })
+                .w_full()
+                .px(px(12.0))
+                .py(px(11.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(radius::CONTROL))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .child(icon(
+                    if store.focus.get_untracked().sound == sound {
+                        IconKind::CircleCheck
+                    } else {
+                        IconKind::Circle
+                    },
+                    16.0,
+                    move || {
+                        let p = theme.get().palette();
+                        if is_sel() { p.accent } else { p.muted }
+                    },
+                ))
+                .child(
+                    text(sound.label())
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink),
+                ),
+        );
+    }
+    dialog_shell(store, "Ambient sound", col).into_element()
+}
+
+fn render_confirm_dialog(
+    store: AppStore,
+    title: String,
+    message: String,
+    ok_label: String,
+    action: ConfirmAction,
+) -> AnyElement {
+    let theme = store.theme;
+    let show_complete_task = matches!(
+        action,
+        ConfirmAction::FinishFocusSession {
+            can_complete_task: true
+        }
+    );
+
+    let mut body = view().w_full().gap(px(14.0)).child(
+        text(message)
+            .text_size(px(14.0))
+            .text_color(move || theme.get().palette().text),
+    );
+
+    if show_complete_task {
+        body = body.child(
+            button()
+                .accessibility_label("Save and complete task")
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.close_dialog();
+                    store.finish_focus(true);
+                })
+                .w_full()
+                .min_h(px(40.0))
+                .px(px(14.0))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .rounded(px(radius::CONTROL))
+                .bg(move || theme.get().palette().panel)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .transition_colors()
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(icon(IconKind::CircleCheck, 16.0, move || {
+                    theme.get().palette().green
+                }))
+                .child(
+                    text("Save and complete task")
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().text),
+                ),
+        );
+    }
+
+    body = body.child(
+        view()
+            .w_full()
+            .pt(px(13.0))
+            .border_t_1()
+            .border_color(move || theme.get().palette().line)
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(8.0))
+            .child(subtle_button(theme, None, "Cancel", false, move || {
+                store.close_dialog();
+            }))
+            .child(primary_button(theme, None, ok_label, move || {
+                store.execute_confirm(action.clone());
+            })),
+    );
+    dialog_shell(store, title, body).into_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ringing_alert_dialog(
+    store: AppStore,
+    title: String,
+    subtitle: String,
+    detail: String,
+    countdown: String,
+    reminder_id: Option<String>,
+    reminder_day: Option<String>,
+    alert_icon: IconKind,
+    tone: Option<ProjectTone>,
+) -> AnyElement {
+    let theme = store.theme;
+
+    let snooze_btn = reminder_id.map(|rid| {
+        let day = reminder_day.unwrap_or_else(|| store.today.get_untracked());
+        subtle_button(
+            theme,
+            Some(IconKind::AlarmClockPlus),
+            "Snooze 10 min",
+            false,
+            move || store.snooze_reminder(&rid, &day, 10),
+        )
+    });
+
+    let body = view()
+        .w_full()
+        .py(px(10.0))
+        .items_center()
+        .gap(px(14.0))
+        .child(
+            view()
+                .w(px(54.0))
+                .h(px(54.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(16.0))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    tone.map_or(p.tint, |t| t.wash_for(&p))
+                })
+                .child(icon(alert_icon, 26.0, move || {
+                    let p = theme.get().palette();
+                    tone.map_or(p.accent, |t| t.deep_for(&p))
+                })),
+        )
+        .child(
+            text(subtitle)
+                .text_size(px(20.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(when(
+            {
+                let has_detail = !detail.is_empty();
+                move || has_detail
+            },
+            move || {
+                text(detail.clone())
+                    .text_size(px(13.5))
+                    .text_color(move || theme.get().palette().text)
+            },
+        ))
+        .child(when(
+            {
+                let has_count = !countdown.is_empty();
+                move || has_count
+            },
+            move || {
+                text(countdown.clone())
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .tabular_nums()
+                    .text_color(move || theme.get().palette().muted)
+            },
+        ))
+        .child(
+            view()
+                .mt(px(6.0))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(snooze_btn)
+                .child(primary_button(theme, None, "Dismiss", move || {
+                    store.close_dialog();
+                })),
+        );
+
+    dialog_shell(store, title, body).into_element()
+}
+
+fn render_export_encrypted_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let pass_sig = signal(String::new());
+    let repeat_sig = signal(String::new());
+    let err_sig = signal(String::new());
+    let busy_sig = signal(false);
+
+    let submit = move || {
+        if busy_sig.get_untracked() {
+            return;
+        }
+        let pass = pass_sig.get_untracked();
+        let rep = repeat_sig.get_untracked();
+        if pass.len() < 10 {
+            err_sig.set("Choose a passphrase with at least 10 characters.".to_owned());
+            return;
+        }
+        if pass != rep {
+            err_sig.set("Passphrases do not match.".to_owned());
+            return;
+        }
+        busy_sig.set(true);
+        err_sig.set(String::new());
+        let snap = store.snapshot();
+        let default_name = format!("Ecclesia-{}.ecclesia", store.today.get_untracked());
+        spawn(async move {
+            let dialog = SaveDialog::new()
+                .title("Save encrypted workspace copy")
+                .file_name(default_name)
+                .filter(FileFilter::new("Ecclesia Backup", ["ecclesia"]));
+            match pick_save_path(dialog).await {
+                Ok(Some(path)) => match export_encrypted_copy(&path, &pass, &snap) {
+                    Ok(()) => {
+                        store.close_dialog();
+                        store.notify("Encrypted file created", false);
+                    }
+                    Err(msg) => {
+                        busy_sig.set(false);
+                        err_sig.set(msg);
+                    }
+                },
+                Ok(None) => {
+                    busy_sig.set(false);
+                }
+                Err(msg) => {
+                    busy_sig.set(false);
+                    err_sig.set(msg);
+                }
+            }
+        });
+    };
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(
+            text(
+                "Choose a passphrase with at least 10 characters. You need it to reopen this file.",
+            )
+            .text_size(px(13.5))
+            .text_color(move || theme.get().palette().text),
+        )
+        .child(field_group(
+            theme,
+            "Passphrase",
+            masked_input(theme, "At least 10 characters", pass_sig),
+        ))
+        .child(field_group(
+            theme,
+            "Repeat passphrase",
+            masked_input(theme, "Repeat passphrase", repeat_sig),
+        ))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Save file", submit));
+
+    dialog_shell(store, "Save encrypted copy", body).into_element()
+}
+
+fn render_import_encrypted_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let pass_sig = signal(String::new());
+    let err_sig = signal(String::new());
+    let busy_sig = signal(false);
+
+    let submit = move || {
+        if busy_sig.get_untracked() {
+            return;
+        }
+        let pass = pass_sig.get_untracked();
+        if pass.len() < 10 {
+            err_sig.set("Enter the passphrase for this backup file.".to_owned());
+            return;
+        }
+        busy_sig.set(true);
+        err_sig.set(String::new());
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title("Open encrypted workspace copy")
+                .filter(FileFilter::new("Ecclesia Backup", ["ecclesia"]));
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.first() {
+                        match import_encrypted_copy(path, &pass) {
+                            Ok(snap) => {
+                                store.restore_snapshot(snap);
+                                store.close_dialog();
+                                store.notify("Workspace opened", false);
+                            }
+                            Err(msg) => {
+                                busy_sig.set(false);
+                                err_sig.set(msg);
+                            }
+                        }
+                    } else {
+                        busy_sig.set(false);
+                    }
+                }
+                Ok(None) => {
+                    busy_sig.set(false);
+                }
+                Err(msg) => {
+                    busy_sig.set(false);
+                    err_sig.set(msg);
+                }
+            }
+        });
+    };
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(
+            text("Opening this file replaces the current session.")
+                .text_size(px(13.5))
+                .text_color(move || theme.get().palette().text),
+        )
+        .child(field_group(
+            theme,
+            "Passphrase",
+            masked_input(theme, "Enter backup passphrase", pass_sig),
+        ))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Open file", submit));
+
+    dialog_shell(store, "Open encrypted copy", body).into_element()
+}
+
+/// Renders the active modal dialog content inside the shell's centered modal host.
+pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
+    let Some(kind) = store.dialog.get() else {
+        return view().into_element();
+    };
+
+    match kind {
+        DialogKind::Task {
+            task_id,
+            day,
+            start_min,
+            len_min,
+            schedule_mode,
+        } => render_task_dialog(store, task_id, day, start_min, len_min, schedule_mode),
+        DialogKind::Project => render_project_dialog(store),
+        DialogKind::Habit { habit_id } => render_habit_dialog(store, habit_id),
+        DialogKind::TrackTime { preselect_task_id } => {
+            render_track_time_dialog(store, preselect_task_id)
+        }
+        DialogKind::TimeEntry {
+            log_id,
+            project_id,
+            day,
+        } => render_time_entry_dialog(store, log_id, project_id, day),
+        DialogKind::Timer => render_timer_dialog(store),
+        DialogKind::Reminder {
+            reminder_id,
+            default_date,
+        } => render_reminder_dialog(store, reminder_id, default_date),
+        DialogKind::FocusDuration => {
+            let current = (store.focus.with_untracked(|f| f.length_secs) / 60).clamp(1, 240) as u16;
+            let note = store
+                .focus
+                .with_untracked(|f| f.is_used())
+                .then_some("This resets the current countdown.");
+            render_number_dialog(
+                store,
+                NumberDialogSpec {
+                    title: "Timer duration",
+                    field_label: "Minutes",
+                    initial: current,
+                    min_val: 1,
+                    max_val: 240,
+                    show_presets: true,
+                    warning_note: note,
+                },
+                move |m| store.set_focus_duration_minutes(m),
+            )
+        }
+        DialogKind::DefaultFocusMinutes => {
+            let current = store.settings.with_untracked(|s| s.focus_minutes);
+            render_number_dialog(
+                store,
+                NumberDialogSpec {
+                    title: "Default session",
+                    field_label: "Minutes",
+                    initial: current,
+                    min_val: 1,
+                    max_val: 240,
+                    show_presets: false,
+                    warning_note: None,
+                },
+                move |m| store.set_focus_minutes(m),
+            )
+        }
+        DialogKind::WeeklyGoal => {
+            let current = store.settings.with_untracked(|s| s.weekly_goal_hours);
+            render_number_dialog(
+                store,
+                NumberDialogSpec {
+                    title: "Weekly goal",
+                    field_label: "Hours",
+                    initial: current,
+                    min_val: 1,
+                    max_val: 168,
+                    show_presets: false,
+                    warning_note: None,
+                },
+                move |h| store.set_weekly_goal_hours(h),
+            )
+        }
+        DialogKind::PickFocusTask => render_pick_focus_task_dialog(store),
+        DialogKind::GoToDate => render_go_to_date_dialog(store),
+        DialogKind::AmbientSound => render_ambient_sound_dialog(store),
+        DialogKind::SearchPalette => {
+            dialog_shell(store, "Search", command_palette::dialog_body(store)).into_element()
+        }
+        DialogKind::Confirm {
+            title,
+            message,
+            ok_label,
+            action,
+        } => render_confirm_dialog(store, title, message, ok_label, action),
+        DialogKind::RingingAlert {
+            title,
+            subtitle,
+            detail,
+            countdown,
+            reminder_id,
+            reminder_day,
+            icon: alert_icon,
+            tone,
+        } => render_ringing_alert_dialog(
+            store,
+            title,
+            subtitle,
+            detail,
+            countdown,
+            reminder_id,
+            reminder_day,
+            alert_icon,
+            tone,
+        ),
+        DialogKind::ExportEncrypted => render_export_encrypted_dialog(store),
+        DialogKind::ImportEncrypted => render_import_encrypted_dialog(store),
+    }
+}

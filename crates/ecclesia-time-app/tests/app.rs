@@ -1,677 +1,451 @@
-//! Deep End-to-End Headless NSH UI tests covering every workspace, CRUD flows,
-//! deterministic `Clock::manual()` timers/alarms/auto-lock, wired Settings
-//! (24h/12h clock, Monday/Sunday week start, Strict Offline Mode, UI Scale,
-//! App Font Size, 7-Icon switcher), Focus -> Analytics logging, and Command Palette.
+//! Deep End-to-End Headless NSH v0.9 UI tests for Ecclesia Time Planner v3.
+//!
+//! Covers every v3 workspace and workflow:
+//! - Today default view, 7-day strip, Focus Scene Card, pending tasks, mini habits
+//! - Collapsible sidebar (`PanelLeft` and `Ctrl+B`), Search Command Palette (`Ctrl+K`)
+//! - Tasks NLP quick-add, status filters, and project filtering
+//! - Calendar Week & Month modes
+//! - Habits 7-day check grid and live streak increments
+//! - Focus Studio mode switcher, deterministic `Clock::manual()` countdown,
+//!   immersive mode, and ambient sound selection
+//! - Time Log concurrent counters (`Now` + `Same start as first counter`),
+//!   Entries list, and 9-column Timesheet matrix
+//! - Timers countdowns and centisecond Stopwatch laps
+//! - World Clock offline city search, city add/remove, and Day/Night terminator toggle
+//! - Reminders 6 types, Next Up Spotlight, Mini Calendar, Add, Complete, and Skip
+//! - Reports weekly bar chart, project meters, and CSV export
+//! - Settings: all 10 themes, 6 tickmark styles, 21-icon App Icon picker (with
+//!   `WorldClockNumbered` default and zero unnumbered `v1_` duplicates),
+//!   12h/24h format, alert sound toggle, and Clear/Restore demo workspace.
 
 use std::time::{Duration, SystemTime};
 
+use ecclesia_time_platform::{ALL_APP_ICONS, AppIconId};
 use nsh_engine::{Clock, EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
+/// Deterministic desktop boot anchored at 2026-12-15 12:00:00 UTC (Tuesday).
 fn start_desktop() -> Headless {
     Headless::start(EngineConfig {
         viewport: Size::new(Points(1280.0), Points(840.0)),
-        clock: Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_874_400)),
+        clock: Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_336_000)),
         ..EngineConfig::new(Root::of::<ecclesia_time_app::App>())
     })
     .expect("headless engine must boot cleanly")
 }
 
 #[test]
-fn today_nlp_quick_add_and_task_crud() -> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Overview")?;
-    app.press("label:Today")?;
-    app.wait_for("75m / 210m planned")?;
-
-    app.press("label:Toggle Verify zero-knowledge BIP-39 & HKDF key vectors")?;
-    app.wait_for("135m / 210m planned")?;
-
-    // Navigate to Tasks and add a task directly from the Tasks quick-add bar.
-    app.press("Tasks")?;
-    app.wait_for("Available GTD")?;
-    app.type_text(
-        "text:Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
-        "Audit encrypted vault !p1 ~20m",
-    )?;
-    app.press("Add Task")?;
-    app.wait_for("Audit encrypted vault")?;
-
-    app.press("Eisenhower 2x2")?;
-    app.wait_for("Do First")?;
-    app.press("Weekly Review")?;
-    app.wait_for("Projects Needing Review")?;
-    Ok(())
-}
-
-#[test]
-fn focus_timer_counts_down_completes_into_analytics_and_previews_zen_chime() -> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Today")?;
-    app.press("label:Focus")?;
-    app.wait_for("text:25:00")?;
-
-    app.press("Start Focus")?;
-    app.wait_for("Pause")?;
-
-    app.fast_forward(Duration::from_secs(5 * 60))?;
-    app.wait_for("text:20:00")?;
-
-    app.press("+5m")?;
-    app.wait_for("text:25:00")?;
-
-    app.press("Preview Zen Chime")?;
-    app.wait_for("text:/WAV/")?;
-
-    // Completing a focus session logs to Focus Garden and Analytics time logs.
-    app.press("Complete Session")?;
-    app.press("label:Analytics")?;
-    app.wait_for("Export Preview")?;
-    app.wait_for("Markdown")?;
-    Ok(())
-}
-
-#[test]
-fn timers_alarm_world_clock_habits_crud_and_ringing_banner() -> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Today")?;
-
-    // Timers: add a custom timer & verify global Timer Complete ringing banner fires and dismisses.
-    app.press("label:Timers")?;
-    app.wait_for("Multi-Timer Grid")?;
-    app.type_text(
-        "text:Custom timer label (e.g. Standup, Baking)...",
-        "Quick Brew",
-    )?;
-    app.press("Add Custom Timer")?;
-    app.wait_for("Quick Brew")?;
-    app.press("Chained Routines / HIIT")?;
-    app.wait_for("Morning Clarity Routine")?;
-
-    // Stopwatch
-    app.press("label:Stopwatch")?;
-    app.wait_for("text:00:00.00")?;
-
-    // Alarm CRUD
-    app.press("label:Alarm")?;
-    app.wait_for("Morning Rise (Math Mission)")?;
-    app.type_text(
-        "text:Alarm label (e.g. Morning Devotion, Standup)...",
-        "Evening Prayer",
-    )?;
-    app.press("Add Alarm")?;
-    app.wait_for("Evening Prayer")?;
-
-    // World Clock CRUD: pin Dublin
-    app.press("label:World Clock >> nth=0")?;
-    app.wait_for("Add World Clock City")?;
-    app.press("Dublin")?;
-    app.wait_for("Europe/Dublin")?;
-    app.press("Desk Clock")?;
-    app.wait_for("Swiss Analog")?;
-    app.press("Milestones")?;
-    app.wait_for("Ecclesia 1.0 Public Release")?;
-
-    // Habits CRUD
-    app.press("label:Habits")?;
-    app.wait_for("Morning Deep Work (40-Day Challenge)")?;
-    app.type_text(
-        "text:New daily habit (e.g. Morning Prayer, 30m Walk, Drink Water)...",
-        "Evening Stretch",
-    )?;
-    app.press("Add Habit")?;
-    app.wait_for("Evening Stretch")?;
-    Ok(())
-}
-
-#[test]
-fn settings_wiring_12h_clock_strict_offline_ui_scale_font_size_icon_and_auto_lock()
--> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Today")?;
-
-    // Open dedicated Settings: EcclesiaPDF-style compact dropdowns & numeric stepper boxes.
-    app.press("label:Settings")?;
-    app.wait_for("Appearance & Icon")?;
-
-    // Color Theme dropdown: test Quiet Light, Quiet Dark, Dracula, Material, and back to Paper.
-    app.press("label:Color Theme")?;
-    app.press("label:Theme Quiet Light")?;
-    app.wait_for("Quiet Light")?;
-    app.press("label:Color Theme")?;
-    app.press("label:Theme Quiet Dark")?;
-    app.wait_for("Quiet Dark")?;
-    app.press("label:Color Theme")?;
-    app.press("label:Theme Dracula")?;
-    app.wait_for("Dracula")?;
-    app.press("label:Color Theme")?;
-    app.press("label:Theme Material")?;
-    app.wait_for("Material")?;
-    app.press("label:Color Theme")?;
-    app.press("label:Theme Paper")?;
-    app.wait_for("Paper")?;
-
-    // Compact numeric entry + stepper controls: UI Scale, App Font Size, and Sidebar Icon Size (24px default).
-    app.press("label:Increase Overall App UI Scale")?;
-    app.wait_for("105")?;
-    app.press("label:Decrease Overall App UI Scale")?;
-    app.wait_for("100")?;
-    app.press("label:Increase App Font Size")?;
-    app.wait_for("15")?;
-    app.press("label:Decrease App Font Size")?;
-    app.wait_for("14")?;
-    app.wait_for("24")?;
-    app.press("label:Increase Sidebar Icon Size")?;
-    app.wait_for("26")?;
-    app.press("label:Decrease Sidebar Icon Size")?;
-    app.wait_for("24")?;
-
-    // Tickmark Style dropdown: switch Rounded Box -> Circular -> Rounded Box.
-    app.press("label:Tickmark Style")?;
-    app.press("label:Tickmark Circular")?;
-    app.wait_for("Circular")?;
-    app.press("label:Tickmark Style")?;
-    app.press("label:Tickmark Rounded Box")?;
-    app.wait_for("Rounded Box")?;
-
-    // Compact App Icon dropdown (12 icons, 26x26 previews).
-    app.press("label:App Icon")?;
-    app.wait_for("Swiss Chronometers (5)")?;
-    app.press("label:App Icon Meridian Hourglass")?;
-    app.wait_for_gone("Swiss Chronometers (5)", Duration::from_secs(2))?;
-    app.wait_for("Meridian Hourglass")?;
-    app.press("label:App Icon")?;
-    app.wait_for("Swiss Chronometers (5)")?;
-    app.press("label:App Icon Swiss Chronometer")?;
-    app.wait_for_gone("Swiss Chronometers (5)", Duration::from_secs(2))?;
-    app.wait_for("Swiss Chronometer")?;
-
-    // Schedule & Clocks: switch to 12-Hour clock format, verify Clock Dial Style, Dial Progress Trail Connector (Options 1/2/3),
-    // Microsecond Precision Digits (default 2, range 0..6), Hour & Minute Hands, and Sunday week start.
-    app.press("label:Settings section Schedule & Clocks")?;
-    app.press("label:Clock Display Format")?;
-    app.press("12-Hour (2:30 PM)")?;
-    app.press("Sweep Second Hand")?;
-    app.press("60-Tick Ring")?;
-    app.press("label:Dial Progress Trail Connector")?;
-    app.press("Comet Glow + Pin Endstop")?;
-    app.wait_for("Comet Glow + Pin Endstop")?;
-    app.press("label:Dial Progress Trail Connector")?;
-    app.press("Sculpted Track Channel")?;
-    app.wait_for("Sculpted Track Channel")?;
-    app.press("label:Dial Progress Trail Connector")?;
-    app.press("Solid Trail + Dashed Runway")?;
-    app.wait_for("Solid Trail + Dashed Runway")?;
-    app.press("label:Decrease Microsecond Precision Digits")?;
-    app.wait_for("1")?;
-    app.press("label:Increase Microsecond Precision Digits")?;
-    app.wait_for("2")?;
-    app.press("Hour & Minute Hands")?;
-    app.press("Off")?;
-    app.press("label:First Day of Week")?;
-    app.press("Sunday")?;
-
-    // Privacy & Security: verify Vault Lock defaults to Disabled (Off), enable Strict Offline Mode,
-    // and set 5 min auto-lock (which enables Vault Lock automatically).
-    app.press("label:Settings section Privacy & Security")?;
-    app.wait_for("Disabled (Off)")?;
-    app.press("Enabled (On)")?;
-    app.press("Strict Offline")?;
-    app.type_text("label:Auto-Lock Vault Timeout", "5")?;
-    app.press("Close")?;
-
-    // Verify 12-Hour AM/PM format is live EVERYWHERE:
-    // 1. Today (time blocks + Now badge + NLP Quick-Add time preview)
-    app.press("label:Today")?;
-    app.wait_for("text:/AM|PM/")?;
-    app.type_text(
-        "text:Add task with natural language (e.g. Review sermon every fri 9am !p1 #work ~30m)",
-        "Client sync 14:00-15:30",
-    )?;
-    app.wait_for("Time: 2:00 PM–3:30 PM")?;
-
-    // 2. World Clock, Overlap Scrubber & Desk Clock Split-Flap
-    app.press("label:World Clock")?;
-    app.wait_for("2:00 PM UTC")?;
-    app.wait_for("text:/AM|PM/")?;
-    app.press("Desk Clock")?;
-    app.press("Split-Flap Flip")?;
-    app.wait_for("text:/AM|PM/")?;
-
-    // 3. Analytics Peak Productivity Histogram
-    app.press("label:Analytics")?;
-    app.wait_for("Focused minutes attributed per local hour (12 AM..11 PM)")?;
-    app.wait_for("12p")?;
-
-    // 4. Verify Strict Offline Mode blocks outbound sync cycles in Vault & Sync.
-    app.press("label:Vault & Sync")?;
-    app.wait_for("Strict Offline Mode")?;
-    app.press("Run Encrypted Sync Cycle")?;
-    app.wait_for("text:/SYNC BLOCKED/")?;
-
-    // 5. Verify Command Palette + Live Time Math obeys 12-Hour format (`09:15 + 3h 45m` -> `1:00 PM`).
-    app.press("label:Open Command Palette")?;
-    app.type_text(
-        "text:Jump to view, switch theme, or compute time math (e.g. 09:15 + 3h 45m)...",
-        "09:15 + 3h 45m",
-    )?;
-    app.wait_for("text:1:00 PM")?;
-    app.press("Close")?;
-
-    // Verify Auto-Lock engages automatically after 6 minutes (> 5 min timeout) of inactivity.
-    app.fast_forward(Duration::from_secs(6 * 60))?;
-    app.wait_for("Ecclesia Vault Locked")?;
-    app.press("Unlock Vault")?;
-    app.wait_for("Vault & Sync")?;
-    Ok(())
-}
-
-#[test]
-fn every_keyboard_shortcut_works_end_to_end() -> Result<(), String> {
+fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String> {
     let mut app = start_desktop();
     let gone_timeout = Duration::from_secs(2);
+
+    // 1. Default Today view: Schedule, 7-day strip, Focus Scene Card, pending tasks, mini habits.
+    app.wait_for("Schedule")?;
+    app.wait_for("Focus timer")?;
+    app.wait_for("25:00")?;
+    app.wait_for("Illustrated | Mountain Valley")?;
+    app.wait_for("Literature review")?;
+    app.wait_for("Organize research notes")?;
+    app.wait_for("1/5")?;
+    app.wait_for("Read for 20 minutes")?;
+
+    // Step scene manually and verify automatic 5s slideshow loop swaps on Today/Home.
+    app.press("label:Next scene")?;
+    app.wait_for("Illustrated | Savanna Giraffes")?;
+    app.press("label:Scene slideshow loop")?;
+    app.wait_for("5s")?;
+    app.fast_forward(Duration::from_secs(6))?;
+    app.wait_for("Illustrated | Misty Cedar Elk")?;
+    app.press("label:Previous scene")?;
+    app.wait_for("Illustrated | Savanna Giraffes")?;
+
+    // Toggle a pending task on Today and confirm count badge updates (`1/5` -> `2/5` -> `1/5`).
+    app.press("label:Complete Organize research notes")?;
+    app.wait_for("2/5")?;
+    app.press("label:Reopen Organize research notes")?;
+    app.wait_for("1/5")?;
+
+    // Toggle a mini habit on Today.
+    app.press("label:Toggle habit Take a walk")?;
+    app.press("label:Toggle habit Take a walk")?;
+
+    // 7-day strip week navigation shifts away from Today and returns cleanly.
+    app.press("label:Next week")?;
+    app.wait_for("Tuesday")?;
+    app.press("label:Previous week")?;
     app.wait_for("Today")?;
 
-    // 1. Ctrl/Cmd+K opens Command Palette; works even when typing inside its input;
-    //    Escape closes it; Ctrl/Cmd+K toggles it open & closed.
-    app.press_key("mod+k")?;
-    app.wait_for("Jump to Workspace")?;
-    app.type_text(
-        "text:Jump to view, switch theme, or compute time math (e.g. 09:15 + 3h 45m)...",
-        "09:15 + 3h 45m",
-    )?;
-    app.wait_for("text:13:00")?;
-    app.press_key("escape")?;
-    app.wait_for_gone("Jump to Workspace", gone_timeout)?;
+    // 2. Collapsible sidebar via PanelLeft icon button and Ctrl/Cmd+B.
+    app.press("label:Toggle sidebar")?;
+    app.wait_for_gone("TIME TOOLS", gone_timeout)?;
+    app.press("label:Toggle sidebar")?;
+    app.wait_for("TIME TOOLS")?;
 
-    app.press_key("mod+k")?;
-    app.wait_for("Jump to Workspace")?;
-    app.press_key("mod+k")?;
-    app.wait_for_gone("Jump to Workspace", gone_timeout)?;
-
-    // 2. Ctrl/Cmd+, opens Settings (also dismissing Command Palette if open);
-    //    UI Scale shortcuts (mod+=, mod+shift+=, mod+-, mod+0) and Font Size shortcuts
-    //    (mod+alt+=, mod+alt+shift+=, mod+alt+-, mod+alt+0) all work live.
-    app.press_key("mod+k")?;
-    app.wait_for("Jump to Workspace")?;
-    app.press_key("mod+,")?;
-    app.wait_for("Appearance & Icon")?;
-    app.wait_for_gone("Jump to Workspace", gone_timeout)?;
-
-    app.press_key("mod+=")?;
-    app.wait_for("105")?;
-    app.press_key("mod+shift+=")?;
-    app.wait_for("110")?;
-    app.press_key("mod+-")?;
-    app.wait_for("105")?;
-    app.press_key("mod+0")?;
-    app.wait_for("100")?;
-
-    app.press_key("mod+alt+=")?;
-    app.wait_for("15")?;
-    app.press_key("mod+alt+shift+=")?;
-    app.wait_for("16")?;
-    app.press_key("mod+alt+-")?;
-    app.wait_for("15")?;
-    app.press_key("mod+alt+0")?;
-    app.wait_for("14")?;
-
-    // Escape closes Settings cleanly.
-    app.press_key("escape")?;
-    app.wait_for_gone("Appearance & Icon", gone_timeout)?;
-
-    // 3. Workspace direct shortcuts: Ctrl/Cmd+1 through Ctrl/Cmd+9 (including while an input is focused).
-    app.press_key("mod+2")?;
-    app.wait_for("Available GTD")?;
-    app.type_text(
-        "text:Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
-        "shortcut focus check",
-    )?;
-    app.press_key("mod+3")?;
-    app.wait_for("Horological Focus Dial")?;
-    app.press_key("mod+4")?;
-    app.wait_for("Daily Rhythms & Challenges")?;
-    app.press_key("mod+5")?;
-    app.wait_for("24-Hour Peak Productivity Histogram")?;
-    app.press_key("mod+6")?;
-    app.wait_for("Multi-Timer Grid")?;
-    app.press_key("mod+7")?;
-    app.wait_for("90-Minute Sleep Cycle Advisor")?;
-    app.press_key("mod+8")?;
-    app.wait_for("Precision Stopwatch")?;
-    app.press_key("mod+9")?;
-    app.wait_for("Add World Clock City")?;
-    app.press_key("mod+shift+o")?;
-    app.wait_for("Week at a glance")?;
-    app.press_key("mod+1")?;
-    app.wait_for("Today's Slate")?;
-
-    // 4. Escape dismisses an active ringing Timer Complete banner (Tea is a 3m timer).
-    app.press_key("mod+6")?;
-    app.wait_for("Multi-Timer Grid")?;
-    app.press("Start >> nth=0")?;
-    app.fast_forward(Duration::from_secs(4 * 60))?;
-    app.wait_for("Timer Complete")?;
-    app.press_key("escape")?;
-    app.wait_for_gone("Timer Complete", gone_timeout)?;
-
-    // 5. Vault Lock is disabled by default: mod+shift+l is a no-op until turned On in Settings.
-    app.press_key("mod+shift+o")?;
-    app.wait_for("Week at a glance")?;
-    app.press_key("mod+1")?;
-    app.wait_for("Today's Slate")?;
-    app.press_key("mod+shift+l")?;
-    app.wait_for_gone("Ecclesia Vault Locked", gone_timeout)?;
-
-    // Enable Vault Lock in Settings -> Privacy & Security, then verify mod+shift+l locks & unlocks cleanly.
-    app.press_key("mod+,")?;
-    app.wait_for("Appearance & Icon")?;
-    app.press("label:Settings section Privacy & Security")?;
-    app.press("Enabled (On)")?;
-    app.press("Close")?;
-
-    app.press_key("mod+shift+l")?;
-    app.wait_for("Ecclesia Vault Locked")?;
-    app.press_key("mod+k")?;
-    app.wait_for_gone("Jump to Workspace", gone_timeout)?;
-    app.press_key("mod+,")?;
-    app.wait_for_gone("Appearance & Icon", gone_timeout)?;
-    app.press_key("mod+2")?;
-    app.wait_for("Ecclesia Vault Locked")?;
-    app.press_key("mod+shift+l")?;
-    app.wait_for_gone("Ecclesia Vault Locked", gone_timeout)?;
-    app.wait_for("Today's Slate")?;
-    Ok(())
-}
-
-#[test]
-fn work_time_suite_w1_w4_analytics_local_tz_stopwatch_and_tango_icons() -> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Today")?;
-
-    // 1. Open Work Time via global Ctrl/Cmd+Shift+W shortcut.
-    app.press_key("mod+shift+w")?;
-    app.wait_for("Live Work Shift Clock")?;
-    app.wait_for("1-Click Work Favorites")?;
-
-    // 2. Live Work Clock: Punch In -> sidebar indicator -> Pause Break -> Resume Work -> Clock Out.
-    app.press("Punch In")?;
-    app.wait_for("Shift Active")?;
-    app.wait_for("label:Jump to Active Work Clock")?;
-    app.fast_forward(Duration::from_secs(10 * 60))?;
-    app.press("Pause Break")?;
-    app.wait_for("On Break")?;
-    app.fast_forward(Duration::from_secs(2 * 60))?;
-    app.press("Resume Work")?;
-    app.wait_for("Shift Active")?;
-    app.fast_forward(Duration::from_secs(5 * 60))?;
-    app.press("Clock Out")?;
-    app.wait_for("text:/Clocked out and logged/")?;
-
-    // 3. Manual Time Entry CRUD (add + split).
-    app.type_text(
-        "text:Work notes (e.g. Client architecture review)...",
-        "Client W1-W4 design review",
-    )?;
-    app.type_text("text:Tags (e.g. dev, overtime)", "overtime")?;
-    app.press("Add Time Entry")?;
-    app.wait_for("text:/Client W1-W4 design review/")?;
-    app.press("Split >> nth=0")?;
-    app.wait_for("text:/Split time entry 50\\/50/")?;
-
-    // 4. Weekly Timesheet Grid: quick +30m cell add + overtime delta.
-    app.press("label:Timesheet Grid")?;
-    app.wait_for("Weekly Timesheet Grid")?;
-    app.wait_for("text:/Weekly Overtime Delta:/")?;
-    app.press("+30m >> nth=0")?;
-    app.press("Prev Week")?;
-    app.press("This Week")?;
-
-    // 5. Overtime & Leave: balance bank, auto-break rule, PTO leave, milestone pace.
-    app.press("label:Overtime & Leave")?;
-    app.wait_for("Cumulative Bank")?;
-    app.wait_for("Milestone Work-Pace Calculator")?;
-    app.press("label:Auto-Break Deduction")?;
-    app.type_text(
-        "text:Leave note (e.g. Family Vacation, Bank Holiday)...",
-        "Winter Retreat PTO",
-    )?;
-    app.press("Add Leave")?;
-    app.wait_for("Winter Retreat PTO")?;
-
-    // 6. Clients, Budgets, Tag Modifiers, Expenses & Invoice Lock (via compact dropdowns).
-    app.press("label:Clients & Billing")?;
-    app.wait_for("Workspace Currency & Billing Rounding")?;
-    app.press("label:Billing Currency")?;
-    app.press("label:EUR")?;
-    app.press("label:Billing Currency")?;
-    app.press("label:USD")?;
-    app.press("label:Rounding Increment")?;
-    app.press("label:15m")?;
-    app.press("label:Rounding Direction")?;
-    app.press("label:Up")?;
-    app.type_text("text:Client name (e.g. Acme Corp)...", "Veritas Labs")?;
-    app.press("Add Client")?;
-    app.wait_for("Veritas Labs")?;
-    app.type_text("text:Tag (e.g. weekend)", "weekend")?;
-    app.press("Add Modifier")?;
-    app.wait_for("#weekend")?;
-    app.type_text(
-        "text:Expense description (e.g. Cloud Hosting, Travel)...",
-        "Offline HSM Backup",
-    )?;
-    app.press("Add Expense")?;
-    app.wait_for("Offline HSM Backup")?;
-    app.press("Lock Unbilled as Invoice")?;
-    app.wait_for("text:/Locked .* unbilled billable entries under INV-2026-001/")?;
-    app.press("Copy HTML Timesheet")?;
-    app.wait_for("text:/Copied printable HTML timesheet/")?;
-
-    // 7. Activity Timeline & Focus Quality (strictly OFF by default -> opt-in -> sample -> convert).
-    app.press("label:Activity & Focus")?;
-    app.wait_for("Watcher OFF | Privacy First")?;
-    app.wait_for("On-Device Focus Quality & Anti-Burnout Score")?;
-    app.press("Enable Activity Watcher")?;
-    app.wait_for("Watcher ON | 100% Local Encrypted")?;
-    app.press("Record Activity Sample")?;
-    app.wait_for("Convert to Time Entry")?;
-    app.press("Convert to Time Entry >> nth=0")?;
-    app.wait_for("text:/Converted local activity cluster to Time Log entry/")?;
-
-    // 8. Upgraded Analytics: local TZ, 365 heatmap, filters, Focus Quality KPI, HTML export & Copy.
-    app.press("label:Analytics")?;
-    app.wait_for("365-Day Activity Heatmap")?;
-    app.wait_for("Focus Quality")?;
-    app.wait_for("text:/Local/")?;
-    app.press("label:Today >> nth=1")?;
-    app.press("label:This Week")?;
-    app.press("label:Billable Only")?;
-    app.press("label:All Time")?;
-    app.press("label:Billable Only")?;
-    app.press("label:HTML Timesheet")?;
-    app.press("Copy to Clipboard")?;
-    app.wait_for("text:/Copied HTML Timesheet export/")?;
-
-    // 9. Stopwatch Save to Time Log.
-    app.press("label:Stopwatch")?;
-    app.wait_for("Precision Stopwatch")?;
-    app.press("Start")?;
-    app.fast_forward(Duration::from_secs(120))?;
-    app.press("Save to Time Log")?;
-    app.wait_for("text:/Saved .* stopwatch session to Time Log/")?;
-
-    // 10. Settings: verify compact 12-icon dropdown including Tango Desktop Editions (5).
-    app.press("label:Settings")?;
-    app.press("label:App Icon")?;
-    app.wait_for("Tango Desktop Editions (5)")?;
-    app.press("label:App Icon Tango Clock & Calendar")?;
-    app.wait_for("Tango Clock & Calendar")?;
-    app.press("label:App Icon")?;
-    app.press("label:App Icon Swiss Chronometer")?;
-    app.wait_for("Swiss Chronometer")?;
-    app.press("Close")?;
-    Ok(())
-}
-
-#[test]
-fn v2_prototype_overview_rung_dial_and_3tier_shell() -> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Overview")?;
-    app.wait_for("Weekly goal")?;
-    app.wait_for("Week at a glance")?;
-    app.wait_for("Rung Focus Studio")?;
-
-    // 1. Overview Hero Dark Live Shift Tracker: Punch In -> Concurrent Multi-Task Logging (Sync w/ Main Start + Own Counter) -> Stop All
-    app.press("Punch In")?;
-    app.wait_for("Tracking now")?;
-    app.fast_forward(Duration::from_secs(3 * 60))?;
-
-    // Add concurrent item synced with main shift start
-    app.type_text(
-        "text:Add concurrent task/item to this running log...",
-        "Design System Audit",
-    )?;
-    app.press("+ Add Concurrent")?;
-    app.wait_for("Design System Audit")?;
-    app.wait_for("Synced w/ Main")?;
-
-    // Add second concurrent item with its own independent counter
-    app.press("Own Counter")?;
-    app.type_text(
-        "text:Add concurrent task/item to this running log...",
-        "Security Docs Review",
-    )?;
-    app.press("+ Add Concurrent")?;
-    app.wait_for("Security Docs Review")?;
-    app.wait_for("Concurrent Running Logs (2)")?;
-
-    // Log first parallel item individually, then Stop All remaining shifts
-    app.press("Log Item >> nth=0")?;
-    app.wait_for("Concurrent Running Logs (1)")?;
-    app.press("Stop All")?;
-    app.wait_for("Ready to track")?;
-
-    // Re-verify single-shift Switch task -> Stop flow
-    app.press("Punch In")?;
-    app.wait_for("Tracking now")?;
-    app.press("Switch task")?;
-    app.wait_for("Tracking now")?;
-    app.press("Stop")?;
-    app.wait_for("Ready to track")?;
-
-    // 2. Top Global Bar controls: left sidebar collapse/expand, quick 12h/24h toggle + Light/Dark theme rocker
-    app.press("label:Toggle Left Sidebar")?;
-    app.wait_for_gone("PLANNER", Duration::from_secs(2))?;
-    app.press("label:Toggle Left Sidebar")?;
-    app.wait_for("PLANNER")?;
     app.press_key("mod+b")?;
-    app.wait_for_gone("PLANNER", Duration::from_secs(2))?;
+    app.wait_for_gone("TIME TOOLS", gone_timeout)?;
     app.press_key("mod+b")?;
-    app.wait_for("PLANNER")?;
+    app.wait_for("TIME TOOLS")?;
 
-    app.press("label:Quick Toggle Clock Format")?;
-    app.wait_for("text:12h")?;
-    app.wait_for("text:/8a|9a/")?;
-    app.press("label:Quick Toggle Clock Format")?;
-    app.wait_for("text:24h")?;
+    // 3. Search Command Palette (Ctrl/Cmd+K): filter and jump directly to Reports.
+    app.press_key("mod+k")?;
+    app.wait_for("Find a task or command")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("Find a task or command", gone_timeout)?;
 
-    app.press("label:Quick Toggle Light Dark Theme")?;
-    app.press("label:Quick Toggle Light Dark Theme")?;
+    app.press_key("mod+k")?;
+    app.wait_for("Find a task or command")?;
+    app.type_text("text:Find a task or command", "Reports")?;
+    app.press("role:dialog >> label:Reports")?;
+    app.wait_for("Time logged")?;
+    app.wait_for("By project")?;
+    app.wait_for("Parallel sessions count separately.")?;
+    app.press("Export CSV")?;
+    app.wait_for("text:/Exported .* weekly entries as CSV to clipboard/")?;
 
-    // 3. Tier 1 Narrow Icon Rail -> Focus -> Clean Rung 3D 60-Tick Dial (default 2-digit microseconds + Option 1 trail) & Step Cues CRUD
-    app.press("label:Rail Focus")?;
-    app.wait_for("Horological Focus Dial")?;
-    app.wait_for(".00")?;
-    app.wait_for("Rung Step Cues")?;
-    app.wait_for("2 cues")?;
-    app.wait_for("STEP #1")?;
-    app.wait_for("STEP #2")?;
-
-    app.press("Before End")?;
-    app.press("+ Add Step")?;
-    app.wait_for("3 cues")?;
-    app.wait_for("STEP #3")?;
-    app.press("label:Remove Step 3")?;
-    app.wait_for("2 cues")?;
-
-    // 3b. Timers section also features the clean 3D Rung Rotary Timer + default Option 1 Trail + 2-digit Microseconds
-    app.press("label:Timers")?;
-    app.wait_for("Rung 3D Rotary Timer")?;
-    app.wait_for("Solid Trail + Dashed Runway")?;
-    app.wait_for(".00")?;
-
-    // 3c. Reminders & Event Countdowns workspace (`mod+shift+r`): live "Time left to <event>" + create event
-    app.press_key("mod+shift+r")?;
-    app.wait_for("Reminders & Event Countdowns")?;
-    app.wait_for("Time left to Weekly Architecture & Sync Review")?;
-    app.type_text(
-        "text:Event name (e.g. Board Review, Flight to London)...",
-        "Launch Gala",
-    )?;
-    app.press("+ Add Reminder")?;
-    app.wait_for("Time left to Launch Gala")?;
-    app.press("Mark Done")?;
-
-    // 4. Keyboard shortcut mod+shift+o returns straight to Overview Command Center
-    app.press_key("mod+shift+o")?;
-    app.wait_for("Week at a glance")?;
-    Ok(())
-}
-
-#[test]
-fn tasks_microsoft_todo_folders_lists_and_subtasks_crud() -> Result<(), String> {
-    let mut app = start_desktop();
-    app.wait_for("Overview")?;
+    // 4. Tasks workspace: NLP quick-add, status filters, and sidebar project filter.
     app.press("label:Tasks")?;
-    app.wait_for("SMART FOLDERS")?;
-    app.wait_for("FOLDERS & LISTS")?;
-    app.wait_for("Subtasks")?;
-
-    // 1. Default Microsoft To Do smart folders work cleanly
-    app.press("label:Folder Today")?;
-    app.wait_for("My Day slate | tasks planned for today")?;
-    app.press("label:Folder Important")?;
-    app.wait_for("Priority P1 commitments requiring focus")?;
-    app.press("label:Folder Planned")?;
-    app.wait_for("All tasks with scheduled dates or deadlines")?;
-    app.press("label:Folder Completed")?;
-    app.wait_for("Design horological clock dial & 6-theme tokens")?;
-    app.press("label:Folder Tasks")?;
-
-    // 2. Create a custom user Folder and a custom List inside it
-    app.type_text("text:New folder name...", "Ministry")?;
-    app.press("+ New Folder")?;
-    app.wait_for("label:Custom Folder Ministry")?;
-
-    app.type_text("text:New list name...", "Sunday Prep")?;
-    app.press("+ New List")?;
-    app.wait_for("label:List Sunday Prep")?;
-
-    // 3. Add a task with an explicit deadline inside the new List and manage its Subtasks/Steps
+    app.wait_for("Add a task, e.g. Review draft tomorrow at 2pm for 45m")?;
     app.type_text(
-        "text:Add task to GTD inbox (e.g. Draft release notes !p2 ~45m @work)",
-        "Prepare worship slides !p1 ~30m",
+        "label:Quick task",
+        "Verify v3 milestones tomorrow at 2pm for 45m",
     )?;
-    app.type_text("text:Deadline (YYYY-MM-DD)", "2026-12-20")?;
-    app.wait_for("Deadline: 2026-12-20")?;
-    app.press("Add Task")?;
-    app.wait_for("Prepare worship slides")?;
-    app.wait_for("Due 2026-12-20")?;
+    app.press("Add")?;
+    app.wait_for("Verify v3 milestones")?;
 
-    app.type_text("text:Add a subtask / step...", "Finalize scripture slides")?;
-    app.press("Add Step")?;
-    app.wait_for("Finalize scripture slides")?;
-    app.wait_for("0 / 1 done")?;
+    app.press("label:Today >> nth=1")?;
+    app.wait_for("Organize research notes")?;
+    app.press("label:Unscheduled")?;
+    app.wait_for("Organize research notes")?;
+    app.press("label:Completed")?;
+    app.wait_for("Morning planning")?;
+    app.press("label:Open")?;
+    app.wait_for("Verify v3 milestones")?;
 
-    app.type_text("text:Add a subtask / step...", "Test sanctuary projector")?;
-    app.press("Add Step")?;
-    app.wait_for("Test sanctuary projector")?;
-    app.wait_for("0 / 2 done")?;
+    // Project filter via sidebar + reset via All projects button.
+    app.press("label:Research")?;
+    app.wait_for("All projects")?;
+    app.wait_for("Literature review")?;
+    app.press("All projects")?;
+    app.wait_for_gone("All projects", gone_timeout)?;
 
-    // Toggle first subtask completed -> 1 / 2 done, then remove second subtask -> 1 / 1 done
-    app.press("label:Toggle subtask Finalize scripture slides")?;
-    app.wait_for("1 / 2 done")?;
-    app.press("label:Remove subtask Test sanctuary projector")?;
-    app.wait_for("1 / 1 done")?;
+    // 5. Calendar workspace: Week and Month modes + stepping.
+    app.press("label:Calendar")?;
+    app.wait_for("Week")?;
+    app.wait_for("Month")?;
+    app.press("label:Month")?;
+    app.press("label:Next")?;
+    app.press("label:Previous")?;
+    app.press("text:Today >> nth=1")?;
+    app.press("label:Week")?;
+
+    // 6. Habits workspace: 7-day grid and live streak increment.
+    app.press("label:Habits")?;
+    app.wait_for("Streak")?;
+    app.wait_for("Take a walk")?;
+    app.wait_for("Daily reflection")?;
+    // Seeded "Take a walk" is unchecked today (streak 2d); checking today increments to 3d.
+    app.wait_for("2d")?;
+    app.press("label:Take a walk Tuesday, December 15, 2026")?;
+    app.wait_for("3d >> nth=1")?;
+    Ok(())
+}
+
+#[test]
+fn focus_studio_and_time_log_concurrent_counters_and_timesheet() -> Result<(), String> {
+    let mut app = start_desktop();
+    let gone_timeout = Duration::from_secs(2);
+    app.wait_for("Schedule")?;
+
+    // 1. Focus Studio: mode switch, deterministic countdown, ambient sound, immersive toggle.
+    app.press("label:Focus")?;
+    app.wait_for("25:00")?;
+
+    app.press("label:Short break")?;
+    app.wait_for("05:00")?;
+    app.press("label:Long break")?;
+    app.wait_for("15:00")?;
+    app.press("label:Focus >> nth=1")?;
+    app.wait_for("25:00")?;
+
+    app.press("label:Start focus")?;
+    app.wait_for("Pause")?;
+    app.fast_forward(Duration::from_secs(5 * 60))?;
+    app.wait_for("text:/^(19:5[0-9]|20:00)$/")?;
+
+    // Ambient sound picker dialog.
+    app.press("label:Ambient sound")?;
+    app.wait_for("Brown noise")?;
+    app.press("label:Brown noise")?;
+    app.wait_for("Sound | Brown noise")?;
+    app.press("label:Ambient sound")?;
+    app.press("label:Off")?;
+    app.wait_for("Sound | Off")?;
+
+    // Immersive fullscreen toggle hides sidebar; Exit immersive view restores it.
+    app.press("label:Immersive view")?;
+    app.wait_for_gone("TIME TOOLS", gone_timeout)?;
+    app.press("label:Exit immersive view")?;
+    app.wait_for("TIME TOOLS")?;
+
+    // Finish and log session opens prototype "Finish session?" confirmation with task-complete option.
+    app.press("label:Finish and log session")?;
+    app.wait_for("Finish session?")?;
+    app.wait_for("Save and complete task")?;
+    app.press("Save time")?;
+    app.wait_for("25:00")?;
+
+    // 2. Time Log: concurrent counters (Now + Same start as first counter), Entries & Timesheet.
+    app.press("label:Time log")?;
+    app.wait_for("logged this week")?;
+    app.wait_for("Start a counter for a task or enter a past session.")?;
+
+    // Start first running counter.
+    app.press("Track time")?;
+    app.wait_for("What are you working on?")?;
+    app.type_text("text:What are you working on?", "Architecture review")?;
+    app.press("Start counter")?;
+    app.wait_for("Architecture review")?;
+
+    app.fast_forward(Duration::from_secs(2 * 60))?;
+
+    // Start second concurrent counter synced to first counter's start time.
+    app.press("Track time")?;
+    app.wait_for("Same start as first counter")?;
+    app.type_text("text:What are you working on?", "Docs sync")?;
+    app.press("label:Same start as first counter")?;
+    app.press("Start counter")?;
+    app.wait_for("Docs sync")?;
+    app.wait_for("Stop all")?;
+
+    // Stop all saves both sessions into weekly Entries.
+    app.press("Stop all")?;
+    app.wait_for("Start a counter for a task or enter a past session.")?;
+    app.wait_for("Architecture review")?;
+    app.wait_for("Docs sync")?;
+
+    // Switch between Entries and 9-column Timesheet matrix.
+    app.press("label:Timesheet")?;
+    app.wait_for("Select a cell to add time. Use Entries to edit an existing log.")?;
+    app.wait_for("Total")?;
+    app.press("label:Entries")?;
+    app.wait_for("Architecture review")?;
+    Ok(())
+}
+
+#[test]
+fn timers_countdown_stopwatch_laps_and_world_clock_offline_atlas() -> Result<(), String> {
+    let mut app = start_desktop();
+    let gone_timeout = Duration::from_secs(2);
+    app.wait_for("Schedule")?;
+
+    // 1. Timers: Countdown progression and Reset.
+    app.press("label:Timers")?;
+    app.wait_for("Tea break")?;
+    app.wait_for("05:00")?;
+    app.wait_for("Reading")?;
+    app.wait_for("20:00")?;
+
+    app.press("label:Start >> nth=0")?;
+    app.fast_forward(Duration::from_secs(60))?;
+    app.wait_for("text:/^(03:5[0-9]|04:00)$/")?;
+    app.press("label:Pause >> nth=0")?;
+    app.press("label:Reset timer >> nth=0")?;
+    app.wait_for("05:00")?;
+
+    // 2. Stopwatch: Start, record multiple laps, pause, reset.
+    app.press("label:Stopwatch")?;
+    app.wait_for("00:00:00.00")?;
+    app.press("label:Start")?;
+    app.fast_forward(Duration::from_secs(3))?;
+    app.press("label:Record lap")?;
+    app.wait_for("Lap 1")?;
+    app.fast_forward(Duration::from_secs(2))?;
+    app.press("label:Record lap")?;
+    app.wait_for("Lap 2")?;
+    app.press("label:Pause")?;
+    app.press("label:Reset stopwatch")?;
+    app.wait_for("00:00:00.00")?;
+
+    // 3. World Clock: offline city search, add/remove city, Day/Night shading toggle.
+    app.press("label:World clock")?;
+    app.wait_for("New York")?;
+    app.wait_for("London")?;
+    app.wait_for("Lagos")?;
+    app.wait_for("Tokyo")?;
+    app.wait_for("Day and night")?;
+
+    // Toggle Day and Night solar terminator shading off and back on.
+    app.press("label:Toggle day and night shading")?;
+    app.press("label:Toggle day and night shading")?;
+
+    // Offline city search over bundled 81,943-city Part 0 atlas (with comma narrowing) and add Dublin.
+    app.type_text("label:Search and add a city", "Dublin, Ireland")?;
+    app.wait_for("text:/cities offline/")?;
+    app.wait_for("Download 5.1M more places")?;
+    app.press("label:Add Dublin, Leinster, Ireland")?;
+    app.wait_for("label:Remove Dublin")?;
+
+    // Remove Dublin cleanly.
+    app.press("label:Remove Dublin")?;
+    app.wait_for_gone("label:Remove Dublin", gone_timeout)?;
+    Ok(())
+}
+
+#[test]
+fn reminders_six_types_spotlight_mini_calendar_add_complete_and_skip() -> Result<(), String> {
+    let mut app = start_desktop();
+    app.wait_for("Schedule")?;
+
+    app.press("label:Reminders")?;
+    app.wait_for("Next up")?;
+    app.wait_for("Keep the planner open and active to receive alerts.")?;
+    app.wait_for("All dates")?;
+    app.wait_for("Stretch break")?;
+    app.wait_for("Research group meeting")?;
+    app.wait_for("Submit chapter draft")?;
+    app.wait_for("Maya's birthday")?;
+    app.wait_for("Renew library books")?;
+    app.wait_for("Wedding anniversary")?;
+
+    // Exercise all 6 reminder type filter chips + All types.
+    for (chip, expected) in [
+        ("label:Alarm", "Stretch break"),
+        ("label:Event", "Research group meeting"),
+        ("label:Task", "Submit chapter draft"),
+        ("label:Birthday", "Maya's birthday"),
+        ("label:Reminder", "Renew library books"),
+        ("label:Anniversary", "Wedding anniversary"),
+    ] {
+        app.press(chip)?;
+        app.wait_for(expected)?;
+    }
+    app.press("label:All types")?;
+
+    // Mini calendar date filter: Today -> All dates.
+    app.press("text:Today >> nth=2")?;
+    app.wait_for("label:Show all dates")?;
+    app.press("label:All dates")?;
+
+    // Add a new birthday via Month dropdown + additional custom Month/Day/Time notification.
+    app.press("New reminder")?;
+    app.wait_for("Remind me about")?;
+    app.press("role:dialog >> label:Birthday")?;
+    app.type_text("text:Whose birthday?", "David")?;
+    app.press("role:dialog >> label:Month")?;
+    app.press("April")?;
+    app.wait_for("text:/April/")?;
+    app.press("role:dialog >> label:Add notification")?;
+    app.wait_for("Custom date & time")?;
+    app.press("role:dialog >> label:Notification month")?;
+    app.press("March")?;
+    app.type_text("role:dialog >> label:Notification day", "25")?;
+    app.type_text("role:dialog >> label:Notification time", "2:30 PM")?;
+    app.wait_for("text:/Mar 25/")?;
+    app.press("Save reminder")?;
+    app.wait_for("David's birthday")?;
+
+    // Add a standard reminder, complete it, and confirm it moves to Completed tab.
+    app.press("New reminder")?;
+    app.wait_for("Remind me about")?;
+    app.type_text("text:Remind me about", "Quarterly Planning")?;
+    app.press("Save reminder")?;
+    app.wait_for("Quarterly Planning")?;
+
+    // Complete the newly added reminder and confirm it moves to Completed tab.
+    app.press("label:Complete Quarterly Planning")?;
+    app.press("label:Completed")?;
+    app.wait_for("Quarterly Planning")?;
+
+    // Return to Upcoming and skip the current occurrence of a repeating reminder.
+    app.press("label:Upcoming")?;
+    app.press("label:Skip this occurrence of Stretch break")?;
+    app.wait_for("Occurrence skipped")?;
+    Ok(())
+}
+
+#[test]
+fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(), String> {
+    // Platform contract assertions: WorldClockNumbered is default, 21 icons total, zero v1_ duplicates.
+    assert_eq!(AppIconId::default(), AppIconId::WorldClockNumbered);
+    assert_eq!(ALL_APP_ICONS.len(), 21);
+    assert_eq!(ALL_APP_ICONS[0], AppIconId::WorldClockNumbered);
+    assert!(AppIconId::WorldClockNumbered.is_default());
+    for icon in ALL_APP_ICONS {
+        let slug = icon.slug();
+        assert!(
+            !slug.contains("v1_") && !slug.contains("v1-"),
+            "unexpected unnumbered v1 duplicate slug: {slug}"
+        );
+    }
+
+    let mut app = start_desktop();
+    app.wait_for("Schedule")?;
+
+    app.press("label:Settings")?;
+    app.wait_for("Preferences for this workspace")?;
+    app.wait_for("Appearance")?;
+    app.wait_for("Tickmark style")?;
+    app.wait_for("App icon")?;
+    app.wait_for("World Clock (Numbered)")?;
+
+    // 1. Cycle through all 10 v3 themes and return to Paper.
+    for theme_label in [
+        "Snow",
+        "Dawn",
+        "Ink",
+        "Nord",
+        "Forge",
+        "Dracula",
+        "Material",
+        "Quiet Light",
+        "Quiet Dark",
+        "Paper",
+    ] {
+        app.press(&format!("label:Theme {theme_label}"))?;
+    }
+
+    // 2. Cycle through all 6 tickmark styles and return to Original.
+    for style_label in ["Classic", "Curved", "Brush", "Sweep", "Chisel", "Original"] {
+        app.press(&format!("label:Tickmark style {style_label}"))?;
+    }
+
+    // 3. Switch bundled App Icons and confirm live top-left brand icon updates + default restoration.
+    app.wait_for("label:Active app icon World Clock (Numbered)")?;
+    app.press("label:App icon Day Planner (Numbered)")?;
+    app.wait_for("Selected Day Planner (Numbered)")?;
+    app.wait_for("label:Active app icon Day Planner (Numbered)")?;
+    app.press("label:App icon World Clock (Numbered)")?;
+    app.wait_for("Selected World Clock (Numbered)")?;
+    app.wait_for("label:Active app icon World Clock (Numbered)")?;
+    app.wait_for("Home & focus scenes")?;
+    app.press("label:Scene category Wildlife")?;
+    app.press("label:Focus scene Chobe Elephants")?;
+    app.press("label:Scene loop interval 10s")?;
+    app.press("label:Scene loop category Wildlife")?;
+    app.wait_for("Extended world cities atlas")?;
+
+    // 4. Toggle 24-hour / 12-hour clock format and Alert sound.
+    app.press("label:24 hour")?;
+    app.press("label:12 hour")?;
+    app.wait_for("On")?;
+    app.press("On")?;
+    app.wait_for("text:Off >> nth=1")?;
+    app.press("text:Off >> nth=1")?;
+    app.wait_for("On")?;
+
+    // 5. Clear sample data and Restore demo workspace cleanly.
+    app.press("Clear sample data")?;
+    app.wait_for("Replace this workspace?")?;
+    app.press("Continue")?;
+    app.wait_for("Sample data cleared")?;
+
+    app.press("Restore demo")?;
+    app.wait_for("Replace this workspace?")?;
+    app.press("Continue")?;
+    app.wait_for("Demo data restored")?;
+
+    // Verify Today demo data is back.
+    app.press("label:Today")?;
+    app.wait_for("Literature review")?;
     Ok(())
 }
