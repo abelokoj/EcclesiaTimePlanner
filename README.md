@@ -22,11 +22,7 @@ habits, reminders, and world time, written from scratch in Pure Rust and Native 
 
 <br>
 
-<a href="docs/ecclesia-time-planner-showcase.mp4">
-  <img src="docs/showcase-poster.png" alt="Watch the 49-second Ecclesia Time Planner 1080p showcase video" width="900">
-</a>
-
-<sub>Click the preview above to watch the 49-second 1080p showcase video (<code>docs/ecclesia-time-planner-showcase.mp4</code>).</sub>
+https://github.com/user-attachments/assets/b1ee34d1-5a9a-4c10-bc45-a7d121429e56
 
 </div>
 
