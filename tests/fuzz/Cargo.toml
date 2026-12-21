@@ -1,0 +1,47 @@
+[package]
+name = "ecclesia-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ecclesia-crypto = { path = "../../crates/crypto" }
+ecclesia-temporal = { path = "../../crates/temporal" }
+ecclesia-calinterop = { path = "../../crates/calinterop" }
+ecclesia-sync = { path = "../../crates/sync" }
+
+# Keep this fuzz package isolated from the root workspace so stock `cargo test`
+# on stable toolchains does not attempt to build libFuzzer targets.
+[workspace]
+
+[[bin]]
+name = "fuzz_ecsp_envelope"
+path = "fuzz_targets/fuzz_ecsp_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_rrule_parser"
+path = "fuzz_targets/fuzz_rrule_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_nlp_parser"
+path = "fuzz_targets/fuzz_nlp_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ics_parser"
+path = "fuzz_targets/fuzz_ics_parser.rs"
+test = false
+doc = false
+bench = false

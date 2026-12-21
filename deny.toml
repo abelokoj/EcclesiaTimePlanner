@@ -1,15 +1,15 @@
-# cargo-deny configuration (AGENTS.md §6–§7). Run: cargo deny check
+# cargo-deny configuration. Run: cargo deny check
 
 [graph]
 all-features = true
 
 [advisories]
 yanked = "deny"
-# Unmaintained (not vulnerable) transitive crates pulled in by NSH (D2) and Loro.
+# Unmaintained (not vulnerable) transitive crates pulled in by NSH and Loro.
 # Re-evaluate whenever NSH or Loro is upgraded.
 ignore = [
     { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill unmaintained, not vulnerable; via loro -> postcard -> heapless" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no successor release; via nsh-core and nsh-base (D2)" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no successor release; via nsh-core and nsh-base" },
 ]
 
 [licenses]
@@ -36,7 +36,7 @@ exceptions = [
 ]
 
 [licenses.private]
-# Our own crates are `publish = false` and carry no licence field until D12 is decided.
+# Workspace crates are `publish = false` and do not set a license field yet.
 ignore = true
 
 [bans]

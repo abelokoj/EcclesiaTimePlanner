@@ -1,0 +1,952 @@
+//! Ecclesia Time Planner v3 application shell.
+//!
+//! Renders the collapsible 240px left sidebar rail, borderless inline top-right
+//! status cluster, main content router, immersive Focus Studio fullscreen mode,
+//! centered modal dialog host, and bottom undo snackbar toast.
+
+use std::time::Duration;
+
+use ecclesia_audio::{BrainwaveBand, NoiseKind, SoundscapePreset};
+use nsh_base::{button, dialog};
+use nsh_core::element::desktop::{current_window, on_app_quit};
+use nsh_core::geometry::percentage;
+use nsh_core::keymap::When;
+use nsh_core::platform::Appearance;
+use nsh_core::prelude::*;
+
+use crate::audio_playback::AmbientAudioHandle;
+use crate::features;
+use crate::persistence::is_ephemeral_test_process;
+use crate::state::{
+    AppStore, DialogKind, FocusSound, NavSection, format_clock_ms, format_live_clock,
+    reminder_is_done,
+};
+use crate::ui::controls::icon_button;
+use crate::ui::icons::{IconKind, icon, icon_with_tick, project_icon};
+use crate::ui::theme::{radius, rgb_alpha};
+
+/// Minimum right-side title-bar padding reserved on Windows for native caption controls (`-`, `□`, `×`).
+const WINDOWS_CAPTION_MIN_RIGHT_PX: f32 = 142.0;
+
+/// Root v3 application shell mounted inside the main window.
+#[component]
+pub(crate) fn Shell() -> impl IntoElement {
+    let store = AppStore::create();
+    let ambient_audio = AmbientAudioHandle::new();
+
+    // Sync native OS window title bar appearance (light/dark) with active v3 theme.
+    effect(move || {
+        let dark = store.theme.get().is_dark();
+        set_color_scheme(if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        });
+    });
+
+    // Drive native procedural Brown / White noise ambient focus playback.
+    effect(move || {
+        let sound = store.focus.with(|f| f.sound);
+        match sound {
+            FocusSound::Off => ambient_audio.stop(),
+            FocusSound::BrownNoise => {
+                ambient_audio.start(
+                    SoundscapePreset::deep_focus(),
+                    NoiseKind::Brown,
+                    BrainwaveBand::Alpha,
+                );
+            }
+            FocusSound::WhiteNoise => {
+                ambient_audio.start(
+                    SoundscapePreset::deep_focus(),
+                    NoiseKind::White,
+                    BrainwaveBand::Alpha,
+                );
+            }
+        }
+    });
+
+    let _ambient_loop = set_interval(AmbientAudioHandle::loop_interval(), move || {
+        ambient_audio.tick_loop();
+    });
+
+    // Live clock & timer/reminder engine tick (obeys Clock::manual() in tests).
+    let _ticker = set_interval(Duration::from_millis(250), move || {
+        store.tick();
+    });
+
+    // Fast centisecond tick only when stopwatch is running in live desktop sessions.
+    let _stopwatch_ticker = set_interval(Duration::from_millis(50), move || {
+        if is_ephemeral_test_process() {
+            return;
+        }
+        if store.stopwatch.with_untracked(|sw| sw.is_running()) {
+            store.now_ms.set(crate::state::now_ms());
+        }
+    });
+
+    // Restore saved non-default OS app icon after initial window creation.
+    let _icon_restore = set_timeout(Duration::from_millis(150), move || {
+        if is_ephemeral_test_process() {
+            return;
+        }
+        let saved = store.settings.with_untracked(|s| s.app_icon);
+        if !saved.is_default() {
+            let _ = ecclesia_time_platform::apply_app_icon(saved);
+        }
+    });
+
+    // Flush encrypted local vault atomically on graceful app quit.
+    on_app_quit(move || {
+        store.save_workspace();
+        async {}
+    });
+
+    // Global keyboard shortcuts matching v3 Settings reference table.
+    let always = KeyOptions {
+        when: When::Always,
+        scope: KeyScope::App,
+        ..KeyOptions::default()
+    };
+    let not_editing = KeyOptions {
+        when: When::NotEditing,
+        scope: KeyScope::App,
+        ..KeyOptions::default()
+    };
+
+    on_key_with("mod+k", always, move |_| {
+        let is_search = matches!(
+            store.dialog.get_untracked(),
+            Some(DialogKind::SearchPalette)
+        );
+        if is_search {
+            store.close_dialog();
+        } else {
+            store.open_dialog(DialogKind::SearchPalette);
+        }
+    });
+
+    on_key_with("mod+b", always, move |_| {
+        store.sidebar_collapsed.update(|c| *c = !*c);
+    });
+
+    on_key_with("escape", always, move |_| {
+        if store.dialog.with_untracked(Option::is_some) {
+            store.close_dialog();
+        } else if store.focus.with_untracked(|f| f.full_focus) {
+            store.focus.update(|f| f.full_focus = false);
+        }
+    });
+
+    on_key_with("n", not_editing, move |_| {
+        if store.dialog.with_untracked(Option::is_none) {
+            store.open_dialog(DialogKind::Task {
+                task_id: None,
+                day: store.selected_day.get_untracked(),
+                start_min: None,
+                len_min: 30,
+                schedule_mode: false,
+            });
+        }
+    });
+
+    on_key_with("t", not_editing, move |_| {
+        if store.dialog.with_untracked(Option::is_none) {
+            store.go(NavSection::Today);
+        }
+    });
+
+    on_key_with("f", not_editing, move |_| {
+        if store.dialog.with_untracked(Option::is_none) {
+            store.go(NavSection::Focus);
+        }
+    });
+
+    view()
+        .relative()
+        .flex_1()
+        .flex_row()
+        .overflow_hidden()
+        .bg(move || store.theme.get().palette().base)
+        .text_color(move || store.theme.get().palette().ink)
+        .child(when(
+            move || !store.sidebar_collapsed.get() && !store.focus.with(|f| f.full_focus),
+            move || sidebar_rail(store),
+        ))
+        .child(main_pane(store))
+        .child(when(
+            move || store.dialog.with(Option::is_some),
+            move || modal_host(store),
+        ))
+        .child(when(
+            move || store.toast.with(Option::is_some),
+            move || snackbar_toast(store),
+        ))
+}
+
+fn active_app_icon(store: AppStore, size_px: f32, radius_px: f32) -> impl IntoElement {
+    view()
+        .test_id("shell-brand-app-icon")
+        .label(move || {
+            let icon_id = store.settings.with(|s| s.app_icon);
+            SharedString::from(format!("Active app icon {}", icon_id.label()))
+        })
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .rounded(px(radius_px))
+        .overflow_hidden()
+        .child(dynamic(move || {
+            let icon_id = store.settings.with(|s| s.app_icon);
+            image(icon_id.tile_data_uri())
+                .w(px(size_px))
+                .h(px(size_px))
+                .rounded(px(radius_px))
+                .object_fit(ResizeMode::Contain)
+                .accessibility_elements_hidden(true)
+        }))
+}
+
+fn sidebar_rail(store: AppStore) -> impl IntoElement {
+    let win = current_window();
+    view()
+        .w(px(240.0))
+        .h_full()
+        .flex_shrink(0.0)
+        .bg(move || store.theme.get().palette().rail)
+        .border_r_1()
+        .border_color(move || store.theme.get().palette().line)
+        .px(px(15.0))
+        .child(
+            // Raised top-left brand header integrated into the window title-bar area.
+            view()
+                .test_id("sidebar-brand-header")
+                .h(px(62.0))
+                .pt(px(6.0))
+                .pb(px(4.0))
+                .pl(move || win.title_bar().left + px(4.0))
+                .pr(px(4.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .flex_shrink(0.0)
+                .window_drag(true)
+                .child(active_app_icon(store, 36.0, 9.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            text("Ecclesia")
+                                .text_size(px(17.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(move || store.theme.get().palette().ink),
+                        )
+                        .child(
+                            text("Time Planner")
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || store.theme.get().palette().muted),
+                        ),
+                )
+                .child(
+                    view()
+                        .window_drag(false)
+                        .flex_shrink(0.0)
+                        .child(icon_button(
+                            store.theme,
+                            IconKind::PanelLeft,
+                            17.0,
+                            "Toggle sidebar",
+                            false,
+                            move || store.sidebar_collapsed.set(true),
+                        )),
+                ),
+        )
+        .child(
+            // Search Ctrl K button
+            button()
+                .accessibility_label("Search tasks and commands")
+                .cursor(Cursor::Pointer)
+                .on_press(move || store.open_dialog(DialogKind::SearchPalette))
+                .mx(px(3.0))
+                .mb(px(16.0))
+                .h(px(37.0))
+                .px(px(12.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(radius::NAV))
+                .bg(move || store.theme.get().palette().panel)
+                .border_1()
+                .border_color(move || store.theme.get().palette().line)
+                .transition_colors()
+                .hover(move |s| s.border_color(move || store.theme.get().palette().muted))
+                .child(icon(IconKind::Search, 16.0, move || {
+                    store.theme.get().palette().muted
+                }))
+                .child(
+                    text("Search")
+                        .flex_1()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || store.theme.get().palette().muted),
+                )
+                .child(
+                    view()
+                        .px(px(5.0))
+                        .py(px(1.5))
+                        .rounded(px(5.0))
+                        .bg(move || store.theme.get().palette().base)
+                        .border_1()
+                        .border_color(move || store.theme.get().palette().line)
+                        .child(
+                            text("Ctrl K")
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || store.theme.get().palette().muted),
+                        ),
+                ),
+        )
+        .child(
+            // Scrollable navigation body
+            scroll().flex_1().scrollbar(false).child(
+                view()
+                    .pb(px(12.0))
+                    .gap(px(2.0))
+                    .children(
+                        NavSection::planner_items()
+                            .into_iter()
+                            .map(|sec| nav_item_row(store, sec)),
+                    )
+                    .child(
+                        view().mt(px(18.0)).mb(px(6.0)).px(px(12.0)).child(
+                            text("TIME TOOLS")
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || store.theme.get().palette().muted),
+                        ),
+                    )
+                    .children(
+                        NavSection::time_tool_items()
+                            .into_iter()
+                            .map(|sec| nav_item_row(store, sec)),
+                    )
+                    .child(
+                        view()
+                            .mt(px(18.0))
+                            .mb(px(6.0))
+                            .pl(px(12.0))
+                            .pr(px(4.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text("PROJECTS")
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || store.theme.get().palette().muted),
+                            )
+                            .child(icon_button(
+                                store.theme,
+                                IconKind::Plus,
+                                15.0,
+                                "New project",
+                                false,
+                                move || store.open_dialog(DialogKind::Project),
+                            )),
+                    )
+                    .child(each(
+                        move || store.projects.get(),
+                        |p| p.id.clone(),
+                        move |p_sig, _idx| {
+                            let p = p_sig.get_untracked();
+                            let pid = p.id.clone();
+                            let title = p.title.clone();
+                            let is_selected = move || {
+                                p_sig.with(|item| {
+                                    store
+                                        .project_filter
+                                        .with(|f| f.as_deref() == Some(item.id.as_str()))
+                                })
+                            };
+                            button()
+                                .accessibility_label(title.clone())
+                                .selected(is_selected)
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.filter_project(Some(pid.clone())))
+                                .w_full()
+                                .min_h(px(33.0))
+                                .px(px(12.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(12.0))
+                                .rounded(px(radius::NAV))
+                                .bg(move || {
+                                    let pal = store.theme.get().palette();
+                                    if is_selected() {
+                                        pal.tint
+                                    } else {
+                                        pal.rail.opacity(0.0)
+                                    }
+                                })
+                                .hover(move |s| {
+                                    s.bg(move || {
+                                        let pal = store.theme.get().palette();
+                                        if is_selected() { pal.tint } else { pal.soft }
+                                    })
+                                })
+                                .child(project_icon(&p.icon, p.tone, 18.0))
+                                .child(
+                                    text(title)
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || {
+                                            let pal = store.theme.get().palette();
+                                            if is_selected() { pal.accent } else { pal.text }
+                                        }),
+                                )
+                        },
+                    )),
+            ),
+        )
+        .child(
+            // Sidebar bottom footer: Settings + Local workspace badge + light/dark toggle
+            view()
+                .flex_shrink(0.0)
+                .pt(px(9.0))
+                .pb(px(14.0))
+                .border_t_1()
+                .border_color(move || store.theme.get().palette().line)
+                .gap(px(8.0))
+                .child(nav_item_row(store, NavSection::Settings))
+                .child(
+                    view()
+                        .pl(px(8.0))
+                        .pr(px(4.0))
+                        .pt(px(4.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            view()
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .flex_shrink(0.0)
+                                .rounded(px(radius::PILL))
+                                .bg(move || store.theme.get().palette().soft)
+                                .border_1()
+                                .border_color(move || store.theme.get().palette().line)
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    text("ET")
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || store.theme.get().palette().text),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    text("Ecclesia")
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || store.theme.get().palette().ink),
+                                )
+                                .child(
+                                    text("Local workspace")
+                                        .text_size(px(11.5))
+                                        .text_color(move || store.theme.get().palette().muted),
+                                ),
+                        )
+                        .child(appearance_toggle_button(store)),
+                ),
+        )
+}
+
+fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
+    let is_selected =
+        move || store.nav.get() == section && store.project_filter.with(Option::is_none);
+    button()
+        .accessibility_label(section.label())
+        .selected(is_selected)
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.go(section))
+        .w_full()
+        .min_h(px(38.0))
+        .px(px(12.0))
+        .flex_row()
+        .items_center()
+        .gap(px(13.0))
+        .rounded(px(radius::NAV))
+        .bg(move || {
+            let p = store.theme.get().palette();
+            if is_selected() {
+                p.tint
+            } else {
+                p.rail.opacity(0.0)
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                let p = store.theme.get().palette();
+                if is_selected() { p.tint } else { p.soft }
+            })
+        })
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || store.theme.get().palette().accent)
+        })
+        .child(icon_with_tick(
+            section.icon(),
+            19.0,
+            move || {
+                let p = store.theme.get().palette();
+                if is_selected() { p.accent } else { p.muted }
+            },
+            move || store.tickmark_style.get(),
+        ))
+        .child(
+            text(section.label())
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    let p = store.theme.get().palette();
+                    if is_selected() { p.accent } else { p.text }
+                }),
+        )
+        .child(when(
+            move || section == NavSection::Tasks,
+            move || {
+                text(move || SharedString::from(store.open_today_count().to_string()))
+                    .text_size(px(12.0))
+                    .tabular_nums()
+                    .text_color(move || {
+                        let p = store.theme.get().palette();
+                        if is_selected() { p.accent } else { p.muted }
+                    })
+            },
+        ))
+        .child(when(
+            move || section == NavSection::TimeLog && store.running.with(|r| !r.is_empty()),
+            move || {
+                view()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded(px(radius::PILL))
+                    .bg(move || store.theme.get().palette().green)
+            },
+        ))
+}
+
+fn appearance_toggle_button(store: AppStore) -> impl IntoElement {
+    button()
+        .accessibility_label("Switch appearance")
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.toggle_light_dark())
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::CHIP))
+        .hover(move |s| s.bg(move || store.theme.get().palette().well))
+        .child(dynamic(move || {
+            let dark = store.theme.get().is_dark();
+            icon(
+                if dark { IconKind::Sun } else { IconKind::Moon },
+                17.0,
+                move || store.theme.get().palette().muted,
+            )
+        }))
+}
+
+fn main_pane(store: AppStore) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .relative()
+        .child(dynamic(move || {
+            let immersive = store.focus.with(|f| f.full_focus);
+            if immersive {
+                view()
+                    .flex_1()
+                    .h_full()
+                    .child(features::focus::render(store))
+                    .into_element()
+            } else {
+                view()
+                    .flex_1()
+                    .h_full()
+                    .child(inline_status_strip(store))
+                    .child(
+                        scroll().flex_1().h_full().scrollbar(true).child(
+                            view().w_full().items_center().child(
+                                view()
+                                    .w_full()
+                                    .max_w(px(1550.0))
+                                    .px(px(34.0))
+                                    .pt(px(8.0))
+                                    .pb(px(44.0))
+                                    .child(active_view_router(store)),
+                            ),
+                        ),
+                    )
+                    .into_element()
+            }
+        }))
+}
+
+fn inline_status_strip(store: AppStore) -> impl IntoElement {
+    let win = current_window();
+    let left_win = win.clone();
+    view()
+        .test_id("window-title-bar")
+        .w_full()
+        .h(px(44.0))
+        .flex_shrink(0.0)
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .window_drag(true)
+        .pl(move || {
+            if store.sidebar_collapsed.get() {
+                left_win.title_bar().left + px(14.0)
+            } else {
+                px(20.0)
+            }
+        })
+        .pr(move || {
+            let min_right = if cfg!(target_os = "windows") {
+                WINDOWS_CAPTION_MIN_RIGHT_PX
+            } else {
+                0.0
+            };
+            px(win.title_bar().right.0.max(min_right) + 12.0)
+        })
+        .child(when(
+            move || store.sidebar_collapsed.get(),
+            move || {
+                view()
+                    .window_drag(false)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_shrink(0.0)
+                    .child(active_app_icon(store, 24.0, 6.0))
+                    .child(icon_button(
+                        store.theme,
+                        IconKind::PanelLeft,
+                        18.0,
+                        "Toggle sidebar",
+                        true,
+                        move || store.sidebar_collapsed.set(false),
+                    ))
+            },
+        ))
+        .child(view().flex_1().h_full())
+        .child(
+            // Active running tracker chip or focus timer chip
+            view()
+                .window_drag(false)
+                .flex_shrink(0.0)
+                .child(dynamic(move || {
+                    let running = store.running.get();
+                    if let Some(first) = running.first() {
+                        let extra = running.len().saturating_sub(1);
+                        let title = first.title.clone();
+                        let first_id = first.task_id.clone();
+                        button()
+                            .accessibility_label("Open Time log")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || store.go(NavSection::TimeLog))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(7.0))
+                            .rounded(px(radius::NAV))
+                            .bg(move || store.theme.get().palette().well)
+                            .child(
+                                view()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded(px(radius::PILL))
+                                    .bg(move || store.theme.get().palette().green),
+                            )
+                            .child(
+                                text(title)
+                                    .max_w(px(120.0))
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || store.theme.get().palette().green),
+                            )
+                            .child(
+                                text(move || {
+                                    let now = store.now_ms.get();
+                                    let elapsed = store.running.with(|list| {
+                                        list.iter()
+                                            .find(|r| r.task_id == first_id)
+                                            .map_or(0, |r| r.elapsed_ms(now))
+                                    });
+                                    let base = format_clock_ms(elapsed, true);
+                                    if extra > 0 {
+                                        SharedString::from(format!("{base} +{extra}"))
+                                    } else {
+                                        SharedString::from(base)
+                                    }
+                                })
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(move || store.theme.get().palette().green),
+                            )
+                            .into_element()
+                    } else {
+                        let show_focus_chip = store.focus.with(|f| f.is_running())
+                            && store.nav.get() != NavSection::Focus;
+                        if show_focus_chip {
+                            button()
+                                .accessibility_label("Open Focus timer")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.go(NavSection::Focus))
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(7.0))
+                                .rounded(px(radius::NAV))
+                                .bg(move || store.theme.get().palette().well)
+                                .child(icon(IconKind::Scan, 15.0, move || {
+                                    store.theme.get().palette().green
+                                }))
+                                .child(
+                                    text(move || {
+                                        let now = store.now_ms.get();
+                                        let rem = store.focus.with(|f| f.remaining_ms(now));
+                                        let ceil_ms = ((rem + 999) / 1_000) * 1_000;
+                                        SharedString::from(format_clock_ms(ceil_ms, false))
+                                    })
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tabular_nums()
+                                    .text_color(move || store.theme.get().palette().green),
+                                )
+                                .into_element()
+                        } else {
+                            view().into_element()
+                        }
+                    }
+                })),
+        )
+        .child(
+            // Live local clock
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(icon(IconKind::Clock3, 15.0, move || {
+                    store.theme.get().palette().muted
+                }))
+                .child(
+                    text(move || {
+                        let now = store.now_ms.get();
+                        let h24 = store.settings.with(|s| s.h24);
+                        SharedString::from(format_live_clock(now, h24))
+                    })
+                    .min_w(px(84.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .tabular_nums()
+                    .text_color(move || store.theme.get().palette().text),
+                ),
+        )
+        .child(
+            // Reminder bell with unread active badge dot
+            view().window_drag(false).flex_shrink(0.0).child(
+                button()
+                    .accessibility_label("Open Reminders")
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || store.go(NavSection::Reminders))
+                    .relative()
+                    .w(px(32.0))
+                    .h(px(32.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(radius::CHIP))
+                    .hover(move |s| s.bg(move || store.theme.get().palette().well))
+                    .child(icon(IconKind::Bell, 17.0, move || {
+                        store.theme.get().palette().muted
+                    }))
+                    .child(when(
+                        move || {
+                            let tasks = store.tasks.get();
+                            store
+                                .reminders
+                                .with(|list| list.iter().any(|r| !reminder_is_done(r, &tasks)))
+                        },
+                        move || {
+                            view()
+                                .absolute()
+                                .top(px(4.0))
+                                .right(px(5.0))
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded(px(radius::PILL))
+                                .bg(move || store.theme.get().palette().accent)
+                                .border_1()
+                                .border_color(move || store.theme.get().palette().base)
+                        },
+                    )),
+            ),
+        )
+        .child(
+            view()
+                .window_drag(false)
+                .flex_shrink(0.0)
+                .child(appearance_toggle_button(store)),
+        )
+}
+
+fn active_view_router(store: AppStore) -> impl IntoElement {
+    dynamic(move || match store.nav.get() {
+        NavSection::Today => features::today::render(store).into_element(),
+        NavSection::Tasks => features::tasks::render(store).into_element(),
+        NavSection::Calendar => features::calendar::render(store).into_element(),
+        NavSection::Habits => features::habits::render(store).into_element(),
+        NavSection::Focus => features::focus::render(store).into_element(),
+        NavSection::TimeLog => features::time_log::render(store).into_element(),
+        NavSection::Timers => features::timers::render(store).into_element(),
+        NavSection::WorldClock => features::world_clock::render(store).into_element(),
+        NavSection::Reminders => features::reminders::render(store).into_element(),
+        NavSection::Reports => features::reports::render(store).into_element(),
+        NavSection::Settings => features::settings::render(store).into_element(),
+    })
+}
+
+fn modal_host(store: AppStore) -> impl IntoElement {
+    let is_alert = move || {
+        matches!(
+            store.dialog.get(),
+            Some(DialogKind::Confirm { .. } | DialogKind::RingingAlert { .. })
+        )
+    };
+    let auto_focus = move || !is_alert();
+    let card_width = move || {
+        let wide = matches!(store.dialog.get(), Some(DialogKind::Reminder { .. }));
+        px(if wide { 586.0 } else { 460.0 })
+    };
+
+    dialog()
+        .role(move || {
+            if is_alert() {
+                AccessibilityRole::AlertDialog
+            } else {
+                AccessibilityRole::Dialog
+            }
+        })
+        .animation(ModalAnimation::Fade)
+        .close_on_escape(true)
+        .auto_focus(auto_focus)
+        .on_cancel(move || store.close_dialog())
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .relative()
+                .items_center()
+                .justify_center()
+                .p(px(20.0))
+                .child(
+                    // Clickable dim backdrop behind the modal surface (excluded from Tab/autoFocus)
+                    view()
+                        .focusable(false)
+                        .label("Close dialog backdrop")
+                        .on_press(move || store.close_dialog())
+                        .absolute()
+                        .inset_0()
+                        .bg(rgb_alpha(0x101812, 0.38).to_hsla()),
+                )
+                .child(
+                    // Centered modal dialog card (586px for Reminder editor, 460px standard)
+                    view()
+                        .w(card_width)
+                        .max_w(percentage(0.94))
+                        .max_h(percentage(0.88))
+                        .rounded(px(radius::DIALOG))
+                        .bg(move || store.theme.get().palette().panel)
+                        .border_1()
+                        .border_color(move || store.theme.get().palette().line)
+                        .shadow_xl()
+                        .overflow_hidden()
+                        .child(scroll().max_h(px(680.0)).scrollbar(true).child(dynamic(
+                            move || features::dialogs::render_dialog(store).into_element(),
+                        ))),
+                ),
+        )
+}
+
+fn snackbar_toast(store: AppStore) -> impl IntoElement {
+    view()
+        .absolute()
+        .bottom(px(24.0))
+        .left_0()
+        .right_0()
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            view()
+                .pointer_events(PointerEvents::Auto)
+                .px(px(18.0))
+                .py(px(12.0))
+                .flex_row()
+                .items_center()
+                .gap(px(16.0))
+                .rounded(px(radius::BLOCK))
+                .bg(move || store.theme.get().palette().ink)
+                .shadow_lg()
+                .child(
+                    text(move || {
+                        SharedString::from(
+                            store.toast.with(|t| {
+                                t.as_ref().map_or_else(String::new, |s| s.message.clone())
+                            }),
+                        )
+                    })
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || store.theme.get().palette().base),
+                )
+                .child(when(
+                    move || store.toast.with(|t| t.as_ref().is_some_and(|s| s.can_undo)),
+                    move || {
+                        button()
+                            .accessibility_label("Undo")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || store.undo())
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.opacity(0.8))
+                            .child(
+                                text("Undo")
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || store.theme.get().palette().base),
+                            )
+                    },
+                )),
+        )
+}

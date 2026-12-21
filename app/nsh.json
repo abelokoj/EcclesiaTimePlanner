@@ -5,7 +5,7 @@
   "build": 1,
   "icon": "assets/icons/master/world-clock-numbered.png",
   "appearance": "system",
-  "rust": "../crates/ecclesia-time-app",
+  "rust": "../crates/app",
   "root": "App",
   "capabilities": {
     "application": true,

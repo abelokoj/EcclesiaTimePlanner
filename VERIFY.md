@@ -93,7 +93,7 @@ What this proves:
 
 ## 5. Performance Budget Regression Tests
 
-Verify deterministic hot-path latency budgets in `ecclesia-time-core` (1,000-task GTD availability + Eisenhower Matrix, 500-block 24-hour conflict detection + free-gap search, and 365-day Loop habit strength + 500-entry analytics rollup):
+Verify deterministic hot-path latency budgets in `ecclesia-time-core` (1,000-task GTD availability + Eisenhower Matrix, 500-block 24-hour conflict detection + free-gap search, and 365-day exponential habit strength + 500-entry analytics rollup):
 
 ```bash
 cargo test -p ecclesia-time-core --test perf_budgets -- --nocapture
@@ -109,12 +109,12 @@ cargo test --release -p ecclesia-time-core --test perf_budgets -- --nocapture
 
 ## 6. Fuzzing Harnesses (Untrusted Input Parsers)
 
-Standalone `cargo-fuzz` (libFuzzer) harnesses live under [`fuzz/`](fuzz/) outside the root Cargo workspace so stock workspace `cargo test` remains fast and stable on stable Rust.
+Standalone `cargo-fuzz` (libFuzzer) harnesses live under [`tests/fuzz/`](tests/fuzz/) outside the root Cargo workspace so stock workspace `cargo test` remains fast and stable on stable Rust.
 
 On Linux or macOS with `nightly` and `cargo-fuzz` installed:
 
 ```bash
-cd fuzz
+cd tests/fuzz
 cargo +nightly fuzz run fuzz_ecsp_envelope -- -max_total_time=60
 cargo +nightly fuzz run fuzz_rrule_parser -- -max_total_time=60
 cargo +nightly fuzz run fuzz_nlp_parser -- -max_total_time=60
@@ -127,11 +127,11 @@ Harnesses verify that untrusted wire bytes, recurrence strings, natural-language
 
 ## 7. Supply-Chain, License & Code Quality Audit
 
-Run the exact workspace quality and dependency policy gates enforced by CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml) and [`deny.toml`](deny.toml)):
+Run the workspace quality and dependency policy gates (`cargo xtask verify` and [`deny.toml`](deny.toml)):
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo xtask verify
 cargo test --workspace --no-fail-fast
 cargo deny check
 ```
