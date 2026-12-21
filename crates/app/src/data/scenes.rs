@@ -185,19 +185,22 @@ const WILDLIFE_SCENES: [FocusSceneId; 5] = [
 /// Available auto-swap loop interval presets (in seconds; `0` disables automatic looping).
 pub(crate) const SCENE_LOOP_INTERVALS: &[u16] = &[0, 5, 10, 15, 30, 60, 300];
 
-/// Formats a loop interval in seconds for chips and compact Home badges.
+/// Formats any loop interval in seconds (`0` = Off, arbitrary custom values like `45s`, `1m 30s`, `2m`, `1h`).
 #[must_use]
-pub(crate) const fn format_loop_interval(secs: u16) -> &'static str {
-    match secs {
-        0 => "Off",
-        5 => "5s",
-        10 => "10s",
-        15 => "15s",
-        30 => "30s",
-        60 => "1m",
-        300 => "5m",
-        _ => "Custom",
+pub(crate) fn format_loop_interval(secs: u16) -> String {
+    if secs == 0 {
+        return "Off".to_owned();
     }
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    if secs.is_multiple_of(3_600) {
+        return format!("{}h", secs / 3_600);
+    }
+    if secs.is_multiple_of(60) {
+        return format!("{}m", secs / 60);
+    }
+    format!("{}m {}s", secs / 60, secs % 60)
 }
 
 /// Cycles to the next loop interval preset when toggled from the Home/Today card.

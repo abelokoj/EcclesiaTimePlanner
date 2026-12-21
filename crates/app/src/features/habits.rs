@@ -6,12 +6,12 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{
-    AppStore, DialogKind, add_days_iso, day_of_month, format_long_date_with_year,
+    AppStore, DialogKind, HabitBoxStyle, add_days_iso, day_of_month, format_long_date_with_year,
     format_short_date, monday_of_iso, week_days_iso, weekday_short,
 };
 use crate::ui::{
     controls::{empty_state, icon_button, page_header, panel_card, primary_button, subtle_button},
-    icons::{IconKind, icon, tickmark_glyph},
+    icons::{IconKind, tickmark_glyph},
     theme::radius,
 };
 
@@ -166,12 +166,50 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             .into_element();
                     }
 
+                    let h24 = store.settings.with(|s| s.h24);
+                    let (box_style, box_shape, tick_raw) = store
+                        .settings
+                        .with(|s| (s.habit_box_style, s.habit_box_shape, s.tickmark_size_px));
+                    let box_radius = box_shape.radius_for(39.0);
+                    let tick_px = f32::from(tick_raw).clamp(12.0, 34.0);
                     let total_habits = habits.len();
                     for (row_idx, habit) in habits.into_iter().enumerate() {
                         let is_last = row_idx + 1 == total_habits;
                         let streak_str = format!("{}d", habit.streak(&today));
                         let edit_id = habit.id.clone();
                         let edit_title = habit.title.clone();
+                        let tone = habit.tone;
+                        let meta_line = habit.meta_summary(h24);
+                        let target_opt = habit.counter_target();
+
+                        let mut title_col = view().gap(px(2.0)).child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .w(px(10.0))
+                                        .h(px(10.0))
+                                        .flex_shrink(0.0)
+                                        .rounded(px(radius::PILL))
+                                        .bg(move || tone.habit_fill(theme.get().is_dark())),
+                                )
+                                .child(
+                                    text(habit.title.clone())
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme.get().palette().ink),
+                                ),
+                        );
+                        if let Some(meta) = meta_line {
+                            title_col = title_col.child(
+                                text(meta)
+                                    .pl(px(18.0))
+                                    .text_size(px(11.5))
+                                    .text_color(move || theme.get().palette().muted),
+                            );
+                        }
 
                         let mut line = view()
                             .w_full()
@@ -192,12 +230,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                         .px(px(4.0))
                                         .rounded(px(radius::CHIP))
                                         .hover(move |s| s.bg(move || theme.get().palette().well))
-                                        .child(
-                                            text(habit.title.clone())
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme.get().palette().ink),
-                                        ),
+                                        .child(title_col),
                                 ),
                             );
 
@@ -209,22 +242,25 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
 
                         for d in &dates {
                             let checked = habit.is_checked(d);
-                            let is_future = d.as_str() > today.as_str();
+                            let count = habit.count_on(d);
+                            let in_range = habit.is_day_in_range(d);
+                            let is_locked = d.as_str() > today.as_str() || !in_range;
                             let hid = habit.id.clone();
                             let day_click = d.clone();
                             let a11y = format!("{} {}", habit.title, format_long_date_with_year(d));
+                            let partial = target_opt.is_some() && count > 0 && !checked;
 
                             let mut cell_btn = button()
                                 .accessibility_label(a11y)
                                 .selected(checked)
-                                .disabled(is_future)
-                                .cursor(if is_future {
+                                .disabled(is_locked)
+                                .cursor(if is_locked {
                                     Cursor::Default
                                 } else {
                                     Cursor::Pointer
                                 })
                                 .on_press(move || {
-                                    if !is_future {
+                                    if !is_locked {
                                         store.toggle_habit_check(&hid, &day_click);
                                     }
                                 })
@@ -232,25 +268,39 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .h(px(39.0))
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(12.0))
-                                .border_1()
+                                .rounded(px(box_radius))
+                                .border(px(2.0))
                                 .border_color(move || {
                                     let p = theme.get().palette();
-                                    if checked { p.green } else { p.line }
+                                    if checked || partial {
+                                        tone.habit_fill(p.is_dark)
+                                    } else {
+                                        match box_style {
+                                            HabitBoxStyle::SoftColor => tone.habit_soft_border(&p),
+                                            HabitBoxStyle::CleanOutline
+                                            | HabitBoxStyle::ThemeFill => p.box_border,
+                                        }
+                                    }
                                 })
                                 .bg(move || {
                                     let p = theme.get().palette();
                                     if checked {
-                                        p.green
+                                        tone.habit_fill(p.is_dark)
+                                    } else if partial {
+                                        tone.habit_soft(&p)
                                     } else {
-                                        p.panel.opacity(0.0)
+                                        match box_style {
+                                            HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
+                                            HabitBoxStyle::ThemeFill => p.well,
+                                            HabitBoxStyle::SoftColor => tone.habit_soft(&p),
+                                        }
                                     }
                                 })
                                 .hover(move |s| {
-                                    if is_future {
+                                    if is_locked {
                                         s
                                     } else {
-                                        s.border_color(move || theme.get().palette().accent)
+                                        s.border_color(move || tone.habit_fill(theme.get().is_dark()))
                                     }
                                 })
                                 .focus_visible(move |s| {
@@ -258,21 +308,36 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                         .outline_color(move || theme.get().palette().accent)
                                 });
 
-                            if is_future {
-                                cell_btn = cell_btn.opacity(0.42);
+                            if is_locked {
+                                cell_btn = cell_btn.opacity(0.36);
                             }
 
-                            cell_btn = if checked {
-                                cell_btn.child(tickmark_glyph(
+                            if let Some(target) = target_opt {
+                                if count > 0 {
+                                    let label_txt = format!("{count}/{target}");
+                                    let txt_sz = if label_txt.len() >= 5 { 10.0 } else { 11.5 };
+                                    cell_btn = cell_btn.child(
+                                        text(label_txt)
+                                            .text_size(px(txt_sz))
+                                            .font_weight(FontWeight::BOLD)
+                                            .tabular_nums()
+                                            .text_color(move || {
+                                                let p = theme.get().palette();
+                                                if checked {
+                                                    tone.habit_on_fill(p.is_dark)
+                                                } else {
+                                                    tone.deep_for(&p)
+                                                }
+                                            }),
+                                    );
+                                }
+                            } else if checked {
+                                cell_btn = cell_btn.child(tickmark_glyph(
                                     move || store.tickmark_style.get(),
-                                    17.0,
-                                    move || theme.get().palette().panel,
-                                ))
-                            } else {
-                                cell_btn.child(icon(IconKind::Circle, 16.0, move || {
-                                    theme.get().palette().muted
-                                }))
-                            };
+                                    tick_px,
+                                    move || tone.habit_on_fill(theme.get().is_dark()),
+                                ));
+                            }
 
                             line = line.child(
                                 view()

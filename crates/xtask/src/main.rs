@@ -308,6 +308,23 @@ fn run_dist(
         ));
     }
 
+    // Always rebuild fresh release binaries before packaging unless explicit prebuilt paths were passed.
+    if exe.is_none() && cli_exe.is_none() {
+        let cargo = cargo_program();
+        run_command(
+            root,
+            &cargo,
+            &[
+                "build",
+                "--release",
+                "-p",
+                "ecclesia-time-app",
+                "-p",
+                "ecclesia-time-cli",
+            ],
+        )?;
+    }
+
     let script = root.join("platforms").join("windows").join("build-msi.ps1");
     let mut args: Vec<String> = vec![
         "-NoProfile".to_owned(),

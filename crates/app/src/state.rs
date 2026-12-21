@@ -1,7 +1,7 @@
 //! Central reactive v3 application store (`AppStore`), seed data, date/time
 //! helpers, NLP quick-task parser, and reminder recurrence/notification engine.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use ecclesia_audio::ChimePreset;
@@ -11,7 +11,8 @@ use ecclesia_temporal::{
     instant_to_local, resolve_floating, system_timezone_id,
 };
 use ecclesia_time_platform::{
-    AppIconId, apply_app_icon, load_saved_app_icon, save_app_icon_choice,
+    AppIconId, WorldClockDateStyle, apply_app_icon_for_date, load_saved_app_icon,
+    load_saved_world_clock_date_style, save_app_icon_choice, save_world_clock_date_style,
 };
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
@@ -147,19 +148,141 @@ pub(crate) struct TaskItem {
     pub(crate) note: String,
 }
 
-/// Daily habit with checked ISO date history (`YYYY-MM-DD`).
+/// Tracking mode for a daily habit: simple checkmark or numeric daily counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum HabitKind {
+    /// Simple done / not-done tickmark per day.
+    #[default]
+    Check,
+    /// Numeric counter targeting `target` units per day (e.g. 8 glasses, 20 pages).
+    Counter { target: u32 },
+}
+
+const fn default_habit_tone() -> ProjectTone {
+    ProjectTone::Sea
+}
+
+/// Draft payload submitted from the New / Edit Habit dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HabitDraft {
+    pub(crate) title: String,
+    pub(crate) tone: ProjectTone,
+    pub(crate) kind: HabitKind,
+    pub(crate) unit: String,
+    pub(crate) start_date: Option<String>,
+    pub(crate) start_time: Option<String>,
+    pub(crate) end_date: Option<String>,
+    pub(crate) end_time: Option<String>,
+}
+
+/// Daily habit with per-habit color, checkmark or counter mode, optional start/end window,
+/// and completion history keyed by ISO date (`YYYY-MM-DD`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HabitItem {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) checks: Vec<String>,
+    #[serde(default = "default_habit_tone")]
+    pub(crate) tone: ProjectTone,
+    #[serde(default)]
+    pub(crate) kind: HabitKind,
+    #[serde(default)]
+    pub(crate) unit: String,
+    #[serde(default)]
+    pub(crate) counts: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub(crate) start_date: Option<String>,
+    #[serde(default)]
+    pub(crate) start_time: Option<String>,
+    #[serde(default)]
+    pub(crate) end_date: Option<String>,
+    #[serde(default)]
+    pub(crate) end_time: Option<String>,
 }
 
 impl HabitItem {
+    /// Returns the numeric target if this is a counter habit.
+    #[must_use]
+    pub(crate) fn counter_target(&self) -> Option<u32> {
+        match self.kind {
+            HabitKind::Check => None,
+            HabitKind::Counter { target } => Some(target.max(1)),
+        }
+    }
+
+    /// Returns the logged count on `day_iso` (`0` if unlogged).
+    #[must_use]
+    pub(crate) fn count_on(&self, day_iso: &str) -> u32 {
+        match self.kind {
+            HabitKind::Check => u32::from(self.checks.iter().any(|d| d == day_iso)),
+            HabitKind::Counter { .. } => self.counts.get(day_iso).copied().unwrap_or(0),
+        }
+    }
+
     /// Returns `true` if this habit was completed on `day_iso`.
     #[must_use]
     pub(crate) fn is_checked(&self, day_iso: &str) -> bool {
-        self.checks.iter().any(|d| d == day_iso)
+        match self.kind {
+            HabitKind::Check => self.checks.iter().any(|d| d == day_iso),
+            HabitKind::Counter { target } => self.count_on(day_iso) >= target.max(1),
+        }
+    }
+
+    /// Returns `true` when `day_iso` falls inside the habit's optional `[start_date, end_date]` window.
+    #[must_use]
+    pub(crate) fn is_day_in_range(&self, day_iso: &str) -> bool {
+        if let Some(start) = self.start_date.as_deref()
+            && day_iso < start
+        {
+            return false;
+        }
+        if let Some(end) = self.end_date.as_deref()
+            && day_iso > end
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Concise metadata line describing counter target and/or optional start/end schedule.
+    #[must_use]
+    pub(crate) fn meta_summary(&self, h24: bool) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(target) = self.counter_target() {
+            let unit = self.unit.trim();
+            if unit.is_empty() {
+                parts.push(format!("Target {target} / day"));
+            } else {
+                parts.push(format!("Target {target} {unit} / day"));
+            }
+        }
+        let fmt_point = |date: Option<&str>, time: Option<&str>| -> Option<String> {
+            match (date, time) {
+                (Some(d), Some(t)) => {
+                    let t_label = parse_hm(t)
+                        .map_or_else(|| t.to_owned(), |m| format_time_of_day(Some(m), h24));
+                    Some(format!("{}, {t_label}", format_short_date(d)))
+                }
+                (Some(d), None) => Some(format_short_date(d)),
+                (None, Some(t)) => Some(
+                    parse_hm(t).map_or_else(|| t.to_owned(), |m| format_time_of_day(Some(m), h24)),
+                ),
+                (None, None) => None,
+            }
+        };
+        let start_str = fmt_point(self.start_date.as_deref(), self.start_time.as_deref());
+        let end_str = fmt_point(self.end_date.as_deref(), self.end_time.as_deref());
+        match (start_str, end_str) {
+            (Some(s), Some(e)) => parts.push(format!("{s} - {e}")),
+            (Some(s), None) => parts.push(format!("From {s}")),
+            (None, Some(e)) => parts.push(format!("Until {e}")),
+            (None, None) => {}
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" | "))
+        }
     }
 
     /// Computes the consecutive daily streak ending on `today_iso` (or yesterday).
@@ -274,6 +397,18 @@ impl FocusState {
             || self.left_ms < (self.length_secs as i64).saturating_mul(1_000)
     }
 
+    /// Returns remaining microseconds at `now_us`.
+    #[must_use]
+    pub(crate) fn remaining_us(&self, now_us: i64) -> i64 {
+        let delta = self.running_since_ms.map_or(0, |since_ms| {
+            now_us.saturating_sub(since_ms.saturating_mul(1_000)).max(0)
+        });
+        self.left_ms
+            .saturating_mul(1_000)
+            .saturating_sub(delta)
+            .max(0)
+    }
+
     /// Returns normalized elapsed progress in `0.0..=1.0`.
     #[must_use]
     pub(crate) fn progress(&self, now_ms: i64) -> f32 {
@@ -346,6 +481,18 @@ impl CountdownTimer {
         self.left_ms.saturating_sub(delta).max(0)
     }
 
+    /// Returns remaining microseconds at `now_us`.
+    #[must_use]
+    pub(crate) fn remaining_us(&self, now_us: i64) -> i64 {
+        let delta = self.running_since_ms.map_or(0, |since_ms| {
+            now_us.saturating_sub(since_ms.saturating_mul(1_000)).max(0)
+        });
+        self.left_ms
+            .saturating_mul(1_000)
+            .saturating_sub(delta)
+            .max(0)
+    }
+
     /// Returns `true` while counting down.
     #[must_use]
     pub(crate) const fn is_running(&self) -> bool {
@@ -369,6 +516,18 @@ impl StopwatchState {
             .running_since_ms
             .map_or(0, |since| now_ms.saturating_sub(since).max(0));
         self.bank_ms.saturating_add(delta).max(0)
+    }
+
+    /// Returns total elapsed microseconds at `now_us`.
+    #[must_use]
+    pub(crate) fn elapsed_us(&self, now_us: i64) -> i64 {
+        let delta = self.running_since_ms.map_or(0, |since_ms| {
+            now_us.saturating_sub(since_ms.saturating_mul(1_000)).max(0)
+        });
+        self.bank_ms
+            .saturating_mul(1_000)
+            .saturating_add(delta)
+            .max(0)
     }
 
     /// Returns `true` while ticking.
@@ -723,6 +882,223 @@ pub(crate) struct ReminderItem {
     pub(crate) cursor_ms: i64,
 }
 
+/// Clock dial presentation variant for Focus Studio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum FocusDialVariant {
+    /// Precision 60-tick horological bezel with perimeter numerals and curved-arc progress trail.
+    #[default]
+    TickRing,
+    /// Adds a live sweeping accent second hand with counterweight lug and soft 3D drop shadow.
+    SweepHand,
+}
+
+impl FocusDialVariant {
+    /// All selectable clock dial variants in Settings order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 2] {
+        [Self::TickRing, Self::SweepHand]
+    }
+
+    /// Display label shown in Settings.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::TickRing => "60-Tick Ring",
+            Self::SweepHand => "Sweep Second Hand",
+        }
+    }
+}
+
+/// Curved-arc progress trail connector connecting `0` -> moving tracker dot -> target endstop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum DialTrailStyle {
+    /// Option 1 (Default): Solid glowing trail behind tracker + dashed runway ahead to bullseye endstop.
+    #[default]
+    SolidTrail,
+    /// Option 2: Tapered 16-segment comet glow intensifying into a 3D beacon + pinned radial endstop.
+    CometGlow,
+    /// Option 3: Recessed 3D hardware track groove filled with a specular-highlighted bar + raised knob.
+    SculptedChannel,
+}
+
+impl DialTrailStyle {
+    /// All three selectable curved-arc trail connector styles.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 3] {
+        [Self::SolidTrail, Self::CometGlow, Self::SculptedChannel]
+    }
+
+    /// Short selector label shown in Settings.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::SolidTrail => "Solid Trail",
+            Self::CometGlow => "Comet Glow",
+            Self::SculptedChannel => "Sculpted Channel",
+        }
+    }
+
+    /// Descriptive caption explaining the visual connector design.
+    #[must_use]
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::SolidTrail => "Option 1: Solid glowing trail + dashed runway to bullseye endstop",
+            Self::CometGlow => "Option 2: Tapered comet glow + hairline guide to pinned endstop",
+            Self::SculptedChannel => {
+                "Option 3: Recessed 3D track channel + specular fill & raised knob"
+            }
+        }
+    }
+}
+
+/// Visual box style for unchecked and checked habit completion tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum HabitBoxStyle {
+    /// Option 1 (Default): Clean thick-edged empty box -> habit color fill + tick.
+    #[default]
+    CleanOutline,
+    /// Option 2: Current theme surface fill + thick border -> habit color fill + tick.
+    ThemeFill,
+    /// Option 3: Soft habit-tinted tile -> solid habit color fill + tick.
+    SoftColor,
+}
+
+impl HabitBoxStyle {
+    /// All three selectable habit box styles in Settings order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 3] {
+        [Self::CleanOutline, Self::ThemeFill, Self::SoftColor]
+    }
+
+    /// Short selector label shown in Settings.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::CleanOutline => "Clean Outline",
+            Self::ThemeFill => "Theme Fill",
+            Self::SoftColor => "Soft Color",
+        }
+    }
+
+    /// Concise caption describing the unticked -> ticked transition.
+    #[must_use]
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::CleanOutline => "Empty thick-edged box; habit color & tick enter when ticked",
+            Self::ThemeFill => "Theme-filled box when unticked; habit color & tick when ticked",
+            Self::SoftColor => "Soft habit-tinted tile; solid color & tick when ticked",
+        }
+    }
+}
+
+/// Corner shape for Habit completion boxes in Habits and Today mini-habits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum HabitBoxShape {
+    /// Default: Soft rounded square (`12 px` on Habits, `7 px` on Today).
+    #[default]
+    RoundedSquare,
+    /// Full circle badge (`pill` radius).
+    Circle,
+    /// Crisp square with subtle `3-4 px` corners.
+    Square,
+}
+
+impl HabitBoxShape {
+    /// All three selectable habit box shapes in Settings order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 3] {
+        [Self::RoundedSquare, Self::Circle, Self::Square]
+    }
+
+    /// Short selector label shown in Settings.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::RoundedSquare => "Rounded square",
+            Self::Circle => "Circle",
+            Self::Square => "Square",
+        }
+    }
+
+    /// Concise caption describing the corner geometry.
+    #[must_use]
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::RoundedSquare => "Soft rounded corners like the default grid",
+            Self::Circle => "Fully rounded circular completion badges",
+            Self::Square => "Crisp square tiles with tight corners",
+        }
+    }
+
+    /// Computes the matching corner radius in pixels for a habit tile of size `box_px`.
+    #[must_use]
+    pub(crate) fn radius_for(self, box_px: f32) -> f32 {
+        match self {
+            Self::RoundedSquare => (box_px * 0.30).round(),
+            Self::Circle => crate::ui::theme::radius::PILL,
+            Self::Square => {
+                if box_px >= 32.0 {
+                    4.0
+                } else {
+                    3.0
+                }
+            }
+        }
+    }
+}
+
+/// Selectable visual styles for the Today Schedule timeline / roadmap connector rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum ScheduleRoadmapStyle {
+    /// Option 1 (Default): 2.5px continuous project-tinted route with circular project medallions.
+    #[default]
+    MedallionRail,
+    /// Option 2: Bold 4px transit-map spine with horizontal branch arms and start/end time stack.
+    MetroSpine,
+    /// Option 3: Tactile 6px recessed vertical groove that fills with progress and time pill badges.
+    ProgressRibbon,
+    /// Option 4: Classic aligned subtle rail with compact project icon nodes.
+    Minimal,
+}
+
+impl ScheduleRoadmapStyle {
+    /// All four selectable Schedule roadmap styles in Settings order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 4] {
+        [
+            Self::MedallionRail,
+            Self::MetroSpine,
+            Self::ProgressRibbon,
+            Self::Minimal,
+        ]
+    }
+
+    /// Short selector label shown in Settings.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::MedallionRail => "Medallion Rail",
+            Self::MetroSpine => "Metro Spine",
+            Self::ProgressRibbon => "Progress Ribbon",
+            Self::Minimal => "Minimal Rail",
+        }
+    }
+
+    /// Concise caption describing the roadmap visual style.
+    #[must_use]
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::MedallionRail => "Continuous color-coded rail with circular project medallions",
+            Self::MetroSpine => "Bold transit spine with branch arms and start/end times",
+            Self::ProgressRibbon => "Recessed progress groove with start-time pill badges",
+            Self::Minimal => "Subtle aligned hairline track with compact project icons",
+        }
+    }
+}
+
+/// Quick-pick tickmark sizes (px) shown in Settings (`25 px` default).
+pub(crate) const TICKMARK_SIZE_PRESETS: [u8; 6] = [18, 21, 23, 25, 27, 29];
+
 /// Workspace preferences persisted inside the encrypted vault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settings {
@@ -730,8 +1106,18 @@ pub(crate) struct Settings {
     pub(crate) theme: ThemeId,
     #[serde(default)]
     pub(crate) tickmark_style: TickmarkStyle,
+    #[serde(default = "default_tickmark_size_px")]
+    pub(crate) tickmark_size_px: u8,
+    #[serde(default)]
+    pub(crate) habit_box_style: HabitBoxStyle,
+    #[serde(default)]
+    pub(crate) habit_box_shape: HabitBoxShape,
+    #[serde(default)]
+    pub(crate) schedule_roadmap_style: ScheduleRoadmapStyle,
     #[serde(default)]
     pub(crate) app_icon: AppIconId,
+    #[serde(default)]
+    pub(crate) world_clock_date_style: WorldClockDateStyle,
     #[serde(default)]
     pub(crate) focus_scene: FocusSceneId,
     #[serde(default)]
@@ -746,10 +1132,22 @@ pub(crate) struct Settings {
     pub(crate) focus_minutes: u16,
     #[serde(default = "default_weekly_goal")]
     pub(crate) weekly_goal_hours: u16,
+    #[serde(default)]
+    pub(crate) dial_variant: FocusDialVariant,
+    #[serde(default)]
+    pub(crate) dial_trail_style: DialTrailStyle,
+    #[serde(default)]
+    pub(crate) show_dial_hands: bool,
+    #[serde(default = "default_microsecond_digits")]
+    pub(crate) microsecond_digits: u8,
 }
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_tickmark_size_px() -> u8 {
+    25
 }
 
 const fn default_focus_minutes() -> u16 {
@@ -760,12 +1158,21 @@ const fn default_weekly_goal() -> u16 {
     30
 }
 
+const fn default_microsecond_digits() -> u8 {
+    2
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeId::Paper,
             tickmark_style: TickmarkStyle::Original,
+            tickmark_size_px: 25,
+            habit_box_style: HabitBoxStyle::CleanOutline,
+            habit_box_shape: HabitBoxShape::RoundedSquare,
+            schedule_roadmap_style: ScheduleRoadmapStyle::MedallionRail,
             app_icon: AppIconId::default(),
+            world_clock_date_style: WorldClockDateStyle::default(),
             focus_scene: FocusSceneId::default(),
             scene_loop_secs: 0,
             scene_loop_scope: SceneLoopScope::All,
@@ -773,6 +1180,10 @@ impl Default for Settings {
             sound_enabled: true,
             focus_minutes: 25,
             weekly_goal_hours: 30,
+            dial_variant: FocusDialVariant::TickRing,
+            dial_trail_style: DialTrailStyle::SolidTrail,
+            show_dial_hands: false,
+            microsecond_digits: 2,
         }
     }
 }
@@ -862,8 +1273,6 @@ pub(crate) enum DialogKind {
         default_date: Option<String>,
     },
     FocusDuration,
-    DefaultFocusMinutes,
-    WeeklyGoal,
     PickFocusTask,
     GoToDate,
     AmbientSound,
@@ -913,6 +1322,7 @@ pub(crate) struct AppStore {
     pub(crate) selected_day: Signal<String>,
     pub(crate) today: Signal<String>,
     pub(crate) now_ms: Signal<i64>,
+    pub(crate) now_us: Signal<i64>,
     pub(crate) sidebar_collapsed: Signal<bool>,
     pub(crate) project_filter: Signal<Option<String>>,
     pub(crate) task_filter: Signal<TaskFilter>,
@@ -958,11 +1368,13 @@ impl AppStore {
     #[must_use]
     pub(crate) fn create() -> Self {
         let now = now_ms();
+        let now_micros = now_us();
         let today = today_iso_at(now);
         let mut snap = load_workspace_snapshot().unwrap_or_else(|| seed_snapshot(&today, now));
 
         if !is_ephemeral_test_process() {
             snap.settings.app_icon = load_saved_app_icon();
+            snap.settings.world_clock_date_style = load_saved_world_clock_date_style();
         }
         set_current_tickmark_style(snap.settings.tickmark_style);
 
@@ -985,6 +1397,7 @@ impl AppStore {
             selected_day: signal(today.clone()),
             today: signal(today),
             now_ms: signal(now),
+            now_us: signal(now_micros),
             sidebar_collapsed: signal(false),
             project_filter: signal(None),
             task_filter: signal(TaskFilter::All),
@@ -1129,6 +1542,37 @@ impl AppStore {
         self.save_workspace();
     }
 
+    /// Sets the tickmark glyph size in pixels (`12..=34`, default `25`).
+    pub(crate) fn set_tickmark_size_px(&self, size_px: u8) {
+        let clamped = size_px.clamp(12, 34);
+        self.settings.update(|s| s.tickmark_size_px = clamped);
+        self.save_workspace();
+    }
+
+    /// Sets the visual style for Habit completion boxes (`CleanOutline`, `ThemeFill`, `SoftColor`).
+    pub(crate) fn set_habit_box_style(&self, style: HabitBoxStyle) {
+        self.settings.update(|s| s.habit_box_style = style);
+        self.save_workspace();
+    }
+
+    /// Sets the corner shape for Habit completion boxes (`RoundedSquare`, `Circle`, `Square`).
+    pub(crate) fn set_habit_box_shape(&self, shape: HabitBoxShape) {
+        self.settings.update(|s| s.habit_box_shape = shape);
+        self.save_workspace();
+    }
+
+    /// Updates the Today Schedule roadmap connector style (`MedallionRail`, `MetroSpine`, `ProgressRibbon`, `Minimal`).
+    pub(crate) fn set_schedule_roadmap_style(&self, style: ScheduleRoadmapStyle) {
+        self.settings.update(|s| s.schedule_roadmap_style = style);
+        self.save_workspace();
+    }
+
+    /// Extracts the `(month, day)` pair (`1..=12`, `1..=31`) from today's ISO date (`YYYY-MM-DD`).
+    #[must_use]
+    pub(crate) fn today_month_day(&self) -> (u8, u8) {
+        self.today.with(|iso| month_day_from_iso(iso))
+    }
+
     /// Switches the bundled application icon live via `ecclesia-time-platform`.
     pub(crate) fn set_app_icon(&self, icon: AppIconId) {
         self.settings.update(|s| s.app_icon = icon);
@@ -1137,11 +1581,35 @@ impl AppStore {
                 .set(Some(format!("Selected {}", icon.label())));
         } else {
             let _ = save_app_icon_choice(icon);
-            match apply_app_icon(icon) {
+            let (month, day) = month_day_from_iso(&self.today.get_untracked());
+            let date_style = self.settings.with_untracked(|s| s.world_clock_date_style);
+            match apply_app_icon_for_date(icon, month, day, date_style) {
                 Ok(report) => self
                     .app_icon_status
                     .set(Some(report.note.message().to_owned())),
                 Err(err) => self.app_icon_status.set(Some(err.to_string())),
+            }
+        }
+        self.save_workspace();
+    }
+
+    /// Switches the World Clock date aperture style (Options 1-3) and refreshes the OS icon when active.
+    pub(crate) fn set_world_clock_date_style(&self, style: WorldClockDateStyle) {
+        self.settings.update(|s| s.world_clock_date_style = style);
+        let active_icon = self.settings.with_untracked(|s| s.app_icon);
+        if is_ephemeral_test_process() {
+            self.app_icon_status
+                .set(Some(format!("Date display: {}", style.label())));
+        } else {
+            let _ = save_world_clock_date_style(style);
+            if active_icon.is_dynamic_month_day_icon() {
+                let (month, day) = month_day_from_iso(&self.today.get_untracked());
+                match apply_app_icon_for_date(active_icon, month, day, style) {
+                    Ok(report) => self
+                        .app_icon_status
+                        .set(Some(report.note.message().to_owned())),
+                    Err(err) => self.app_icon_status.set(Some(err.to_string())),
+                }
             }
         }
         self.save_workspace();
@@ -1155,9 +1623,10 @@ impl AppStore {
         self.save_workspace();
     }
 
-    /// Sets the automatic Home/Today scene slideshow loop interval in seconds (`0` = Off).
+    /// Sets the automatic Home/Today scene slideshow loop interval in seconds (`0` = Off, max `3600`).
     pub(crate) fn set_scene_loop_secs(&self, secs: u16) {
-        self.settings.update(|s| s.scene_loop_secs = secs);
+        let clamped = secs.min(3_600);
+        self.settings.update(|s| s.scene_loop_secs = clamped);
         self.scene_last_swap_ms.set(self.now_ms.get_untracked());
         self.save_workspace();
     }
@@ -1218,28 +1687,52 @@ impl AppStore {
         self.save_workspace();
     }
 
-    /// Updates default Focus session length in minutes.
+    /// Updates default Focus session length in minutes (`1..=240`).
     pub(crate) fn set_focus_minutes(&self, minutes: u16) {
         let clamped = minutes.clamp(1, 240);
-        self.mutate(Some("Saved"), || {
-            self.settings.update(|s| s.focus_minutes = clamped);
-            let should_reset = self.focus.with_untracked(|f| !f.is_used() && f.mode == 0);
-            if should_reset {
-                let secs = u64::from(clamped) * 60;
-                self.focus.update(|f| {
-                    f.length_secs = secs;
-                    f.left_ms = (secs as i64) * 1_000;
-                });
-            }
-        });
+        self.settings.update(|s| s.focus_minutes = clamped);
+        let should_reset = self.focus.with_untracked(|f| !f.is_used() && f.mode == 0);
+        if should_reset {
+            let secs = u64::from(clamped) * 60;
+            self.focus.update(|f| {
+                f.length_secs = secs;
+                f.left_ms = (secs as i64) * 1_000;
+            });
+        }
+        self.save_workspace();
     }
 
-    /// Updates weekly time-logged goal in hours.
+    /// Updates weekly time-logged goal in hours (`1..=168`).
     pub(crate) fn set_weekly_goal_hours(&self, hours: u16) {
         let clamped = hours.clamp(1, 168);
-        self.mutate(Some("Saved"), || {
-            self.settings.update(|s| s.weekly_goal_hours = clamped);
-        });
+        self.settings.update(|s| s.weekly_goal_hours = clamped);
+        self.save_workspace();
+    }
+
+    /// Sets the clock dial variant (`60-Tick Ring` vs `Sweep Second Hand`).
+    pub(crate) fn set_dial_variant(&self, variant: FocusDialVariant) {
+        self.settings.update(|s| s.dial_variant = variant);
+        self.save_workspace();
+    }
+
+    /// Sets the curved-arc progress trail connector style (Options 1/2/3).
+    pub(crate) fn set_dial_trail_style(&self, style: DialTrailStyle) {
+        self.settings.update(|s| s.dial_trail_style = style);
+        self.save_workspace();
+    }
+
+    /// Toggles the horological tapered baton Hour & Minute hands on the focus dial.
+    pub(crate) fn toggle_dial_hands(&self) {
+        let next = !self.settings.with_untracked(|s| s.show_dial_hands);
+        self.settings.update(|s| s.show_dial_hands = next);
+        self.save_workspace();
+    }
+
+    /// Sets how many microsecond digits (`0..=6`, where `0` disables microseconds) appear on counters.
+    pub(crate) fn set_microsecond_digits(&self, digits: u8) {
+        let clamped = digits.min(6);
+        self.settings.update(|s| s.microsecond_digits = clamped);
+        self.save_workspace();
     }
 
     /// Plays the soft horological alert chime when sound is enabled.
@@ -1507,8 +2000,13 @@ impl AppStore {
         Ok(())
     }
 
-    /// Creates a new project and navigates to its filtered task list.
-    pub(crate) fn add_project(&self, title: String, tone: ProjectTone) -> Result<(), String> {
+    /// Creates a new project with the chosen color tone and icon, then opens its filtered task list.
+    pub(crate) fn add_project(
+        &self,
+        title: String,
+        tone: ProjectTone,
+        icon: String,
+    ) -> Result<(), String> {
         let trimmed = title.trim().to_owned();
         if trimmed.is_empty() {
             return Err("Enter a name.".to_owned());
@@ -1519,6 +2017,14 @@ impl AppStore {
         if exists {
             return Err("Use a different project name.".to_owned());
         }
+        let icon_name = {
+            let clean = icon.trim();
+            if clean.is_empty() {
+                "Folder".to_owned()
+            } else {
+                clean.to_owned()
+            }
+        };
         let pid = self.alloc_id("proj");
         self.mutate(Some("Project created"), || {
             self.projects.update(|list| {
@@ -1526,7 +2032,7 @@ impl AppStore {
                     id: pid.clone(),
                     title: trimmed,
                     tone,
-                    icon: "Folder".to_owned(),
+                    icon: icon_name,
                 });
             });
             self.nav.set(NavSection::Tasks);
@@ -1536,7 +2042,8 @@ impl AppStore {
         Ok(())
     }
 
-    /// Toggles a habit completion check for `day_iso` (ignoring future dates).
+    /// Toggles a checkmark habit or advances a counter habit for `day_iso`
+    /// (ignoring future dates or days outside the habit's start/end window).
     pub(crate) fn toggle_habit_check(&self, habit_id: &str, day_iso: &str) {
         let today = self.today.get_untracked();
         if day_iso > today.as_str() {
@@ -1545,19 +2052,113 @@ impl AppStore {
         self.mutate(None, || {
             self.habits.update(|list| {
                 if let Some(h) = list.iter_mut().find(|h| h.id == habit_id) {
-                    if let Some(pos) = h.checks.iter().position(|d| d == day_iso) {
-                        h.checks.remove(pos);
-                    } else {
-                        h.checks.push(day_iso.to_owned());
-                        h.checks.sort();
+                    if !h.is_day_in_range(day_iso) {
+                        return;
+                    }
+                    match h.kind {
+                        HabitKind::Check => {
+                            if let Some(pos) = h.checks.iter().position(|d| d == day_iso) {
+                                h.checks.remove(pos);
+                            } else {
+                                h.checks.push(day_iso.to_owned());
+                                h.checks.sort();
+                            }
+                        }
+                        HabitKind::Counter { target } => {
+                            let goal = target.max(1);
+                            let cur = h.counts.get(day_iso).copied().unwrap_or(0);
+                            if cur >= goal {
+                                h.counts.remove(day_iso);
+                            } else {
+                                h.counts.insert(day_iso.to_owned(), cur.saturating_add(1));
+                            }
+                        }
                     }
                 }
             });
         });
     }
 
-    /// Creates or renames a daily habit.
-    pub(crate) fn upsert_habit(&self, habit_id: Option<&str>, title: String) {
+    /// Adjusts a counter habit's logged value for `day_iso` by `delta` (`+1` or `-1`).
+    pub(crate) fn step_habit_count(&self, habit_id: &str, day_iso: &str, delta: i32) {
+        let today = self.today.get_untracked();
+        if day_iso > today.as_str() {
+            return;
+        }
+        self.mutate(None, || {
+            self.habits.update(|list| {
+                if let Some(h) = list.iter_mut().find(|h| h.id == habit_id) {
+                    if !h.is_day_in_range(day_iso) || !matches!(h.kind, HabitKind::Counter { .. }) {
+                        return;
+                    }
+                    let cur = h.counts.get(day_iso).copied().unwrap_or(0) as i64;
+                    let next = (cur + i64::from(delta)).clamp(0, 9_999) as u32;
+                    if next == 0 {
+                        h.counts.remove(day_iso);
+                    } else {
+                        h.counts.insert(day_iso.to_owned(), next);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Creates or updates a daily habit (checkmark or counter, per-habit color, optional start/end window).
+    pub(crate) fn upsert_habit(
+        &self,
+        habit_id: Option<&str>,
+        draft: HabitDraft,
+    ) -> Result<(), String> {
+        let title = draft.title.trim().to_owned();
+        if title.is_empty() {
+            return Err("Enter a name.".to_owned());
+        }
+        let kind = match draft.kind {
+            HabitKind::Check => HabitKind::Check,
+            HabitKind::Counter { target } => {
+                if target == 0 || target > 9_999 {
+                    return Err("Daily target must be between 1 and 9999.".to_owned());
+                }
+                HabitKind::Counter { target }
+            }
+        };
+        if let Some(sd) = draft.start_date.as_deref()
+            && parse_iso_date(sd).is_none()
+        {
+            return Err("Use YYYY-MM-DD for start date.".to_owned());
+        }
+        if let Some(ed) = draft.end_date.as_deref()
+            && parse_iso_date(ed).is_none()
+        {
+            return Err("Use YYYY-MM-DD for end date.".to_owned());
+        }
+        let start_time = match draft.start_time.as_deref() {
+            Some(t) if !t.trim().is_empty() => {
+                let mins = parse_hm(t).ok_or_else(|| "Enter a valid start time.".to_owned())?;
+                Some(format_hm(mins))
+            }
+            _ => None,
+        };
+        let end_time = match draft.end_time.as_deref() {
+            Some(t) if !t.trim().is_empty() => {
+                let mins = parse_hm(t).ok_or_else(|| "Enter a valid end time.".to_owned())?;
+                Some(format_hm(mins))
+            }
+            _ => None,
+        };
+        if let (Some(sd), Some(ed)) = (draft.start_date.as_deref(), draft.end_date.as_deref()) {
+            if ed < sd {
+                return Err("End date cannot be earlier than start date.".to_owned());
+            }
+            if ed == sd
+                && let (Some(st), Some(et)) = (start_time.as_deref(), end_time.as_deref())
+                && et < st
+            {
+                return Err("End time cannot be earlier than start time.".to_owned());
+            }
+        }
+
+        let unit = draft.unit.trim().to_owned();
         let new_id = if habit_id.is_some() {
             String::new()
         } else {
@@ -1569,15 +2170,31 @@ impl AppStore {
                     && let Some(h) = list.iter_mut().find(|h| h.id == existing_id)
                 {
                     h.title = title;
+                    h.tone = draft.tone;
+                    h.kind = kind;
+                    h.unit = unit;
+                    h.start_date = draft.start_date;
+                    h.start_time = start_time;
+                    h.end_date = draft.end_date;
+                    h.end_time = end_time;
                 } else {
                     list.push(HabitItem {
                         id: new_id,
                         title,
                         checks: Vec::new(),
+                        tone: draft.tone,
+                        kind,
+                        unit,
+                        counts: BTreeMap::new(),
+                        start_date: draft.start_date,
+                        start_time,
+                        end_date: draft.end_date,
+                        end_time,
                     });
                 }
             });
         });
+        Ok(())
     }
 
     /// Removes a daily habit.
@@ -1605,9 +2222,9 @@ impl AppStore {
         self.save_workspace();
     }
 
-    /// Applies an explicit Focus timer duration in minutes (resets current countdown).
-    pub(crate) fn set_focus_duration_minutes(&self, minutes: u16) {
-        let secs = u64::from(minutes.clamp(1, 240)) * 60;
+    /// Applies an explicit Focus timer duration in total seconds (1s..=24h, resets current countdown).
+    pub(crate) fn set_focus_duration_secs(&self, total_secs: u64) {
+        let secs = total_secs.clamp(1, 24 * 3600);
         self.mutate(Some("Saved"), || {
             self.focus.update(|f| {
                 f.length_secs = secs;
@@ -2385,6 +3002,26 @@ impl AppStore {
     pub(crate) fn tick(&self) {
         let now = now_ms();
         self.now_ms.set(now);
+        self.now_us.set(now_us());
+
+        // Detect midnight local date rollover and refresh dynamic Day Planner OS icons.
+        if !is_ephemeral_test_process() {
+            let current_day_iso = today_iso();
+            if self.today.with_untracked(|prev| prev != &current_day_iso) {
+                let prev_today = self.today.get_untracked();
+                self.today.set(current_day_iso.clone());
+                if self.selected_day.with_untracked(|sel| sel == &prev_today) {
+                    self.selected_day.set(current_day_iso.clone());
+                }
+                let (active_icon, date_style) = self
+                    .settings
+                    .with_untracked(|s| (s.app_icon, s.world_clock_date_style));
+                if active_icon.is_dynamic_date_icon() {
+                    let (month, day) = month_day_from_iso(&current_day_iso);
+                    let _ = apply_app_icon_for_date(active_icon, month, day, date_style);
+                }
+            }
+        }
 
         // Automatic Home / Focus scene slideshow loop (5s, 10s, 15s, 30s, 1m, 5m)
         let loop_secs = self.settings.with_untracked(|s| s.scene_loop_secs);
@@ -2866,13 +3503,17 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
 
     let focus_task_id = tasks.get(1).map_or_else(String::new, |t| t.id.clone());
 
-    // 3 seeded habits with 13-day history (line 475)
+    // 3 seeded habits with distinct per-habit colors and 13-day history
     let habit_days = days_from_iso(&add_days_iso(anchor_iso, -12), 13);
-    let habit_titles = ["Read for 20 minutes", "Take a walk", "Daily reflection"];
-    let habits: Vec<HabitItem> = habit_titles
+    let habit_seeds = [
+        ("Read for 20 minutes", ProjectTone::Sea),
+        ("Take a walk", ProjectTone::Sky),
+        ("Daily reflection", ProjectTone::Iris),
+    ];
+    let habits: Vec<HabitItem> = habit_seeds
         .iter()
         .enumerate()
-        .map(|(j, title)| {
+        .map(|(j, (title, tone))| {
             let checks = habit_days
                 .iter()
                 .enumerate()
@@ -2883,6 +3524,14 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
                 id: next_id("hab"),
                 title: (*title).to_owned(),
                 checks,
+                tone: *tone,
+                kind: HabitKind::Check,
+                unit: String::new(),
+                counts: BTreeMap::new(),
+                start_date: None,
+                start_time: None,
+                end_date: None,
+                end_time: None,
             }
         })
         .collect();
@@ -3119,6 +3768,31 @@ pub(crate) fn now_ms() -> i64 {
     nsh_core::time::unix_ms() as i64
 }
 
+/// Current UTC Unix timestamp in microseconds (`now_ms * 1000` in deterministic headless tests,
+/// true microsecond wall-clock precision in live desktop sessions).
+#[must_use]
+pub(crate) fn now_us() -> i64 {
+    if is_ephemeral_test_process() {
+        return now_ms().saturating_mul(1_000);
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or_else(|_| now_ms().saturating_mul(1_000), |d| d.as_micros() as i64)
+}
+
+/// Returns normalized local `(hour_fraction, minute_fraction, second_fraction)` in `0.0..1.0`
+/// for smooth horological clock hands at `now_us`.
+#[must_use]
+pub(crate) fn local_hand_fractions(now_us: i64) -> (f32, f32, f32) {
+    let ms = now_us.div_euclid(1_000);
+    let sub_sec = (now_us.rem_euclid(1_000_000) as f32) / 1_000_000.0;
+    let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
+    let sec = f32::from(local.second) + sub_sec;
+    let min = f32::from(local.minute) + sec / 60.0;
+    let hour = f32::from(local.hour % 12) + min / 60.0;
+    (hour / 12.0, min / 60.0, sec / 60.0)
+}
+
 /// Today's local ISO date (`YYYY-MM-DD`).
 #[must_use]
 pub(crate) fn today_iso() -> String {
@@ -3130,6 +3804,22 @@ pub(crate) fn today_iso() -> String {
 pub(crate) fn today_iso_at(ms: i64) -> String {
     let local = instant_to_local(AbsoluteInstant::from_utc_ms(ms));
     format!("{:04}-{:02}-{:02}", local.year, local.month, local.day)
+}
+
+/// Extracts the calendar `(month, day)` pair (`1..=12`, `1..=31`) from an ISO date (`YYYY-MM-DD`).
+#[must_use]
+pub(crate) fn month_day_from_iso(iso: &str) -> (u8, u8) {
+    let mut parts = iso.split('-');
+    let _year = parts.next();
+    let month = parts
+        .next()
+        .and_then(|m| m.parse::<u8>().ok())
+        .map_or(1, |m| m.clamp(1, 12));
+    let day = parts
+        .next()
+        .and_then(|d| d.parse::<u8>().ok())
+        .map_or(1, |d| d.clamp(1, 31));
+    (month, day)
 }
 
 /// Local 24-hour time (`HH:MM`) at UTC `ms`.
@@ -3433,12 +4123,32 @@ pub(crate) fn format_clock_ms(ms: i64, full_hms: bool) -> String {
     }
 }
 
-/// Formats stopwatch milliseconds with centiseconds (`HH:MM:SS.cc`).
+/// Formats the fractional microsecond suffix (e.g. `".45"` for 2 digits, `".456120"` for 6 digits,
+/// or `""` when `digits == 0`).
 #[must_use]
-pub(crate) fn format_stopwatch_ms(ms: i64) -> String {
-    let clamped = ms.max(0);
-    let cs = (clamped % 1_000) / 10;
-    format!("{}.{cs:02}", format_clock_ms(clamped, true))
+pub(crate) fn format_micros_suffix(total_us: i64, digits: u8) -> String {
+    let d = usize::from(digits.min(6));
+    if d == 0 {
+        return String::new();
+    }
+    let frac_us = (total_us.max(0) % 1_000_000) as u32;
+    let full = format!("{frac_us:06}");
+    format!(".{}", &full[..d])
+}
+
+/// Formats stopwatch elapsed microseconds as `HH:MM:SS` plus optional `0..=6` microsecond digits.
+#[must_use]
+pub(crate) fn format_stopwatch_us(total_us: i64, digits: u8) -> String {
+    let clamped = total_us.max(0);
+    let base = format_clock_ms(clamped / 1_000, true);
+    let suffix = format_micros_suffix(clamped, digits);
+    format!("{base}{suffix}")
+}
+
+/// Formats stopwatch milliseconds with configurable microsecond digits (`HH:MM:SS.uu`).
+#[must_use]
+pub(crate) fn format_stopwatch_ms(ms: i64, digits: u8) -> String {
+    format_stopwatch_us(ms.max(0).saturating_mul(1_000), digits)
 }
 
 /// Formats a UTC timestamp in local time (`Dec 15 at 2:30 PM`).
@@ -3472,14 +4182,14 @@ pub(crate) fn format_zone_time(
     if let Ok(reading) = convert_instant(instant, zone) {
         let dt = reading.local;
         let time_s = if h24 {
-            format!("{:02}:{:02}", dt.hour, dt.minute)
+            format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)
         } else {
             let h12 = match dt.hour % 12 {
                 0 => 12,
                 v => v,
             };
             let suffix = if dt.hour < 12 { "AM" } else { "PM" };
-            format!("{h12}:{:02} {suffix}", dt.minute)
+            format!("{h12}:{:02}:{:02} {suffix}", dt.minute, dt.second)
         };
         let iso = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
         let date_s = format!("{}, {}", weekday_short(&iso), format_short_date(&iso));
@@ -3492,9 +4202,8 @@ pub(crate) fn format_zone_time(
     } else {
         let local = instant_to_local(instant);
         let iso = format!("{:04}-{:02}-{:02}", local.year, local.month, local.day);
-        let min = u16::from(local.hour) * 60 + u16::from(local.minute);
         (
-            format_time_of_day(Some(min), h24),
+            format_live_clock(ms, h24),
             format_short_date(&iso),
             (local.hour, local.minute, local.second),
             0,

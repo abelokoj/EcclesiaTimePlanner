@@ -1114,6 +1114,7 @@ dependencies = [
  "ecclesia-temporal",
  "objc2",
  "objc2-foundation",
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

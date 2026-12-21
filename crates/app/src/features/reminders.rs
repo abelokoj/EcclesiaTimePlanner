@@ -64,24 +64,30 @@ fn render_next_up_spotlight(
         .relative()
         .overflow_hidden()
         .rounded(px(radius::PANEL))
-        .border_1()
-        .border_color(move || theme.get().palette().line)
+        .bg(move || theme.get().palette().base)
         .focus_visible(move |s| {
             s.outline(px(2.0))
                 .outline_color(move || theme.get().palette().accent)
         })
-        .child(dynamic(move || {
-            image(store.active_scene.get().data_uri())
+        .child(
+            image(move || store.active_scene.get().data_uri())
                 .absolute()
-                .inset_0()
-                .w_full()
-                .h_full()
+                .inset(px(1.0))
+                .rounded(px(radius::PANEL - 1.0))
                 .object_fit(ResizeMode::Cover)
-        }))
-        .child(view().absolute().inset_0().bg(move || {
-            let p = theme.get().palette();
-            p.panel.opacity(if p.is_dark { 0.80 } else { 0.64 })
-        }))
+                .pointer_events(PointerEvents::None),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset(px(1.0))
+                .rounded(px(radius::PANEL - 1.0))
+                .pointer_events(PointerEvents::None)
+                .bg(move || {
+                    let p = theme.get().palette();
+                    p.panel.opacity(if p.is_dark { 0.80 } else { 0.64 })
+                }),
+        )
         .child(
             view()
                 .relative()
@@ -146,6 +152,15 @@ fn render_next_up_spotlight(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(move || theme.get().palette().text),
                 ),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius::PANEL))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .pointer_events(PointerEvents::None),
         )
 }
 
@@ -569,9 +584,11 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
             .into_element()
     });
 
-    // Main grouped reminders list
+    // Main grouped reminders list (rebuilds at most once per minute for occurrence sorting,
+    // never on 33ms/250ms sub-second ticks so button clicks are never swallowed).
+    let minute_bucket = computed(move || store.now_ms.get() / 60_000);
     let list_body = dynamic(move || {
-        let now = store.now_ms.get();
+        let now = minute_bucket.get() * 60_000;
         let today = store.today.get();
         let tab = store.reminders_tab.get();
         let type_filter = store.reminders_type_filter.get();

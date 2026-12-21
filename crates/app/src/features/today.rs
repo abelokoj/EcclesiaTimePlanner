@@ -6,9 +6,10 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{
-    AppStore, DialogKind, NavSection, TaskItem, add_days_iso, day_of_month, day_project_badges,
-    format_clock_ms, format_duration_min, format_long_date_with_year, format_short_date,
-    format_time_of_day, min_now_at, monday_of_iso, week_days_iso, weekday_long, weekday_short,
+    AppStore, DialogKind, HabitBoxStyle, NavSection, ScheduleRoadmapStyle, TaskItem, add_days_iso,
+    day_of_month, day_project_badges, format_clock_ms, format_duration_min,
+    format_long_date_with_year, format_short_date, format_time_of_day, min_now_at, monday_of_iso,
+    week_days_iso, weekday_long, weekday_short,
 };
 use crate::ui::{
     controls::{
@@ -282,11 +283,13 @@ fn week_strip(store: AppStore) -> impl IntoElement {
 fn timeline(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
 
+    let now_min_sig = computed(move || min_now_at(store.now_ms.get()));
     dynamic(move || {
         let day = store.selected_day.get();
         let today = store.today.get();
-        let now_min = min_now_at(store.now_ms.get());
+        let now_min = now_min_sig.get();
         let h24 = store.settings.with(|s| s.h24);
+        let roadmap_style = store.settings.with(|s| s.schedule_roadmap_style);
         let events = store.planned_tasks(&day);
 
         let mut col = view().w_full();
@@ -304,6 +307,7 @@ fn timeline(store: AppStore) -> impl IntoElement {
                 let start = task.start_min.unwrap_or(0);
                 let end = start.saturating_add(task.len_min);
                 let is_now = task.day == today && !task.done && now_min >= start && now_min < end;
+                let is_past = task.done || (task.day == today && now_min >= end);
                 let is_first = idx == 0;
                 let is_last = idx + 1 == count;
                 let next_task = events.get(idx + 1);
@@ -318,10 +322,12 @@ fn timeline(store: AppStore) -> impl IntoElement {
                     store,
                     task.clone(),
                     h24,
+                    roadmap_style,
                     is_now,
+                    is_past,
                     is_first,
                     is_last && !has_gap_row,
-                    idx > 0,
+                    idx > 0 && !has_gap_row,
                 ));
 
                 if next_task.is_some() {
@@ -332,6 +338,8 @@ fn timeline(store: AppStore) -> impl IntoElement {
                         let label = format!("{} free", format_duration_min(gap_min as u32));
                         col = col.child(gap_row(
                             theme,
+                            roadmap_style,
+                            is_past,
                             IconKind::Plus,
                             13.0,
                             label,
@@ -353,6 +361,8 @@ fn timeline(store: AppStore) -> impl IntoElement {
                         let label = format!("{} overlap", format_duration_min(overlap_mins));
                         col = col.child(gap_row(
                             theme,
+                            roadmap_style,
+                            is_past,
                             IconKind::CircleAlert,
                             14.0,
                             label,
@@ -373,6 +383,12 @@ fn timeline(store: AppStore) -> impl IntoElement {
             }
         }
 
+        let add_ml = match roadmap_style {
+            ScheduleRoadmapStyle::MedallionRail => 102.0,
+            ScheduleRoadmapStyle::MetroSpine => 106.0,
+            ScheduleRoadmapStyle::ProgressRibbon => 78.0,
+            ScheduleRoadmapStyle::Minimal => 94.0,
+        };
         let add_day = day.clone();
         col = col.child(
             button()
@@ -388,7 +404,7 @@ fn timeline(store: AppStore) -> impl IntoElement {
                         schedule_mode: true,
                     });
                 })
-                .ml(px(91.0))
+                .ml(px(add_ml))
                 .mt(px(12.0))
                 .min_h(px(32.0))
                 .px(px(6.0))
@@ -416,11 +432,14 @@ fn timeline(store: AppStore) -> impl IntoElement {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn timeline_slot(
     store: AppStore,
     task: TaskItem,
     h24: bool,
+    roadmap_style: ScheduleRoadmapStyle,
     is_now: bool,
+    is_past: bool,
     is_first: bool,
     is_last: bool,
     pad_top: bool,
@@ -431,12 +450,8 @@ fn timeline_slot(
     let start = task.start_min.unwrap_or(0);
     let end = start.saturating_add(task.len_min);
     let start_label = format_time_of_day(Some(start), h24);
-    let range_meta = format!(
-        "{} - {} | {}",
-        start_label,
-        format_time_of_day(Some(end), h24),
-        proj.title
-    );
+    let end_label = format_time_of_day(Some(end), h24);
+    let range_meta = format!("{start_label} - {end_label} | {}", proj.title);
     let dur_label = format_duration_min(u32::from(task.len_min));
     let is_done = task.done;
     let block_icon = if is_done {
@@ -463,51 +478,462 @@ fn timeline_slot(
         title_el = title_el.line_through();
     }
 
-    let mut track = view().w(px(28.0)).flex_shrink(0.0).relative();
-    if !(is_first && is_last) {
-        let mut line = view()
-            .absolute()
-            .left(px(9.0))
-            .w(px(1.0))
-            .bg(move || theme.get().palette().line);
-        if is_first {
-            line = line.top(px(22.0)).bottom(px(0.0));
-        } else if is_last {
-            line = line
-                .top(px(if pad_top { -13.0 } else { 0.0 }))
-                .h(px(if pad_top { 35.0 } else { 22.0 }));
-        } else {
-            line = line
-                .top(px(if pad_top { -13.0 } else { 0.0 }))
-                .bottom(px(0.0));
-        }
-        track = track.child(line);
-    }
+    // Build left time column + roadmap connector track according to the active ScheduleRoadmapStyle.
+    let (time_col, track) = match roadmap_style {
+        // Option 1 (Default): Connected Medallion Rail (2.5px continuous route + 26px circular medallions)
+        ScheduleRoadmapStyle::MedallionRail => {
+            let tc = view()
+                .w(px(66.0))
+                .flex_shrink(0.0)
+                .pt(px(15.0))
+                .gap(px(2.0))
+                .child(
+                    text(start_label.clone())
+                        .text_size(px(12.0))
+                        .font_weight(if is_now {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::SEMIBOLD
+                        })
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_now { p.accent } else { p.muted }
+                        }),
+                )
+                .child(when(
+                    move || is_now,
+                    move || {
+                        text("NOW")
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(move || theme.get().palette().accent)
+                    },
+                ));
 
-    // Small project icon node on track
-    track = track.child(
-        view()
-            .absolute()
-            .top(px(13.0))
-            .left(px(0.0))
-            .w(px(19.0))
-            .h(px(19.0))
-            .rounded(px(radius::PILL))
-            .items_center()
-            .justify_center()
-            .bg(move || {
-                let p = theme.get().palette();
-                if is_now { p.tint } else { p.panel }
-            })
-            .child(project_icon_tinted(
-                &proj.icon,
-                move || {
-                    let p = theme.get().palette();
-                    if is_now { p.accent } else { tone.tone() }
-                },
-                12.5,
-            )),
-    );
+            let mut tr = view().w(px(36.0)).flex_shrink(0.0).relative();
+            let rail_x = 16.75_f32;
+            let stem_w = 2.5_f32;
+            let top_pad_offset = if pad_top { -12.0 } else { 0.0 };
+
+            if !is_first {
+                tr = tr.child(
+                    view()
+                        .absolute()
+                        .left(px(rail_x))
+                        .top(px(top_pad_offset))
+                        .h(px(23.0 - top_pad_offset))
+                        .w(px(stem_w))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_done || is_past {
+                                p.green_fill
+                            } else if is_now {
+                                tone.tone()
+                            } else {
+                                p.muted.opacity(0.45)
+                            }
+                        }),
+                );
+            }
+            if !is_last {
+                tr = tr.child(
+                    view()
+                        .absolute()
+                        .left(px(rail_x))
+                        .top(px(23.0))
+                        .bottom(px(0.0))
+                        .w(px(stem_w))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_done || is_past {
+                                p.green_fill
+                            } else {
+                                p.muted.opacity(0.45)
+                            }
+                        }),
+                );
+            }
+
+            if is_now {
+                tr = tr.child(
+                    view()
+                        .absolute()
+                        .top(px(6.0))
+                        .left(px(1.0))
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded(px(radius::PILL))
+                        .bg(tone.tone().opacity(0.22)),
+                );
+            }
+
+            let node_inner = if is_done {
+                tickmark_glyph(
+                    move || store.tickmark_style.get(),
+                    13.0,
+                    move || theme.get().palette().on_green,
+                )
+                .into_element()
+            } else {
+                project_icon_tinted(
+                    &proj.icon,
+                    move || {
+                        if is_now { white() } else { tone.tone() }
+                    },
+                    13.0,
+                )
+                .into_element()
+            };
+
+            tr = tr.child(
+                view()
+                    .absolute()
+                    .top(px(10.0))
+                    .left(px(5.0))
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(radius::PILL))
+                    .items_center()
+                    .justify_center()
+                    .border(px(2.0))
+                    .border_color(move || {
+                        let p = theme.get().palette();
+                        if is_done { p.green_fill } else { tone.tone() }
+                    })
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_done {
+                            p.green_fill
+                        } else if is_now {
+                            tone.tone()
+                        } else {
+                            p.panel
+                        }
+                    })
+                    .child(node_inner),
+            );
+            (tc.into_element(), tr.into_element())
+        }
+
+        // Option 2: Metro Route Spine & Horizontal Branch Arms (4px spine + 24px rounded station)
+        ScheduleRoadmapStyle::MetroSpine => {
+            let tc = view()
+                .w(px(64.0))
+                .flex_shrink(0.0)
+                .justify_center()
+                .gap(px(2.0))
+                .child(
+                    text(start_label.clone())
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::BOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_now { p.accent } else { p.ink }
+                        }),
+                )
+                .child(
+                    text(end_label.clone())
+                        .text_size(px(10.0))
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_now { p.accent } else { p.muted }
+                        }),
+                );
+
+            let mut tr = view().w(px(42.0)).flex_shrink(0.0).relative();
+            let top_pad_offset = if pad_top { -12.0 } else { 0.0 };
+            if !is_first {
+                tr = tr.child(
+                    view()
+                        .absolute()
+                        .left(px(14.0))
+                        .top(px(top_pad_offset))
+                        .h(px(39.0 - top_pad_offset))
+                        .w(px(4.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_done || is_past {
+                                p.green_fill
+                            } else if is_now {
+                                tone.tone()
+                            } else {
+                                p.muted.opacity(0.45)
+                            }
+                        }),
+                );
+            }
+            if !is_last {
+                tr = tr.child(
+                    view()
+                        .absolute()
+                        .left(px(14.0))
+                        .top(px(39.0))
+                        .bottom(px(0.0))
+                        .w(px(4.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_done || is_past {
+                                p.green_fill
+                            } else {
+                                p.muted.opacity(0.45)
+                            }
+                        }),
+                );
+            }
+            // Horizontal branch arm plugging directly into the schedule card
+            tr = tr.child(
+                view()
+                    .absolute()
+                    .left(px(18.0))
+                    .top(px(38.0))
+                    .w(px(24.0))
+                    .h(px(2.5))
+                    .bg(move || {
+                        if is_done {
+                            theme.get().palette().green_fill
+                        } else {
+                            tone.tone()
+                        }
+                    }),
+            );
+            let station_inner = if is_done {
+                tickmark_glyph(
+                    move || store.tickmark_style.get(),
+                    13.0,
+                    move || theme.get().palette().on_green,
+                )
+                .into_element()
+            } else {
+                project_icon_tinted(
+                    &proj.icon,
+                    move || if is_now { white() } else { tone.tone() },
+                    13.0,
+                )
+                .into_element()
+            };
+            tr = tr.child(
+                view()
+                    .absolute()
+                    .left(px(4.0))
+                    .top(px(27.0))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(8.0))
+                    .items_center()
+                    .justify_center()
+                    .border(px(2.0))
+                    .border_color(move || {
+                        if is_done {
+                            theme.get().palette().green_fill
+                        } else {
+                            tone.tone()
+                        }
+                    })
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_done {
+                            p.green_fill
+                        } else if is_now {
+                            tone.tone()
+                        } else {
+                            tone.wash_for(&p)
+                        }
+                    })
+                    .child(station_inner),
+            );
+            (tc.into_element(), tr.into_element())
+        }
+
+        // Option 3: Sculpted Progress Ribbon (6px recessed groove + start/end time pill badges)
+        ScheduleRoadmapStyle::ProgressRibbon => {
+            let mut tr = view()
+                .w(px(78.0))
+                .flex_shrink(0.0)
+                .pr(px(10.0))
+                .relative()
+                .items_center();
+            let top_pad_offset = if pad_top { -12.0 } else { 0.0 };
+            if !(is_first && is_last) {
+                let mut groove = view()
+                    .absolute()
+                    .left(px(31.0))
+                    .w(px(6.0))
+                    .rounded(px(radius::PILL))
+                    .bg(move || theme.get().palette().well)
+                    .border_1()
+                    .border_color(move || theme.get().palette().line);
+                if is_first {
+                    groove = groove.top(px(20.0)).bottom(px(0.0));
+                } else if is_last {
+                    groove = groove.top(px(top_pad_offset)).h(px(36.0 - top_pad_offset));
+                } else {
+                    groove = groove.top(px(top_pad_offset)).bottom(px(0.0));
+                }
+                tr = tr.child(groove);
+
+                if is_done || is_past || is_now {
+                    let mut fill = view()
+                        .absolute()
+                        .left(px(32.0))
+                        .w(px(4.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_done || is_past {
+                                p.green_fill
+                            } else {
+                                p.accent
+                            }
+                        });
+                    if is_first && !is_now {
+                        fill = fill.top(px(21.0)).bottom(px(0.0));
+                    } else if is_now {
+                        fill = fill
+                            .top(px(if is_first { 21.0 } else { top_pad_offset }))
+                            .h(px(if is_first {
+                                24.0
+                            } else {
+                                42.0 - top_pad_offset
+                            }));
+                    } else if is_last {
+                        fill = fill.top(px(top_pad_offset)).h(px(34.0 - top_pad_offset));
+                    } else {
+                        fill = fill.top(px(top_pad_offset)).bottom(px(0.0));
+                    }
+                    tr = tr.child(fill);
+                }
+            }
+            tr = tr
+                .child(
+                    view()
+                        .mt(px(10.0))
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(8.0))
+                        .border(px(1.5))
+                        .border_color(move || {
+                            let p = theme.get().palette();
+                            if is_now {
+                                p.accent
+                            } else if is_done {
+                                p.green_fill
+                            } else {
+                                p.line
+                            }
+                        })
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_now {
+                                p.accent
+                            } else if is_done {
+                                p.green_soft
+                            } else {
+                                p.well
+                            }
+                        })
+                        .child(
+                            text(start_label.clone())
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .tabular_nums()
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_now {
+                                        p.on
+                                    } else if is_done {
+                                        p.green_fill
+                                    } else {
+                                        p.ink
+                                    }
+                                }),
+                        ),
+                )
+                .child(view().flex_1())
+                .child(
+                    view()
+                        .mb(px(6.0))
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(5.0))
+                        .bg(move || theme.get().palette().panel)
+                        .child(
+                            text(end_label)
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .tabular_nums()
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                );
+            (view().into_element(), tr.into_element())
+        }
+
+        // Option 4: Classic Minimal Rail (aligned 1.5px hairline + compact circular project icons)
+        ScheduleRoadmapStyle::Minimal => {
+            let tc = view().w(px(66.0)).flex_shrink(0.0).pt(px(14.0)).child(
+                text(start_label.clone())
+                    .text_size(px(12.0))
+                    .font_weight(if is_now {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .tabular_nums()
+                    .text_color(move || {
+                        let p = theme.get().palette();
+                        if is_now { p.accent } else { p.muted }
+                    }),
+            );
+
+            let mut tr = view().w(px(28.0)).flex_shrink(0.0).relative();
+            let top_pad_offset = if pad_top { -12.0 } else { 0.0 };
+            if !(is_first && is_last) {
+                let mut line = view()
+                    .absolute()
+                    .left(px(9.25))
+                    .w(px(1.5))
+                    .bg(move || theme.get().palette().muted.opacity(0.45));
+                if is_first {
+                    line = line.top(px(22.0)).bottom(px(0.0));
+                } else if is_last {
+                    line = line.top(px(top_pad_offset)).h(px(22.0 - top_pad_offset));
+                } else {
+                    line = line.top(px(top_pad_offset)).bottom(px(0.0));
+                }
+                tr = tr.child(line);
+            }
+            tr = tr.child(
+                view()
+                    .absolute()
+                    .top(px(13.0))
+                    .left(px(0.0))
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(radius::PILL))
+                    .items_center()
+                    .justify_center()
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_now { p.tint } else { p.panel }
+                    })
+                    .child(project_icon_tinted(
+                        &proj.icon,
+                        move || {
+                            let p = theme.get().palette();
+                            if is_now { p.accent } else { tone.tone() }
+                        },
+                        13.0,
+                    )),
+            );
+            (tc.into_element(), tr.into_element())
+        }
+    };
 
     let mut card = view()
         .flex_1()
@@ -624,29 +1050,17 @@ fn timeline_slot(
         .w_full()
         .flex_row()
         .items_stretch()
-        .pt(px(if pad_top { 13.0 } else { 0.0 }))
-        .child(
-            view().w(px(66.0)).flex_shrink(0.0).pt(px(14.0)).child(
-                text(start_label)
-                    .text_size(px(12.0))
-                    .font_weight(if is_now {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .tabular_nums()
-                    .text_color(move || {
-                        let p = theme.get().palette();
-                        if is_now { p.accent } else { p.muted }
-                    }),
-            ),
-        )
+        .pt(px(if pad_top { 12.0 } else { 0.0 }))
+        .child(time_col)
         .child(track)
         .child(card)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gap_row(
     theme: Signal<crate::ui::theme::ThemeId>,
+    roadmap_style: ScheduleRoadmapStyle,
+    is_past: bool,
     icon_kind: IconKind,
     icon_px: f32,
     label: String,
@@ -654,30 +1068,227 @@ fn gap_row(
     a11y: &'static str,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_row()
-        .items_stretch()
-        .child(view().w(px(66.0)).flex_shrink(0.0))
-        .child(
-            view().w(px(25.0)).flex_shrink(0.0).relative().child(
+    let rail_color = move || {
+        let p = theme.get().palette();
+        if is_warning {
+            p.danger.opacity(0.75)
+        } else if is_past {
+            p.green_fill.opacity(0.85)
+        } else {
+            p.muted.opacity(0.45)
+        }
+    };
+
+    let (lead_spacer, connector_col, chip_btn) = match roadmap_style {
+        ScheduleRoadmapStyle::MedallionRail => {
+            let mut rail = view().w(px(36.0)).flex_shrink(0.0).relative();
+            // Centered 2.5px vertical dashed segments aligned to x = 16.75 (exact match to timeline_slot)
+            for y in [2.0_f32, 10.0, 26.0, 34.0] {
+                rail = rail.child(
+                    view()
+                        .absolute()
+                        .left(px(16.75))
+                        .top(px(y))
+                        .w(px(2.5))
+                        .h(px(5.0))
+                        .rounded(px(radius::PILL))
+                        .bg(rail_color),
+                );
+            }
+            // Centered station dot on the gap bridge
+            rail = rail.child(
                 view()
                     .absolute()
-                    .left(px(6.0))
-                    .top(px(0.0))
-                    .bottom(px(0.0))
-                    .w(px(1.0))
-                    .bg(move || theme.get().palette().line),
-            ),
-        )
-        .child(
-            button()
+                    .left(px(14.5))
+                    .top(px(17.5))
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded(px(radius::PILL))
+                    .bg(move || theme.get().palette().panel)
+                    .border(px(2.0))
+                    .border_color(rail_color),
+            );
+            let pill = button()
                 .accessibility_label(a11y)
                 .cursor(Cursor::Pointer)
                 .on_press(on_press)
-                .min_h(px(34.0))
-                .ml(px(8.0))
+                .self_center()
+                .ml(px(4.0))
+                .px(px(10.0))
+                .py(px(4.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(radius::PILL))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_warning {
+                        p.danger.opacity(0.55)
+                    } else {
+                        p.line
+                    }
+                })
+                .bg(move || theme.get().palette().well.opacity(0.65))
+                .hover(move |s| s.border_color(move || theme.get().palette().accent))
+                .child(icon(icon_kind, icon_px, move || {
+                    let p = theme.get().palette();
+                    if is_warning { p.danger } else { p.accent }
+                }))
+                .child(
+                    text(label)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_warning { p.danger } else { p.muted }
+                        }),
+                );
+            (
+                view().w(px(66.0)).flex_shrink(0.0).into_element(),
+                rail.into_element(),
+                pill.into_element(),
+            )
+        }
+        ScheduleRoadmapStyle::MetroSpine => {
+            let mut rail = view().w(px(42.0)).flex_shrink(0.0).relative();
+            for y in [3.0_f32, 13.0, 23.0, 33.0] {
+                rail = rail.child(
+                    view()
+                        .absolute()
+                        .left(px(14.0))
+                        .top(px(y))
+                        .w(px(4.0))
+                        .h(px(6.0))
+                        .rounded(px(2.0))
+                        .bg(rail_color),
+                );
+            }
+            let pill = button()
+                .accessibility_label(a11y)
+                .cursor(Cursor::Pointer)
+                .on_press(on_press)
+                .self_center()
+                .px(px(10.0))
+                .py(px(4.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .bg(move || theme.get().palette().well)
+                .hover(move |s| s.border_color(move || theme.get().palette().accent))
+                .child(icon(icon_kind, icon_px, move || {
+                    let p = theme.get().palette();
+                    if is_warning { p.danger } else { p.accent }
+                }))
+                .child(
+                    text(label)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_warning { p.danger } else { p.muted }
+                        }),
+                );
+            (
+                view().w(px(64.0)).flex_shrink(0.0).into_element(),
+                rail.into_element(),
+                pill.into_element(),
+            )
+        }
+        ScheduleRoadmapStyle::ProgressRibbon => {
+            let mut rail = view().w(px(78.0)).flex_shrink(0.0).relative().child(
+                view()
+                    .absolute()
+                    .left(px(31.0))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(6.0))
+                    .bg(move || theme.get().palette().well)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(move || theme.get().palette().line),
+            );
+            if is_past {
+                rail = rail.child(
+                    view()
+                        .absolute()
+                        .left(px(32.0))
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .w(px(4.0))
+                        .bg(move || theme.get().palette().green_fill),
+                );
+            }
+            let pill = view()
+                .flex_1()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    button()
+                        .accessibility_label(a11y)
+                        .cursor(Cursor::Pointer)
+                        .on_press(on_press)
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .rounded(px(radius::PILL))
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .bg(move || theme.get().palette().well.opacity(0.65))
+                        .hover(move |s| s.border_color(move || theme.get().palette().accent))
+                        .child(icon(icon_kind, icon_px, move || {
+                            let p = theme.get().palette();
+                            if is_warning { p.danger } else { p.accent }
+                        }))
+                        .child(
+                            text(label)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_warning { p.danger } else { p.muted }
+                                }),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .h(px(1.0))
+                        .bg(move || theme.get().palette().line),
+                );
+            (
+                view().into_element(),
+                rail.into_element(),
+                pill.into_element(),
+            )
+        }
+        ScheduleRoadmapStyle::Minimal => {
+            let rail = view().w(px(28.0)).flex_shrink(0.0).relative().child(
+                view()
+                    .absolute()
+                    .left(px(9.25))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(1.5))
+                    .bg(rail_color),
+            );
+            let pill = button()
+                .accessibility_label(a11y)
+                .cursor(Cursor::Pointer)
+                .on_press(on_press)
+                .self_center()
+                .ml(px(4.0))
                 .px(px(6.0))
+                .py(px(4.0))
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
@@ -696,8 +1307,23 @@ fn gap_row(
                             let p = theme.get().palette();
                             if is_warning { p.danger } else { p.muted }
                         }),
-                ),
-        )
+                );
+            (
+                view().w(px(66.0)).flex_shrink(0.0).into_element(),
+                rail.into_element(),
+                pill.into_element(),
+            )
+        }
+    };
+
+    view()
+        .w_full()
+        .min_h(px(42.0))
+        .flex_row()
+        .items_stretch()
+        .child(lead_spacer)
+        .child(connector_col)
+        .child(chip_btn)
 }
 
 fn side_column(store: AppStore) -> impl IntoElement {
@@ -743,30 +1369,23 @@ fn focus_scene_card(store: AppStore) -> impl IntoElement {
         .rounded(px(radius::PANEL))
         .relative()
         .overflow_hidden()
-        .bg(rgb(0xFAE6C2).to_hsla())
-        .border_1()
-        .border_color(move || {
-            if theme.get().is_dark() {
-                theme.get().palette().line
-            } else {
-                rgb_alpha(0x63380A, 0.08).to_hsla()
-            }
-        })
-        // Dynamic illustrated / photography scene background (supports slideshow loop)
-        .child(dynamic(move || {
-            image(store.active_scene.get().data_uri())
+        .bg(move || theme.get().palette().base)
+        // Dynamic illustrated / photography scene background (inset 1px so bright sky edges
+        // stay strictly inside the rounded 1px border at every Windows DPI scale)
+        .child(
+            image(move || store.active_scene.get().data_uri())
                 .absolute()
-                .inset_0()
-                .w_full()
-                .h_full()
+                .inset(px(1.0))
+                .rounded(px(radius::PANEL - 1.0))
                 .object_fit(ResizeMode::Cover)
-                .pointer_events(PointerEvents::None)
-        }))
-        // Adaptive light/dark & photo-aware scrim overlay for crisp text contrast
+                .pointer_events(PointerEvents::None),
+        )
+        // Adaptive light/dark & photo-aware scrim overlay inset cleanly inside the border
         .child(
             view()
                 .absolute()
-                .inset_0()
+                .inset(px(1.0))
+                .rounded(px(radius::PANEL - 1.0))
                 .pointer_events(PointerEvents::None)
                 .bg_linear_to_b()
                 .gradient_from(move || {
@@ -1056,6 +1675,22 @@ fn focus_scene_card(store: AppStore) -> impl IntoElement {
                         ),
                 ),
         )
+        // Crisp 1px rounded border overlay painted cleanly over all four edges without DPI seams
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius::PANEL))
+                .border_1()
+                .border_color(move || {
+                    if theme.get().is_dark() {
+                        theme.get().palette().line
+                    } else {
+                        rgb_alpha(0x63380A, 0.08).to_hsla()
+                    }
+                })
+                .pointer_events(PointerEvents::None),
+        )
 }
 
 fn pending_tasks_panel(store: AppStore) -> impl IntoElement {
@@ -1207,52 +1842,169 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
                     .into_element();
             }
 
+            let (box_style, box_shape, tick_raw) = store
+                .settings
+                .with(|s| (s.habit_box_style, s.habit_box_shape, s.tickmark_size_px));
+            let mini_radius = box_shape.radius_for(24.0);
+            let mini_tick_px = (f32::from(tick_raw) * 0.64).clamp(10.0, 20.0);
             let mut list = view().w_full();
             for habit in habits {
                 let is_on = habit.is_checked(&day);
+                let count = habit.count_on(&day);
+                let target_opt = habit.counter_target();
+                let partial = target_opt.is_some() && count > 0 && !is_on;
+                let tone = habit.tone;
                 let hid = habit.id.clone();
                 let toggle_day = day.clone();
                 let title = habit.title.clone();
-                let icon_kind = if is_on {
-                    IconKind::CircleCheck
-                } else {
-                    IconKind::Circle
-                };
 
-                list = list.child(
-                    button()
-                        .accessibility_label(format!("Toggle habit {title}"))
-                        .selected(is_on)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || store.toggle_habit_check(&hid, &toggle_day))
-                        .w_full()
-                        .py(px(9.0))
-                        .px(px(4.0))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .rounded(px(radius::CHIP))
-                        .hover(move |s| s.bg(move || theme.get().palette().well))
-                        .child(icon_with_tick(
-                            icon_kind,
-                            18.0,
-                            move || {
-                                let p = theme.get().palette();
-                                if is_on { p.green } else { p.muted }
-                            },
-                            move || store.tickmark_style.get(),
-                        ))
-                        .child(
-                            text(title)
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .text_color(move || {
-                                    let p = theme.get().palette();
-                                    if is_on { p.green } else { p.text }
-                                }),
-                        ),
-                );
+                let mut mini_box = view()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(mini_radius))
+                    .border(px(2.0))
+                    .border_color(move || {
+                        let p = theme.get().palette();
+                        if is_on || partial {
+                            tone.habit_fill(p.is_dark)
+                        } else {
+                            match box_style {
+                                HabitBoxStyle::SoftColor => tone.habit_soft_border(&p),
+                                HabitBoxStyle::CleanOutline | HabitBoxStyle::ThemeFill => {
+                                    p.box_border
+                                }
+                            }
+                        }
+                    })
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_on {
+                            tone.habit_fill(p.is_dark)
+                        } else if partial {
+                            tone.habit_soft(&p)
+                        } else {
+                            match box_style {
+                                HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
+                                HabitBoxStyle::ThemeFill => p.well,
+                                HabitBoxStyle::SoftColor => tone.habit_soft(&p),
+                            }
+                        }
+                    });
+                if is_on {
+                    mini_box = mini_box.child(tickmark_glyph(
+                        move || store.tickmark_style.get(),
+                        mini_tick_px,
+                        move || tone.habit_on_fill(theme.get().is_dark()),
+                    ));
+                }
+
+                let mut row = view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        button()
+                            .accessibility_label(format!("Toggle habit {title}"))
+                            .selected(is_on)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || store.toggle_habit_check(&hid, &toggle_day))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .py(px(8.0))
+                            .px(px(4.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .rounded(px(radius::CHIP))
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .child(mini_box)
+                            .child(
+                                text(title.clone())
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        if is_on { tone.deep_for(&p) } else { p.text }
+                                    }),
+                            ),
+                    );
+
+                if let Some(target) = target_opt {
+                    let hid_dec = habit.id.clone();
+                    let day_dec = day.clone();
+                    let hid_inc = habit.id.clone();
+                    let day_inc = day.clone();
+                    row = row.child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_shrink(0.0)
+                            .child(
+                                button()
+                                    .accessibility_label(format!("Decrease {title}"))
+                                    .cursor(Cursor::Pointer)
+                                    .on_press(move || {
+                                        store.step_habit_count(&hid_dec, &day_dec, -1)
+                                    })
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(move || theme.get().palette().line)
+                                    .bg(move || theme.get().palette().panel)
+                                    .hover(move |s| s.bg(move || theme.get().palette().well))
+                                    .child(
+                                        text("-")
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(move || theme.get().palette().text),
+                                    ),
+                            )
+                            .child(
+                                text(format!("{count}/{target}"))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        if is_on { tone.deep_for(&p) } else { p.muted }
+                                    }),
+                            )
+                            .child(
+                                button()
+                                    .accessibility_label(format!("Increase {title}"))
+                                    .cursor(Cursor::Pointer)
+                                    .on_press(move || store.step_habit_count(&hid_inc, &day_inc, 1))
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(move || theme.get().palette().line)
+                                    .bg(move || theme.get().palette().panel)
+                                    .hover(move |s| s.bg(move || theme.get().palette().well))
+                                    .child(
+                                        text("+")
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(move || theme.get().palette().text),
+                                    ),
+                            ),
+                    );
+                }
+
+                list = list.child(row);
             }
             list.into_element()
         }))

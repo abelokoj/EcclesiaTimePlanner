@@ -4,7 +4,8 @@ use nsh_base::button;
 use nsh_core::prelude::*;
 
 use crate::state::{
-    AppStore, CountdownTimer, DialogKind, TimersTab, format_clock_ms, format_stopwatch_ms,
+    AppStore, CountdownTimer, DialogKind, TimersTab, format_clock_ms, format_micros_suffix,
+    format_stopwatch_ms, format_stopwatch_us,
 };
 use crate::ui::{
     controls::{
@@ -29,6 +30,7 @@ fn render_timer_card(store: AppStore, timer: CountdownTimer) -> impl IntoElement
     let id_toggle = timer.id.clone();
     let id_reset = timer.id.clone();
     let timer_readout = timer.clone();
+    let timer_micros = timer.clone();
 
     panel_card(theme)
         .flex_1()
@@ -60,14 +62,48 @@ fn render_timer_card(store: AppStore, timer: CountdownTimer) -> impl IntoElement
                 )),
         )
         .child(
-            text(move || {
-                let now = store.now_ms.get();
-                format_clock_ms(timer_readout.remaining_ms(now), false)
-            })
-            .text_size(px(46.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .tabular_nums()
-            .text_color(move || theme.get().palette().ink),
+            view()
+                .flex_row()
+                .items_baseline()
+                .child(
+                    text(move || {
+                        let now = store.now_ms.get();
+                        format_clock_ms(timer_readout.remaining_ms(now), false)
+                    })
+                    .text_size(move || {
+                        let d = store.settings.with(|s| s.microsecond_digits);
+                        px(if d >= 5 {
+                            34.0
+                        } else if d >= 3 {
+                            40.0
+                        } else {
+                            46.0
+                        })
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tabular_nums()
+                    .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    text(move || {
+                        let digits = store.settings.with(|s| s.microsecond_digits);
+                        let now_u = store.now_us.get();
+                        format_micros_suffix(timer_micros.remaining_us(now_u), digits)
+                    })
+                    .text_size(move || {
+                        let d = store.settings.with(|s| s.microsecond_digits);
+                        px(if d >= 5 {
+                            34.0
+                        } else if d >= 3 {
+                            40.0
+                        } else {
+                            46.0
+                        })
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tabular_nums()
+                    .text_color(move || theme.get().palette().accent.opacity(0.86)),
+                ),
         )
         .child(
             view()
@@ -278,11 +314,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             .text_color(move || theme.get().palette().text),
                     )
                     .child(
-                        text(format_stopwatch_ms(lap_ms))
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tabular_nums()
-                            .text_color(move || theme.get().palette().ink),
+                        text(move || {
+                            let digits = store.settings.with(|s| s.microsecond_digits);
+                            format_stopwatch_ms(lap_ms, digits)
+                        })
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().ink),
                     );
                 laps_box = laps_box.child(row);
             }
@@ -297,11 +336,21 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .gap(px(24.0))
                 .child(
                     text(move || {
-                        let now = store.now_ms.get();
-                        let elapsed = store.stopwatch.get().elapsed_ms(now);
-                        format_stopwatch_ms(elapsed)
+                        let now_u = store.now_us.get();
+                        let digits = store.settings.with(|s| s.microsecond_digits);
+                        let elapsed_u = store.stopwatch.get().elapsed_us(now_u);
+                        format_stopwatch_us(elapsed_u, digits)
                     })
-                    .text_size(px(64.0))
+                    .text_size(move || {
+                        let d = store.settings.with(|s| s.microsecond_digits);
+                        px(if d >= 5 {
+                            46.0
+                        } else if d >= 3 {
+                            54.0
+                        } else {
+                            64.0
+                        })
+                    })
                     .font_weight(FontWeight::SEMIBOLD)
                     .tabular_nums()
                     .text_color(move || theme.get().palette().ink),

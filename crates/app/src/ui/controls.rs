@@ -292,7 +292,7 @@ pub(crate) fn checkbox_circle(
         .border_color(move || {
             let p = theme.get().palette();
             if checked() {
-                tone.map_or(p.green, ProjectTone::tone)
+                tone.map_or(p.green_fill, ProjectTone::tone)
             } else {
                 p.muted.opacity(0.55)
             }
@@ -300,7 +300,7 @@ pub(crate) fn checkbox_circle(
         .bg(move || {
             let p = theme.get().palette();
             if checked() {
-                tone.map_or(p.green, ProjectTone::tone)
+                tone.map_or(p.green_fill, ProjectTone::tone)
             } else {
                 p.panel.opacity(0.0)
             }
@@ -312,7 +312,11 @@ pub(crate) fn checkbox_circle(
             })
         })
         .child(when(checked, move || {
-            tickmark_glyph(move || tick_style.get(), 21.0, white)
+            tickmark_glyph(
+                move || tick_style.get(),
+                21.0,
+                move || theme.get().palette().on_green,
+            )
         }))
 }
 
@@ -379,16 +383,6 @@ pub(crate) fn section_head(
         .child(badge)
         .child(view().flex_1())
         .child(right)
-}
-
-/// Small solid colored project dot (`size_px` diameter).
-pub(crate) fn dot_badge(tone: ProjectTone, size_px: f32) -> View {
-    view()
-        .w(px(size_px))
-        .h(px(size_px))
-        .flex_shrink(0.0)
-        .rounded(px(radius::PILL))
-        .bg(tone.tone())
 }
 
 /// Compact recessed counter badge (`well` background, tabular digits).
@@ -461,4 +455,60 @@ pub(crate) fn numeric_input(
         .border_1()
         .border_color(move || theme.get().palette().line)
         .focus(move |s| s.border_color(move || theme.get().palette().accent))
+}
+
+/// Compact inline custom numeric entry box with trailing unit badge (`px`, `s`, `min`, `hr`, etc.)
+/// sized to align cleanly alongside quick-pick preset chips.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inline_unit_input(
+    theme: Signal<ThemeId>,
+    a11y_label: &'static str,
+    unit_suffix: &'static str,
+    input_width_px: f32,
+    value: Signal<String>,
+    is_custom_active: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(&str) + 'static,
+    on_submit: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    view()
+        .h(px(29.0))
+        .px(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .rounded(px(radius::CHIP))
+        .border_1()
+        .border_color(move || {
+            let p = theme.get().palette();
+            if is_custom_active() { p.accent } else { p.line }
+        })
+        .bg(move || {
+            let p = theme.get().palette();
+            if is_custom_active() { p.tint } else { p.base }
+        })
+        .child(
+            input()
+                .label(a11y_label)
+                .value(move || value.get())
+                .on_change(on_change)
+                .on_submit(on_submit)
+                .select_text_on_focus(true)
+                .placeholder("Custom")
+                .placeholder_color(move || theme.get().palette().muted)
+                .caret_color(move || theme.get().palette().accent)
+                .w(px(input_width_px))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+                .text_color(move || {
+                    let p = theme.get().palette();
+                    if is_custom_active() { p.accent } else { p.ink }
+                }),
+        )
+        .child(
+            text(unit_suffix)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme.get().palette().muted),
+        )
 }

@@ -399,8 +399,6 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                     let has_more = res.has_more;
                     let hits = res.items;
                     let pinned = store.world_cities.get();
-                    let now = store.now_ms.get();
-                    let h24 = store.settings.with(|s| s.h24);
 
                     if hits.is_empty() {
                         let not_installed = matches!(
@@ -448,7 +446,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             c.id == rec.id
                                 || (c.zone == rec.zone && c.name.eq_ignore_ascii_case(&rec.name))
                         });
-                        let local_time = format_zone_time(&rec.zone, now, h24).0;
+                        let zone_for_clock = rec.zone.clone();
                         let city_name = rec.name.clone();
                         let city_region = rec.region.clone();
                         let label = if rec.region.is_empty() {
@@ -509,10 +507,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                         ),
                                 )
                                 .child(
-                                    text(local_time)
-                                        .text_size(px(13.0))
-                                        .tabular_nums()
-                                        .text_color(move || theme.get().palette().text),
+                                    text(move || {
+                                        let now = store.now_ms.get();
+                                        let h24 = store.settings.with(|s| s.h24);
+                                        format_zone_time(&zone_for_clock, now, h24).0
+                                    })
+                                    .text_size(px(13.0))
+                                    .tabular_nums()
+                                    .text_color(move || theme.get().palette().text),
                                 )
                                 .child(
                                     view()
@@ -738,8 +740,6 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
         let (pan_x, pan_y) = store.map_pan.get();
         let cities = store.world_cities.get();
         let active_id = store.map_active_city.get();
-        let now = store.now_ms.get();
-        let h24 = store.settings.with(|s| s.h24);
 
         let mut layer = view().absolute().inset_0();
         let mut placed_boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
@@ -752,9 +752,8 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
             }
             let active = active_id.as_deref() == Some(city.id.as_str());
             let cid = city.id.clone();
-            let city_time = format_zone_time(&city.zone, now, h24).0;
-            let est_w =
-                ((city.name.len().max(city_time.len()) as f32) * 7.2 + 22.0).clamp(84.0, 152.0);
+            let zone_for_pin = city.zone.clone();
+            let est_w = ((city.name.len().max(11) as f32) * 7.2 + 22.0).clamp(96.0, 162.0);
             let est_h = 40.0_f32;
             let (pill_left, pill_top) = place_pin_box(sx, sy, est_w, est_h, w, h, &placed_boxes);
             placed_boxes.push((pill_left, pill_top, est_w, est_h));
@@ -806,13 +805,17 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 }),
                         )
                         .child(
-                            text(city_time)
-                                .text_size(px(10.5))
-                                .tabular_nums()
-                                .text_color(move || {
-                                    let p = theme.get().palette();
-                                    if active { p.on } else { p.muted }
-                                }),
+                            text(move || {
+                                let now = store.now_ms.get();
+                                let h24 = store.settings.with(|s| s.h24);
+                                format_zone_time(&zone_for_pin, now, h24).0
+                            })
+                            .text_size(px(10.5))
+                            .tabular_nums()
+                            .text_color(move || {
+                                let p = theme.get().palette();
+                                if active { p.on } else { p.muted }
+                            }),
                         ),
                 );
         }

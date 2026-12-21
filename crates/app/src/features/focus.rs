@@ -4,7 +4,9 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 
-use crate::state::{AppStore, DialogKind, FocusSound, format_clock_ms};
+use crate::state::{
+    AppStore, DialogKind, FocusSound, format_clock_ms, format_micros_suffix, local_hand_fractions,
+};
 use crate::ui::{
     controls::{page_header, panel_card, segmented_control, subtle_button},
     dial::focus_dial,
@@ -17,7 +19,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
 
     let studio_contents = move |immersive: bool| {
-        let dial_size = if immersive { 420.0 } else { 356.0 };
+        let dial_size = if immersive { 430.0 } else { 372.0 };
 
         let mode_switcher = segmented_control(
             theme,
@@ -29,11 +31,23 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
         let dial = focus_dial(
             theme,
             dial_size,
+            move || store.settings.with(|s| s.dial_variant),
+            move || store.settings.with(|s| s.dial_trail_style),
+            move || store.settings.with(|s| s.show_dial_hands),
+            move || store.settings.with(|s| s.microsecond_digits),
             move || store.focus.get().progress(store.now_ms.get()),
+            move || store.focus.get().length_secs,
+            move || store.focus.get().remaining_ms(store.now_ms.get()) >= 3_600_000,
+            move || local_hand_fractions(store.now_us.get()),
             move || store.focus.get().mode_label().into(),
             move || {
                 let rem = store.focus.get().remaining_ms(store.now_ms.get());
                 format_clock_ms(rem, false).into()
+            },
+            move || {
+                let digits = store.settings.with(|s| s.microsecond_digits);
+                let rem_us = store.focus.get().remaining_us(store.now_us.get());
+                format_micros_suffix(rem_us, digits).into()
             },
             move || {
                 let f = store.focus.get();

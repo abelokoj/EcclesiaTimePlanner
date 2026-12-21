@@ -4,7 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
-use ecclesia_time_platform::{AppIconGroup, AppIconId};
+use ecclesia_time_platform::{AppIconGroup, AppIconId, WorldClockDateStyle};
 use nsh_base::button;
 use nsh_core::prelude::*;
 
@@ -12,9 +12,15 @@ use crate::data::world_cities::{ExtendedAtlasStatus, PART0_PLACE_COUNT, format_p
 use crate::data::{
     FocusSceneId, SCENE_LOOP_INTERVALS, SceneCategory, SceneLoopScope, format_loop_interval,
 };
-use crate::state::{AppStore, ConfirmAction, DialogKind};
+use crate::state::{
+    AppStore, ConfirmAction, DialTrailStyle, DialogKind, FocusDialVariant, HabitBoxShape,
+    HabitBoxStyle, ScheduleRoadmapStyle, TICKMARK_SIZE_PRESETS, format_micros_suffix,
+};
 use crate::ui::{
-    controls::{page_header, panel_card, primary_button, segmented_control, subtle_button},
+    controls::{
+        inline_unit_input, page_header, panel_card, primary_button, segmented_control,
+        subtle_button,
+    },
     icons::{IconKind, TickmarkStyle, icon, tickmark_glyph},
     theme::{ThemeId, radius},
 };
@@ -205,7 +211,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .bg(move || theme.get().palette().panel)
                         })),
                 )
-                // Green circular tickmark preview badge
+                // High-contrast green circular tickmark preview badge (live size)
                 .child(
                     view()
                         .w(px(38.0))
@@ -213,8 +219,13 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .rounded(px(19.0))
-                        .bg(move || theme.get().palette().green)
-                        .child(tickmark_glyph(move || style, 22.0, white)),
+                        .bg(move || theme.get().palette().green_fill)
+                        .child(dynamic(move || {
+                            let sz = f32::from(store.settings.with(|s| s.tickmark_size_px));
+                            tickmark_glyph(move || style, sz, move || {
+                                theme.get().palette().on_green
+                            })
+                        })),
                 )
                 .child(
                     text(style.label())
@@ -224,6 +235,568 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             let p = theme.get().palette();
                             if is_selected() { p.accent } else { p.text }
                         }),
+                ),
+        );
+    }
+
+    let tick_size_text = signal(
+        store
+            .settings
+            .with_untracked(|s| s.tickmark_size_px.to_string()),
+    );
+    let mut tick_size_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+    for &px_sz in &TICKMARK_SIZE_PRESETS {
+        let is_sel = move || store.settings.with(|s| s.tickmark_size_px == px_sz);
+        let label_txt = if px_sz == 25 {
+            format!("{px_sz}px (Default)")
+        } else {
+            format!("{px_sz}px")
+        };
+        tick_size_row = tick_size_row.child(
+            button()
+                .accessibility_label(format!("Tickmark size {px_sz}px"))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.set_tickmark_size_px(px_sz);
+                    tick_size_text.set(px_sz.to_string());
+                })
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(radius::CHIP))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    text(label_txt)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { p.accent } else { p.text }
+                        }),
+                ),
+        );
+    }
+    tick_size_row = tick_size_row.child(inline_unit_input(
+        theme,
+        "Custom tickmark size px",
+        "px",
+        34.0,
+        tick_size_text,
+        move || {
+            let cur = store.settings.with(|s| s.tickmark_size_px);
+            !TICKMARK_SIZE_PRESETS.contains(&cur)
+        },
+        move |raw| {
+            tick_size_text.set(raw.to_owned());
+            if let Ok(v) = raw.trim().parse::<u8>()
+                && (12..=34).contains(&v)
+            {
+                store.set_tickmark_size_px(v);
+            }
+        },
+        move |raw| {
+            if let Ok(v) = raw.trim().parse::<u8>() {
+                let clamped = v.clamp(12, 34);
+                store.set_tickmark_size_px(clamped);
+                tick_size_text.set(clamped.to_string());
+            } else {
+                let cur = store.settings.with_untracked(|s| s.tickmark_size_px);
+                tick_size_text.set(cur.to_string());
+            }
+        },
+    ));
+
+    let mut habit_box_row = view().w_full().flex_row().gap(px(9.0));
+    for box_style in HabitBoxStyle::all() {
+        let is_sel = move || store.settings.with(|s| s.habit_box_style == box_style);
+        let is_def = box_style == HabitBoxStyle::CleanOutline;
+        habit_box_row = habit_box_row.child(
+            button()
+                .accessibility_label(format!("Habit box style {}", box_style.label()))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || store.set_habit_box_style(box_style))
+                .flex_1()
+                .min_w(px(0.0))
+                .p(px(11.0))
+                .gap(px(8.0))
+                .rounded(px(radius::BLOCK))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    text(box_style.label())
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_sel() { p.accent } else { p.ink }
+                                        }),
+                                )
+                                .child(when(
+                                    move || is_def,
+                                    move || {
+                                        view()
+                                            .px(px(5.5))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(move || theme.get().palette().well)
+                                            .child(
+                                                text("Default")
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || {
+                                                        theme.get().palette().accent
+                                                    }),
+                                            )
+                                    },
+                                )),
+                        )
+                        .child(when(is_sel, move || {
+                            icon(IconKind::Check, 14.0, move || theme.get().palette().accent)
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        // Unticked preview box
+                        .child(
+                            view()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .rounded(move || {
+                                    px(store.settings.with(|s| s.habit_box_shape.radius_for(28.0)))
+                                })
+                                .border(px(2.0))
+                                .border_color(move || {
+                                    let p = theme.get().palette();
+                                    match box_style {
+                                        HabitBoxStyle::SoftColor => p.green_soft_border,
+                                        HabitBoxStyle::CleanOutline | HabitBoxStyle::ThemeFill => {
+                                            p.box_border
+                                        }
+                                    }
+                                })
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    match box_style {
+                                        HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
+                                        HabitBoxStyle::ThemeFill => p.well,
+                                        HabitBoxStyle::SoftColor => p.green_soft,
+                                    }
+                                }),
+                        )
+                        // Ticked preview box
+                        .child(
+                            view()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(move || {
+                                    px(store.settings.with(|s| s.habit_box_shape.radius_for(28.0)))
+                                })
+                                .border(px(2.0))
+                                .border_color(move || theme.get().palette().green_fill)
+                                .bg(move || theme.get().palette().green_fill)
+                                .child(dynamic(move || {
+                                    let sz = (f32::from(
+                                        store.settings.with(|s| s.tickmark_size_px),
+                                    ) * 0.72)
+                                        .clamp(13.0, 22.0);
+                                    tickmark_glyph(
+                                        move || store.tickmark_style.get(),
+                                        sz,
+                                        move || theme.get().palette().on_green,
+                                    )
+                                })),
+                        ),
+                )
+                .child(
+                    text(box_style.description())
+                        .text_size(px(11.5))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+    }
+
+    let mut habit_shape_row = view().w_full().flex_row().gap(px(9.0));
+    for box_shape in HabitBoxShape::all() {
+        let is_sel = move || store.settings.with(|s| s.habit_box_shape == box_shape);
+        let is_def = box_shape == HabitBoxShape::RoundedSquare;
+        let preview_radius = box_shape.radius_for(28.0);
+        habit_shape_row = habit_shape_row.child(
+            button()
+                .accessibility_label(format!("Habit box shape {}", box_shape.label()))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || store.set_habit_box_shape(box_shape))
+                .flex_1()
+                .min_w(px(0.0))
+                .p(px(11.0))
+                .gap(px(8.0))
+                .rounded(px(radius::BLOCK))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    text(box_shape.label())
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_sel() { p.accent } else { p.ink }
+                                        }),
+                                )
+                                .child(when(
+                                    move || is_def,
+                                    move || {
+                                        view()
+                                            .px(px(5.5))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(move || theme.get().palette().well)
+                                            .child(
+                                                text("Default")
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || {
+                                                        theme.get().palette().accent
+                                                    }),
+                                            )
+                                    },
+                                )),
+                        )
+                        .child(when(is_sel, move || {
+                            icon(IconKind::Check, 14.0, move || theme.get().palette().accent)
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .rounded(px(preview_radius))
+                                .border(px(2.0))
+                                .border_color(move || {
+                                    let p = theme.get().palette();
+                                    match store.settings.with(|s| s.habit_box_style) {
+                                        HabitBoxStyle::SoftColor => p.green_soft_border,
+                                        HabitBoxStyle::CleanOutline | HabitBoxStyle::ThemeFill => {
+                                            p.box_border
+                                        }
+                                    }
+                                })
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    match store.settings.with(|s| s.habit_box_style) {
+                                        HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
+                                        HabitBoxStyle::ThemeFill => p.well,
+                                        HabitBoxStyle::SoftColor => p.green_soft,
+                                    }
+                                }),
+                        )
+                        .child(
+                            view()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(preview_radius))
+                                .border(px(2.0))
+                                .border_color(move || theme.get().palette().green_fill)
+                                .bg(move || theme.get().palette().green_fill)
+                                .child(dynamic(move || {
+                                    let sz =
+                                        (f32::from(store.settings.with(|s| s.tickmark_size_px))
+                                            * 0.72)
+                                            .clamp(12.0, 22.0);
+                                    tickmark_glyph(
+                                        move || store.tickmark_style.get(),
+                                        sz,
+                                        move || theme.get().palette().on_green,
+                                    )
+                                })),
+                        ),
+                )
+                .child(
+                    text(box_shape.description())
+                        .text_size(px(11.5))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+    }
+
+    // Schedule roadmap connector style selector (4 options; Option 1 Medallion Rail is default)
+    let mut roadmap_row = view().w_full().flex_row().flex_wrap().gap(px(10.0));
+    for rm_style in ScheduleRoadmapStyle::all() {
+        let is_active = move || {
+            store
+                .settings
+                .with(|s| s.schedule_roadmap_style == rm_style)
+        };
+        let is_default = rm_style == ScheduleRoadmapStyle::MedallionRail;
+        let mini_preview = match rm_style {
+            ScheduleRoadmapStyle::MedallionRail => view()
+                .h(px(28.0))
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().green_fill),
+                )
+                .child(
+                    view()
+                        .w(px(14.0))
+                        .h(px(2.5))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().accent),
+                )
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(radius::PILL))
+                        .border(px(2.0))
+                        .border_color(move || theme.get().palette().accent)
+                        .bg(move || theme.get().palette().panel),
+                )
+                .into_element(),
+            ScheduleRoadmapStyle::MetroSpine => view()
+                .h(px(28.0))
+                .flex_row()
+                .items_center()
+                .gap(px(0.0))
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(5.0))
+                        .bg(move || theme.get().palette().accent),
+                )
+                .child(
+                    view()
+                        .w(px(14.0))
+                        .h(px(4.0))
+                        .bg(move || theme.get().palette().accent.opacity(0.65)),
+                )
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(5.0))
+                        .border(px(2.0))
+                        .border_color(move || theme.get().palette().accent)
+                        .bg(move || theme.get().palette().tint),
+                )
+                .into_element(),
+            ScheduleRoadmapStyle::ProgressRibbon => view()
+                .h(px(28.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    view()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
+                        .bg(move || theme.get().palette().accent)
+                        .child(
+                            text("9:00")
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(move || theme.get().palette().on),
+                        ),
+                )
+                .child(
+                    view()
+                        .w(px(24.0))
+                        .h(px(6.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().well)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .child(
+                            view()
+                                .w(px(14.0))
+                                .h_full()
+                                .rounded(px(radius::PILL))
+                                .bg(move || theme.get().palette().green_fill),
+                        ),
+                )
+                .into_element(),
+            ScheduleRoadmapStyle::Minimal => view()
+                .h(px(28.0))
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    view()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().accent),
+                )
+                .child(
+                    view()
+                        .w(px(20.0))
+                        .h(px(1.5))
+                        .bg(move || theme.get().palette().muted.opacity(0.55)),
+                )
+                .child(
+                    view()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(radius::PILL))
+                        .bg(move || theme.get().palette().muted.opacity(0.6)),
+                )
+                .into_element(),
+        };
+
+        roadmap_row = roadmap_row.child(
+            button()
+                .accessibility_label(format!("Schedule roadmap {}", rm_style.label()))
+                .selected(is_active)
+                .cursor(Cursor::Pointer)
+                .on_press(move || store.set_schedule_roadmap_style(rm_style))
+                .flex_1()
+                .min_w(px(180.0))
+                .p(px(11.0))
+                .gap(px(7.0))
+                .rounded(px(radius::BLOCK))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_active() { p.accent } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_active() { p.tint } else { p.base }
+                })
+                .hover(move |s| {
+                    s.bg(move || {
+                        let p = theme.get().palette();
+                        if is_active() { p.tint } else { p.well }
+                    })
+                })
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    text(rm_style.label())
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_active() { p.accent } else { p.ink }
+                                        }),
+                                )
+                                .child(is_default.then(|| {
+                                    view()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(radius::PILL))
+                                        .bg(move || theme.get().palette().well)
+                                        .child(
+                                            text("Default")
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || theme.get().palette().muted),
+                                        )
+                                })),
+                        )
+                        .child(when(is_active, move || {
+                            icon(IconKind::Check, 14.0, move || theme.get().palette().accent)
+                        })),
+                )
+                .child(mini_preview)
+                .child(
+                    text(rm_style.description())
+                        .text_size(px(11.5))
+                        .text_color(move || theme.get().palette().muted),
                 ),
         );
     }
@@ -241,9 +814,50 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme.get().palette().ink),
         )
-        .child(tick_row);
+        .child(tick_row)
+        .child(
+            view()
+                .w_full()
+                .pt(px(4.0))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    text("Tickmark size")
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(tick_size_row),
+        )
+        .child(
+            text("Habit box style")
+                .pt(px(4.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(habit_box_row)
+        .child(
+            text("Habit box shape")
+                .pt(px(4.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(habit_shape_row)
+        .child(
+            text("Schedule roadmap")
+                .pt(px(4.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(roadmap_row);
 
-    // 3. App Icon Picker (all 21 icons grouped cleanly, Ecclesia Editions first)
+    // 3. App Icon Picker (all 24 icons grouped cleanly, Ecclesia Editions first)
     let icon_groups = [
         AppIconGroup::EcclesiaEditions,
         AppIconGroup::BackgroundEditions,
@@ -274,7 +888,157 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                         .text_size(px(12.5))
                         .text_color(move || theme.get().palette().muted),
                 ),
-        );
+        )
+        .child(when(
+            move || {
+                store
+                    .settings
+                    .with(|s| s.app_icon == AppIconId::WorldClockNumbered)
+            },
+            move || {
+                let mut wc_date_style_row = view().w_full().flex_row().gap(px(9.0));
+                for date_style in WorldClockDateStyle::all() {
+                    let is_sel = move || {
+                        store
+                            .settings
+                            .with(|s| s.world_clock_date_style == date_style)
+                    };
+                    let is_def = date_style == WorldClockDateStyle::CrimsonIvory;
+                    wc_date_style_row = wc_date_style_row.child(
+                        button()
+                            .accessibility_label(format!(
+                                "World Clock date style {}",
+                                date_style.label()
+                            ))
+                            .selected(is_sel)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || store.set_world_clock_date_style(date_style))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .p(px(11.0))
+                            .gap(px(8.0))
+                            .rounded(px(radius::BLOCK))
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if is_sel() { p.tint } else { p.panel }
+                            })
+                            .border_1()
+                            .border_color(move || {
+                                let p = theme.get().palette();
+                                if is_sel() { p.accent } else { p.line }
+                            })
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .focus_visible(move |s| {
+                                s.outline(px(2.0))
+                                    .outline_color(move || theme.get().palette().accent)
+                            })
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                text(date_style.label())
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || {
+                                                        let p = theme.get().palette();
+                                                        if is_sel() { p.accent } else { p.ink }
+                                                    }),
+                                            )
+                                            .child(when(
+                                                move || is_def,
+                                                move || {
+                                                    view()
+                                                        .px(px(5.5))
+                                                        .py(px(1.5))
+                                                        .rounded(px(5.0))
+                                                        .bg(move || theme.get().palette().well)
+                                                        .child(
+                                                            text("Default")
+                                                                .text_size(px(10.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(move || {
+                                                                    theme.get().palette().accent
+                                                                }),
+                                                        )
+                                                },
+                                            )),
+                                    )
+                                    .child(when(is_sel, move || {
+                                        icon(IconKind::Check, 14.0, move || {
+                                            theme.get().palette().accent
+                                        })
+                                    })),
+                            )
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(dynamic(move || {
+                                        let (month, day) = store.today_month_day();
+                                        image(
+                                            AppIconId::WorldClockNumbered
+                                                .tile_data_uri_for_date(month, day, date_style)
+                                                .into_owned(),
+                                        )
+                                        .w(px(46.0))
+                                        .h(px(46.0))
+                                        .flex_shrink(0.0)
+                                        .rounded(px(10.0))
+                                        .object_fit(ResizeMode::Contain)
+                                    }))
+                                    .child(
+                                        text(date_style.description())
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_size(px(11.5))
+                                            .text_color(move || theme.get().palette().muted),
+                                    ),
+                            ),
+                    );
+                }
+
+                view()
+                    .w_full()
+                    .p(px(12.0))
+                    .gap(px(10.0))
+                    .rounded(px(radius::BLOCK))
+                    .bg(move || theme.get().palette().well)
+                    .border_1()
+                    .border_color(move || theme.get().palette().line)
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text("World Clock date display")
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme.get().palette().ink),
+                            )
+                            .child(
+                                text(move || {
+                                    store.settings.with(|s| s.world_clock_date_style.label())
+                                })
+                                .text_size(px(12.0))
+                                .text_color(move || theme.get().palette().muted),
+                            ),
+                    )
+                    .child(wc_date_style_row)
+            },
+        ));
 
     let all_icons = AppIconId::all();
     for group in icon_groups {
@@ -320,14 +1084,31 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             s.outline(px(2.0))
                                 .outline_color(move || theme.get().palette().accent)
                         })
-                        .child(
+                        .child(if icon_id.is_dynamic_date_icon() {
+                            dynamic(move || {
+                                let (month, day) = store.today_month_day();
+                                let date_style = store.settings.with(|s| s.world_clock_date_style);
+                                image(
+                                    icon_id
+                                        .tile_data_uri_for_date(month, day, date_style)
+                                        .into_owned(),
+                                )
+                                .w(px(40.0))
+                                .h(px(40.0))
+                                .flex_shrink(0.0)
+                                .rounded(px(9.0))
+                                .object_fit(ResizeMode::Contain)
+                            })
+                            .into_element()
+                        } else {
                             image(icon_id.tile_data_uri())
                                 .w(px(40.0))
                                 .h(px(40.0))
                                 .flex_shrink(0.0)
                                 .rounded(px(9.0))
-                                .object_fit(ResizeMode::Contain),
-                        )
+                                .object_fit(ResizeMode::Contain)
+                                .into_element()
+                        })
                         .child(
                             view()
                                 .flex_1()
@@ -419,6 +1200,11 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     // Categorized Focus & Home scenes gallery + automatic slideshow loop settings
     let scene_tab = signal(store.active_scene.get_untracked().category());
 
+    let loop_secs_text = signal(
+        store
+            .settings
+            .with_untracked(|s| s.scene_loop_secs.to_string()),
+    );
     let mut loop_interval_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
     for &secs in SCENE_LOOP_INTERVALS {
         let is_sel = move || store.settings.with(|s| s.scene_loop_secs == secs);
@@ -428,7 +1214,10 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .accessibility_label(format!("Scene loop interval {chip_label}"))
                 .selected(is_sel)
                 .cursor(Cursor::Pointer)
-                .on_press(move || store.set_scene_loop_secs(secs))
+                .on_press(move || {
+                    store.set_scene_loop_secs(secs);
+                    loop_secs_text.set(secs.to_string());
+                })
                 .px(px(10.0))
                 .py(px(5.0))
                 .rounded(px(radius::CHIP))
@@ -454,6 +1243,35 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 ),
         );
     }
+    loop_interval_row = loop_interval_row.child(inline_unit_input(
+        theme,
+        "Custom scene loop seconds",
+        "s",
+        42.0,
+        loop_secs_text,
+        move || {
+            let cur = store.settings.with(|s| s.scene_loop_secs);
+            !SCENE_LOOP_INTERVALS.contains(&cur)
+        },
+        move |raw| {
+            loop_secs_text.set(raw.to_owned());
+            if let Ok(v) = raw.trim().parse::<u16>()
+                && v <= 3_600
+            {
+                store.set_scene_loop_secs(v);
+            }
+        },
+        move |raw| {
+            if let Ok(v) = raw.trim().parse::<u16>() {
+                let clamped = v.min(3_600);
+                store.set_scene_loop_secs(clamped);
+                loop_secs_text.set(clamped.to_string());
+            } else {
+                let cur = store.settings.with_untracked(|s| s.scene_loop_secs);
+                loop_secs_text.set(cur.to_string());
+            }
+        },
+    ));
 
     let mut loop_scope_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
     for scope in SceneLoopScope::all() {
@@ -718,6 +1536,144 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
         .child(category_tabs)
         .child(scenes_gallery);
 
+    let focus_min_text = signal(
+        store
+            .settings
+            .with_untracked(|s| s.focus_minutes.to_string()),
+    );
+    let mut focus_min_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+    for &mins in &[15_u16, 25, 50] {
+        let is_sel = move || store.settings.with(|s| s.focus_minutes == mins);
+        focus_min_row = focus_min_row.child(
+            button()
+                .accessibility_label(format!("Default focus duration {mins}m"))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.set_focus_minutes(mins);
+                    focus_min_text.set(mins.to_string());
+                })
+                .px(px(9.0))
+                .py(px(5.0))
+                .rounded(px(radius::CHIP))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .child(
+                    text(format!("{mins}m"))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { p.accent } else { p.text }
+                        }),
+                ),
+        );
+    }
+    focus_min_row = focus_min_row.child(inline_unit_input(
+        theme,
+        "Custom default focus minutes",
+        "min",
+        38.0,
+        focus_min_text,
+        move || !matches!(store.settings.with(|s| s.focus_minutes), 15 | 25 | 50),
+        move |raw| {
+            focus_min_text.set(raw.to_owned());
+            if let Ok(v) = raw.trim().parse::<u16>()
+                && (1..=240).contains(&v)
+            {
+                store.set_focus_minutes(v);
+            }
+        },
+        move |raw| {
+            if let Ok(v) = raw.trim().parse::<u16>() {
+                let clamped = v.clamp(1, 240);
+                store.set_focus_minutes(clamped);
+                focus_min_text.set(clamped.to_string());
+            } else {
+                let cur = store.settings.with_untracked(|s| s.focus_minutes);
+                focus_min_text.set(cur.to_string());
+            }
+        },
+    ));
+
+    let weekly_goal_text = signal(
+        store
+            .settings
+            .with_untracked(|s| s.weekly_goal_hours.to_string()),
+    );
+    let mut weekly_goal_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+    for &hrs in &[20_u16, 30, 40] {
+        let is_sel = move || store.settings.with(|s| s.weekly_goal_hours == hrs);
+        weekly_goal_row = weekly_goal_row.child(
+            button()
+                .accessibility_label(format!("Weekly time goal {hrs}h"))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.set_weekly_goal_hours(hrs);
+                    weekly_goal_text.set(hrs.to_string());
+                })
+                .px(px(9.0))
+                .py(px(5.0))
+                .rounded(px(radius::CHIP))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .child(
+                    text(format!("{hrs}h"))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { p.accent } else { p.text }
+                        }),
+                ),
+        );
+    }
+    weekly_goal_row = weekly_goal_row.child(inline_unit_input(
+        theme,
+        "Custom weekly goal hours",
+        "hr",
+        38.0,
+        weekly_goal_text,
+        move || !matches!(store.settings.with(|s| s.weekly_goal_hours), 20 | 30 | 40),
+        move |raw| {
+            weekly_goal_text.set(raw.to_owned());
+            if let Ok(v) = raw.trim().parse::<u16>()
+                && (1..=168).contains(&v)
+            {
+                store.set_weekly_goal_hours(v);
+            }
+        },
+        move |raw| {
+            if let Ok(v) = raw.trim().parse::<u16>() {
+                let clamped = v.clamp(1, 168);
+                store.set_weekly_goal_hours(clamped);
+                weekly_goal_text.set(clamped.to_string());
+            } else {
+                let cur = store.settings.with_untracked(|s| s.weekly_goal_hours);
+                weekly_goal_text.set(cur.to_string());
+            }
+        },
+    ));
+
     // 4. Preference rows
     let prefs_section = view()
         .w_full()
@@ -754,26 +1710,264 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
             theme,
             "Default focus duration",
             false,
-            subtle_button(
-                theme,
-                None,
-                move || format!("{} minutes", store.settings.with(|s| s.focus_minutes)),
-                true,
-                move || store.open_dialog(DialogKind::DefaultFocusMinutes),
-            ),
+            focus_min_row,
         ))
+        .child(pref_row(theme, "Weekly time goal", true, weekly_goal_row));
+
+    // 4b. Focus dial & counter precision controls
+    let mut trail_cards = view().w_full().flex_row().gap(px(8.0));
+    for style in DialTrailStyle::all() {
+        let is_sel = move || store.settings.with(|s| s.dial_trail_style == style);
+        let is_def = style == DialTrailStyle::SolidTrail;
+        trail_cards = trail_cards.child(
+            button()
+                .accessibility_label(format!("Dial trail {}", style.label()))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || store.set_dial_trail_style(style))
+                .flex_1()
+                .min_w(px(0.0))
+                .p(px(11.0))
+                .gap(px(5.0))
+                .rounded(px(radius::BLOCK))
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    text(style.label())
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_sel() { p.accent } else { p.ink }
+                                        }),
+                                )
+                                .child(when(
+                                    move || is_def,
+                                    move || {
+                                        view()
+                                            .px(px(5.5))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(move || theme.get().palette().well)
+                                            .child(
+                                                text("Default")
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || {
+                                                        theme.get().palette().accent
+                                                    }),
+                                            )
+                                    },
+                                )),
+                        )
+                        .child(when(is_sel, move || {
+                            icon(IconKind::Check, 14.0, move || theme.get().palette().accent)
+                        })),
+                )
+                .child(
+                    text(style.description())
+                        .text_size(px(11.5))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+    }
+
+    let micro_digits_text = signal(
+        store
+            .settings
+            .with_untracked(|s| s.microsecond_digits.to_string()),
+    );
+    let mut micro_pills = view().flex_row().flex_wrap().items_center().gap(px(5.0));
+    for digits in 0_u8..=6_u8 {
+        let is_sel = move || store.settings.with(|s| s.microsecond_digits == digits);
+        let chip_label = if digits == 0 {
+            "0 (Off)".to_owned()
+        } else {
+            digits.to_string()
+        };
+        micro_pills = micro_pills.child(
+            button()
+                .accessibility_label(format!("Microsecond digits {digits}"))
+                .selected(is_sel)
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.set_microsecond_digits(digits);
+                    micro_digits_text.set(digits.to_string());
+                })
+                .min_w(px(34.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::CHIP))
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.accent } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_sel() { p.tint } else { p.panel }
+                })
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    text(chip_label)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || {
+                            let p = theme.get().palette();
+                            if is_sel() { p.accent } else { p.text }
+                        }),
+                ),
+        );
+    }
+    micro_pills = micro_pills.child(inline_unit_input(
+        theme,
+        "Custom microsecond digits",
+        "digits",
+        24.0,
+        micro_digits_text,
+        || false,
+        move |raw| {
+            micro_digits_text.set(raw.to_owned());
+            if let Ok(v) = raw.trim().parse::<u8>()
+                && v <= 6
+            {
+                store.set_microsecond_digits(v);
+            }
+        },
+        move |raw| {
+            if let Ok(v) = raw.trim().parse::<u8>() {
+                let clamped = v.min(6);
+                store.set_microsecond_digits(clamped);
+                micro_digits_text.set(clamped.to_string());
+            } else {
+                let cur = store.settings.with_untracked(|s| s.microsecond_digits);
+                micro_digits_text.set(cur.to_string());
+            }
+        },
+    ));
+    micro_pills = micro_pills.child(
+        view()
+            .ml(px(6.0))
+            .px(px(9.0))
+            .py(px(4.5))
+            .rounded(px(6.0))
+            .bg(move || theme.get().palette().well)
+            .border_1()
+            .border_color(move || theme.get().palette().line)
+            .child(
+                text(move || {
+                    let d = store.settings.with(|s| s.microsecond_digits);
+                    format!("25:00{}", format_micros_suffix(1_500_000_000, d))
+                })
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+                .text_color(move || theme.get().palette().ink),
+            ),
+    );
+
+    let dial_section = view()
+        .w_full()
+        .pt(px(20.0))
+        .pb(px(12.0))
+        .border_t_1()
+        .border_b_1()
+        .border_color(move || theme.get().palette().line)
+        .gap(px(6.0))
+        .child(
+            text("Focus dial & counters")
+                .mb(px(4.0))
+                .text_size(px(18.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
         .child(pref_row(
             theme,
-            "Weekly time goal",
-            true,
-            subtle_button(
+            "Clock dial style",
+            false,
+            segmented_control(
                 theme,
-                None,
-                move || format!("{} hours", store.settings.with(|s| s.weekly_goal_hours)),
-                true,
-                move || store.open_dialog(DialogKind::WeeklyGoal),
+                FocusDialVariant::all()
+                    .into_iter()
+                    .map(|variant| (variant, variant.label()))
+                    .collect(),
+                move || store.settings.with(|s| s.dial_variant),
+                move |variant| store.set_dial_variant(variant),
             ),
-        ));
+        ))
+        .child(
+            view()
+                .w_full()
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(move || theme.get().palette().line)
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Dial progress trail")
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text(move || store.settings.with(|s| s.dial_trail_style.label()))
+                                .text_size(px(12.5))
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                )
+                .child(trail_cards),
+        )
+        .child(pref_row(
+            theme,
+            "Hour & minute hands",
+            false,
+            segmented_control(
+                theme,
+                vec![(false, "Hidden"), (true, "Shown")],
+                move || store.settings.with(|s| s.show_dial_hands),
+                move |show| {
+                    if show != store.settings.with_untracked(|s| s.show_dial_hands) {
+                        store.toggle_dial_hands();
+                    }
+                },
+            ),
+        ))
+        .child(pref_row(theme, "Microsecond digits", true, micro_pills));
 
     // 5. Local workspace section
     let workspace_section = view()
@@ -1103,6 +2297,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
         .child(icon_picker_col)
         .child(scenes_section)
         .child(prefs_section)
+        .child(dial_section)
         .child(workspace_section)
         .child(keyboard_section);
 

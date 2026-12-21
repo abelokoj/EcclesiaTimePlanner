@@ -132,6 +132,8 @@ impl ThemeId {
             soft: 0xEDECE6,
             danger: 0xB03222,
             green: 0x247556,
+            green_fill: 0x247556,
+            on_green: 0xFFFFFF,
             ocean: 0xE6F1F2,
             land: 0xB4CDBF,
             coast: 0xF6F9F6,
@@ -155,6 +157,8 @@ impl ThemeId {
             soft: 0x363832,
             danger: 0xFF9585,
             green: 0x93E6B2,
+            green_fill: 0x26825C,
+            on_green: 0xFFFFFF,
             ocean: 0x263642,
             land: 0x53766F,
             coast: 0x95AFA7,
@@ -270,6 +274,21 @@ impl ThemeId {
             soft: rgb(s.soft).to_hsla(),
             danger: rgb(s.danger).to_hsla(),
             green: rgb(s.green).to_hsla(),
+            green_fill: rgb(s.green_fill).to_hsla(),
+            on_green: rgb(s.on_green).to_hsla(),
+            box_border: rgb(mix_hex(s.muted, s.line, 0.55)).to_hsla(),
+            green_soft: rgb(mix_hex(
+                s.green_fill,
+                s.panel,
+                if s.is_dark { 0.28 } else { 0.18 },
+            ))
+            .to_hsla(),
+            green_soft_border: rgb(mix_hex(
+                s.green_fill,
+                s.panel,
+                if s.is_dark { 0.52 } else { 0.48 },
+            ))
+            .to_hsla(),
             ocean: rgb(s.ocean).to_hsla(),
             land: rgb(s.land).to_hsla(),
             coast: rgb(s.coast).to_hsla(),
@@ -302,6 +321,8 @@ struct ThemeSpec {
     soft: u32,
     danger: u32,
     green: u32,
+    green_fill: u32,
+    on_green: u32,
     ocean: u32,
     land: u32,
     coast: u32,
@@ -346,8 +367,18 @@ pub(crate) struct ThemePalette {
     pub(crate) soft: Hsla,
     /// Destructive / warning ink (`--danger`).
     pub(crate) danger: Hsla,
-    /// Active tracker / completion green (`--green`).
+    /// Active tracker / completion green text & status indicator (`--green`).
     pub(crate) green: Hsla,
+    /// High-contrast filled green badge / checkbox background (`--green-fill`).
+    pub(crate) green_fill: Hsla,
+    /// High-contrast checkmark ink rendered on `green_fill` (`--on-green`).
+    pub(crate) on_green: Hsla,
+    /// Crisp thick-edge border for empty habit boxes (`--box-border`).
+    pub(crate) box_border: Hsla,
+    /// Soft green tile background for unticked `SoftGreen` habit boxes.
+    pub(crate) green_soft: Hsla,
+    /// Soft green border for unticked `SoftGreen` habit boxes.
+    pub(crate) green_soft_border: Hsla,
     /// World Atlas ocean fill (`--ocean`).
     pub(crate) ocean: Hsla,
     /// World Atlas landmass fill (`--land`).
@@ -370,7 +401,7 @@ pub(crate) struct ThemePalette {
     pub(crate) scene_end_ink: Hsla,
 }
 
-/// Six semantic project & reminder color families matching v3 CSS classes.
+/// Semantic project, habit & reminder color families plus arbitrary custom RGB hex colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum ProjectTone {
     /// Iris violet (`#795bc0`).
@@ -386,10 +417,49 @@ pub(crate) enum ProjectTone {
     Gold,
     /// Dusty rose (`#c05879`).
     Rose,
+    /// User-defined 24-bit RGB hex color (`0xRRGGBB`).
+    Custom(u32),
+}
+
+/// Parses a `#RRGGBB`, `RRGGBB`, `#RGB`, or `RGB` hex color string into `0xRRGGBB`.
+#[must_use]
+pub(crate) fn parse_hex_color(raw: &str) -> Option<u32> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    match hex.len() {
+        6 => u32::from_str_radix(hex, 16).ok().map(|v| v & 0x00FF_FFFF),
+        3 => {
+            let v = u32::from_str_radix(hex, 16).ok()?;
+            let r = (v >> 8) & 0xF;
+            let g = (v >> 4) & 0xF;
+            let b = v & 0xF;
+            Some(((r * 17) << 16) | ((g * 17) << 8) | (b * 17))
+        }
+        _ => None,
+    }
+}
+
+/// Formats a `0xRRGGBB` value as uppercase `#RRGGBB`.
+#[must_use]
+pub(crate) fn format_hex_color(hex: u32) -> String {
+    format!("#{:06X}", hex & 0x00FF_FFFF)
+}
+
+/// WCAG 2.1 relative luminance (`0.0..=1.0`) for a `0xRRGGBB` sRGB color.
+#[must_use]
+fn relative_luminance(hex: u32) -> f64 {
+    let chan = |shift: u32| {
+        let s = f64::from((hex >> shift) & 0xFF) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * chan(16) + 0.7152 * chan(8) + 0.0722 * chan(0)
 }
 
 impl ProjectTone {
-    /// Returns all six project tones in display order.
+    /// Returns all six preset tones in display order.
     #[must_use]
     pub(crate) const fn all() -> [Self; 6] {
         [
@@ -402,6 +472,12 @@ impl ProjectTone {
         ]
     }
 
+    /// Returns `true` when this tone is a user-defined [`Self::Custom`] color.
+    #[must_use]
+    pub(crate) const fn is_custom(self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
     /// Returns the display label for selectors.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
@@ -412,12 +488,13 @@ impl ProjectTone {
             Self::Clay => "Clay",
             Self::Gold => "Gold",
             Self::Rose => "Rose",
+            Self::Custom(_) => "Custom",
         }
     }
 
     /// Raw RGB hex of `--tone`.
     #[must_use]
-    const fn tone_hex(self) -> u32 {
+    pub(crate) const fn tone_hex(self) -> u32 {
         match self {
             Self::Iris => 0x795BC0,
             Self::Sea => 0x409776,
@@ -425,6 +502,7 @@ impl ProjectTone {
             Self::Clay => 0xD87845,
             Self::Gold => 0xC29528,
             Self::Rose => 0xC05879,
+            Self::Custom(hex) => hex & 0x00FF_FFFF,
         }
     }
 
@@ -438,6 +516,7 @@ impl ProjectTone {
             Self::Clay => 0xFFECDF,
             Self::Gold => 0xFFF4CF,
             Self::Rose => 0xFFECF3,
+            Self::Custom(hex) => mix_hex(hex & 0x00FF_FFFF, 0xFFFFFF, 0.14),
         }
     }
 
@@ -451,6 +530,7 @@ impl ProjectTone {
             Self::Clay => 0xA74924,
             Self::Gold => 0x875F11,
             Self::Rose => 0x943454,
+            Self::Custom(hex) => mix_hex(hex & 0x00FF_FFFF, 0x000000, 0.72),
         }
     }
 
@@ -484,6 +564,68 @@ impl ProjectTone {
     #[must_use]
     pub(crate) fn deep_for(self, palette: &ThemePalette) -> Hsla {
         self.deep(palette.is_dark)
+    }
+
+    /// High-contrast solid badge fill for ticked habit boxes (`>= 4.5:1` with `#FFFFFF` for presets).
+    #[must_use]
+    const fn habit_fill_hex(self, is_dark: bool) -> u32 {
+        match self {
+            Self::Iris => 0x6B4EB5,
+            Self::Sea => {
+                if is_dark {
+                    0x26825C
+                } else {
+                    0x247556
+                }
+            }
+            Self::Sky => 0x2A6FA8,
+            Self::Clay => 0xB85124,
+            Self::Gold => 0x966C0E,
+            Self::Rose => 0xA63B60,
+            Self::Custom(hex) => hex & 0x00FF_FFFF,
+        }
+    }
+
+    /// High-contrast filled habit badge background.
+    #[must_use]
+    pub(crate) fn habit_fill(self, is_dark: bool) -> Hsla {
+        rgb(self.habit_fill_hex(is_dark)).to_hsla()
+    }
+
+    /// Automatically chooses crisp white or dark ink over [`Self::habit_fill`] so custom light
+    /// colors (like bright yellow or cyan) keep high-contrast tickmarks and counters.
+    #[must_use]
+    pub(crate) fn habit_on_fill(self, is_dark: bool) -> Hsla {
+        let luma = relative_luminance(self.habit_fill_hex(is_dark));
+        if luma > 0.36 {
+            rgb(0x171916).to_hsla()
+        } else {
+            rgb(0xFFFFFF).to_hsla()
+        }
+    }
+
+    /// Soft tinted unticked tile fill for a habit using its own [`ProjectTone`].
+    #[must_use]
+    pub(crate) fn habit_soft(self, palette: &ThemePalette) -> Hsla {
+        let weight = if palette.is_dark { 0.28 } else { 0.17 };
+        rgb(mix_hex(
+            self.habit_fill_hex(palette.is_dark),
+            palette.panel_hex,
+            weight,
+        ))
+        .to_hsla()
+    }
+
+    /// Crisp `2 px` tinted border for an unticked `SoftColor` habit tile.
+    #[must_use]
+    pub(crate) fn habit_soft_border(self, palette: &ThemePalette) -> Hsla {
+        let weight = if palette.is_dark { 0.56 } else { 0.48 };
+        rgb(mix_hex(
+            self.habit_fill_hex(palette.is_dark),
+            palette.panel_hex,
+            weight,
+        ))
+        .to_hsla()
     }
 
     /// Subtle icon-box fill inside scheduled time blocks (`color-mix(tone 13%, wash)`).
@@ -566,6 +708,56 @@ mod tests {
         for tone in ProjectTone::all() {
             assert_ne!(tone.wash_for(&light), tone.wash_for(&dark));
             assert_ne!(tone.deep_for(&light), tone.deep_for(&dark));
+        }
+    }
+
+    #[test]
+    fn custom_hex_color_parses_formats_and_auto_contrasts_ink() {
+        assert_eq!(parse_hex_color("#00897B"), Some(0x00897B));
+        assert_eq!(parse_hex_color("00897b"), Some(0x00897B));
+        assert_eq!(parse_hex_color("#3af"), Some(0x33AAFF));
+        assert_eq!(parse_hex_color("nope"), None);
+        assert_eq!(format_hex_color(0x00897B), "#00897B");
+
+        let dark_custom = ProjectTone::Custom(0x00897B);
+        let light_custom = ProjectTone::Custom(0xF7DC6F);
+        assert_eq!(dark_custom.habit_on_fill(false), rgb(0xFFFFFF).to_hsla());
+        assert_eq!(light_custom.habit_on_fill(false), rgb(0x171916).to_hsla());
+    }
+
+    #[test]
+    fn tickmark_green_fill_maintains_high_wcag_contrast_in_all_themes() {
+        fn rel_luma(hex: u32) -> f64 {
+            let chan = |shift: u32| {
+                let s = f64::from((hex >> shift) & 0xFF) / 255.0;
+                if s <= 0.03928 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * chan(16) + 0.7152 * chan(8) + 0.0722 * chan(0)
+        }
+        for theme in ThemeId::all() {
+            let spec = theme.spec();
+            let l1 = rel_luma(spec.on_green);
+            let l2 = rel_luma(spec.green_fill);
+            let ratio = (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05);
+            assert!(
+                ratio >= 4.5,
+                "{} green_fill/on_green contrast ratio {ratio:.2} must be >= 4.5",
+                theme.label()
+            );
+            for tone in ProjectTone::all() {
+                let lf = rel_luma(tone.habit_fill_hex(spec.is_dark));
+                let tr = (l1.max(lf) + 0.05) / (l1.min(lf) + 0.05);
+                assert!(
+                    tr >= 4.5,
+                    "{} {:?} habit_fill contrast ratio {tr:.2} must be >= 4.5",
+                    theme.label(),
+                    tone
+                );
+            }
         }
     }
 }

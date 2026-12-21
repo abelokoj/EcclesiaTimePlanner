@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 test("Ecclesia Time Planner v3 navigates workspaces, toggles tasks, switches themes and icons", async () => {
-  const app = await open(".", { width: 1280, height: 840, platform: "windows" });
+  const app = await open(".", { width: 1280, height: 960, platform: "windows" });
 
   // Default Today workspace
   await app.waitFor("Schedule");
@@ -31,6 +31,10 @@ test("Ecclesia Time Planner v3 navigates workspaces, toggles tasks, switches the
   await app.press("label:Theme Paper");
   await app.press("label:Tickmark style Brush");
   await app.press("label:Tickmark style Original");
+  await app.press("label:Tickmark size 27px");
+  await app.press("label:Tickmark size 25px");
+  await app.press("label:Habit box style Theme Fill");
+  await app.press("label:Habit box style Clean Outline");
   await app.press("label:App icon Day Planner (Numbered)");
   await app.waitFor("Selected Day Planner (Numbered)");
   await app.press("label:App icon World Clock (Numbered)");

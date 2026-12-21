@@ -151,6 +151,20 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     app.press("All projects")?;
     app.wait_for_gone("All projects", gone_timeout)?;
 
+    // Create a new project with an explicit color tone and custom icon from the 48-icon dropdown.
+    app.press("label:New project")?;
+    app.wait_for("Create project")?;
+    app.type_text("text:Project name", "Engineering")?;
+    app.press("role:dialog >> label:Sky")?;
+    app.press("role:dialog >> label:Choose project icon")?;
+    app.wait_for("label:Project icon Code")?;
+    app.press("label:Project icon Code")?;
+    app.press("Create project")?;
+    app.wait_for("Project created")?;
+    app.wait_for("label:Engineering")?;
+    app.press("All projects")?;
+    app.wait_for_gone("All projects", gone_timeout)?;
+
     // 5. Calendar workspace: Week and Month modes + stepping.
     app.press("label:Calendar")?;
     app.wait_for("Week")?;
@@ -161,7 +175,7 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     app.press("text:Today >> nth=1")?;
     app.press("label:Week")?;
 
-    // 6. Habits workspace: 7-day grid and live streak increment.
+    // 6. Habits workspace: 7-day grid, live streak increment, and counter habit with per-habit color + start/end schedule.
     app.press("label:Habits")?;
     app.wait_for("Streak")?;
     app.wait_for("Take a walk")?;
@@ -170,6 +184,27 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     app.wait_for("2d")?;
     app.press("label:Take a walk Tuesday, December 15, 2026")?;
     app.wait_for("3d >> nth=1")?;
+
+    // Create a Counter-based habit with custom hex color and start/end date & time.
+    app.press("New habit")?;
+    app.wait_for("Habit type")?;
+    app.type_text("text:Daily habit", "Drink water")?;
+    app.press("role:dialog >> label:Counter")?;
+    app.type_text("text:e.g. glasses, pages", "glasses")?;
+    app.press("role:dialog >> label:Habit color Clay")?;
+    app.press("role:dialog >> label:Habit color Custom")?;
+    app.wait_for("label:Custom color hex")?;
+    app.type_text("label:Custom color hex", "#00897B")?;
+    app.press("label:Done choosing custom color")?;
+    app.type_text("role:dialog >> text:YYYY-MM-DD >> nth=0", "2026-12-14")?;
+    app.type_text("role:dialog >> text:07:00", "07:30")?;
+    app.type_text("role:dialog >> text:YYYY-MM-DD", "2026-12-31")?;
+    app.type_text("role:dialog >> text:21:00", "21:00")?;
+    app.press("Save habit")?;
+    app.wait_for("Drink water")?;
+    app.wait_for("text:/Target 8 glasses \\/ day/")?;
+    app.press("label:Drink water Tuesday, December 15, 2026")?;
+    app.wait_for("1/8")?;
     Ok(())
 }
 
@@ -216,6 +251,17 @@ fn focus_studio_and_time_log_concurrent_counters_and_timesheet() -> Result<(), S
     app.wait_for("Save and complete task")?;
     app.press("Save time")?;
     app.wait_for("25:00")?;
+
+    // Focus Timer duration dialog: Hours / Minutes / Seconds + multi-hour 2h preset scales dial cleanly.
+    app.press("Duration")?;
+    app.wait_for("Hours")?;
+    app.wait_for("Minutes")?;
+    app.wait_for("Seconds")?;
+    app.press("2h")?;
+    app.wait_for("Total: 2h 00m 00s")?;
+    app.press("Apply")?;
+    app.wait_for("02:00:00")?;
+    app.wait_for("110")?;
 
     // 2. Time Log: concurrent counters (Now + Same start as first counter), Entries & Timesheet.
     app.press("label:Time log")?;
@@ -289,12 +335,13 @@ fn timers_countdown_stopwatch_laps_and_world_clock_offline_atlas() -> Result<(),
     app.press("label:Reset stopwatch")?;
     app.wait_for("00:00:00.00")?;
 
-    // 3. World Clock: offline city search, add/remove city, Day/Night shading toggle.
+    // 3. World Clock: offline city search, live seconds digital readout, add/remove city, Day/Night shading toggle.
     app.press("label:World clock")?;
     app.wait_for("New York")?;
     app.wait_for("London")?;
     app.wait_for("Lagos")?;
     app.wait_for("Tokyo")?;
+    app.wait_for("text:/\\d{1,2}:\\d{2}:\\d{2}\\s*(AM|PM)/")?;
     app.wait_for("Day and night")?;
 
     // Toggle Day and Night solar terminator shading off and back on.
@@ -325,7 +372,20 @@ fn timers_countdown_stopwatch_laps_and_world_clock_offline_atlas() -> Result<(),
     )?;
     app.wait_for_gone("text:/smaller towns optional/", gone_timeout)?;
 
-    // Remove Boston and Dublin cleanly.
+    // Adding a second city in the same IANA timezone (Warri alongside Lagos, both Africa/Lagos)
+    // while the clock is actively ticking must NOT lose clicks or reject by timezone.
+    app.type_text("label:Search and add a city", "warri")?;
+    app.wait_for("label:Add Warri, Delta, Nigeria")?;
+    app.fast_forward(Duration::from_millis(500))?;
+    app.press("label:Add Warri, Delta, Nigeria")?;
+    app.wait_for("label:Remove Warri")?;
+    app.wait_for("label:Remove Lagos")?;
+    app.wait_for_gone("label:Add Warri, Delta, Nigeria", gone_timeout)?;
+    app.wait_for_gone("text:/smaller towns optional/", gone_timeout)?;
+
+    // Remove Warri, Boston, and Dublin cleanly.
+    app.press("label:Remove Warri")?;
+    app.wait_for_gone("label:Remove Warri", gone_timeout)?;
     app.press("label:Remove Boston")?;
     app.wait_for_gone("label:Remove Boston", gone_timeout)?;
     app.press("label:Remove Dublin")?;
@@ -417,7 +477,7 @@ fn reminders_six_types_spotlight_mini_calendar_add_complete_and_skip() -> Result
 fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(), String> {
     // Platform contract assertions: WorldClockNumbered is default, 21 icons total, zero v1_ duplicates.
     assert_eq!(AppIconId::default(), AppIconId::WorldClockNumbered);
-    assert_eq!(ALL_APP_ICONS.len(), 21);
+    assert_eq!(ALL_APP_ICONS.len(), 24);
     assert_eq!(ALL_APP_ICONS[0], AppIconId::WorldClockNumbered);
     assert!(AppIconId::WorldClockNumbered.is_default());
     for icon in ALL_APP_ICONS {
@@ -459,19 +519,47 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
         app.press(&format!("label:Tickmark style {style_label}"))?;
     }
 
-    // 3. Switch bundled App Icons and confirm live top-left brand icon updates + default restoration.
+    // 2b. Adjust Tickmark size (presets + custom entry), Habit box style, and Habit box shape.
+    app.press("label:Tickmark size 29px")?;
+    app.type_text("label:Custom tickmark size px", "20")?;
+    app.press("label:Tickmark size 25px")?;
+    for box_label in ["Theme Fill", "Soft Color", "Clean Outline"] {
+        app.press(&format!("label:Habit box style {box_label}"))?;
+    }
+    for shape_label in ["Circle", "Square", "Rounded square"] {
+        app.press(&format!("label:Habit box shape {shape_label}"))?;
+    }
+
+    // 3. Switch World Clock date display styles (Options 1-3), then switch bundled App Icons
+    //    (including all 4 live-date Day Planner variants) and restore default.
     app.wait_for("label:Active app icon World Clock (Numbered)")?;
-    app.press("label:App icon Day Planner (Numbered)")?;
-    app.wait_for("Selected Day Planner (Numbered)")?;
-    app.wait_for("label:Active app icon Day Planner (Numbered)")?;
+    app.wait_for("World Clock date display")?;
+    for style_label in ["Obsidian & Gold", "Porcelain Ivory", "Crimson & Ivory"] {
+        app.press(&format!("label:World Clock date style {style_label}"))?;
+        app.wait_for(&format!("Date display: {style_label}"))?;
+    }
+    for dp_label in [
+        "Day Planner (Numbered)",
+        "Day Planner (Satin Squircle)",
+        "Day Planner (Floating 3D)",
+        "Day Planner (Horological)",
+    ] {
+        app.press(&format!("label:App icon {dp_label}"))?;
+        app.wait_for(&format!("Selected {dp_label}"))?;
+        app.wait_for(&format!("label:Active app icon {dp_label}"))?;
+    }
     app.press("label:App icon World Clock (Numbered)")?;
     app.wait_for("Selected World Clock (Numbered)")?;
     app.wait_for("label:Active app icon World Clock (Numbered)")?;
+    app.wait_for("World Clock date display")?;
     app.wait_for("Home & focus scenes")?;
     app.press("label:Scene category Wildlife")?;
     app.press("label:Focus scene Chobe Elephants")?;
     app.press("label:Scene loop interval 10s")?;
+    app.type_text("label:Custom scene loop seconds", "45")?;
     app.press("label:Scene loop category Wildlife")?;
+    app.type_text("label:Custom default focus minutes", "35")?;
+    app.type_text("label:Custom weekly goal hours", "42")?;
     app.wait_for("Extended world cities atlas")?;
 
     // 4. Toggle 24-hour / 12-hour clock format and Alert sound.
@@ -482,6 +570,23 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
     app.wait_for("text:Off >> nth=1")?;
     app.press("text:Off >> nth=1")?;
     app.wait_for("On")?;
+
+    // 4b. Verify Focus dial style, 3 trail connectors, Hour & minute hands, and Microsecond digits.
+    app.wait_for("Focus dial & counters")?;
+    app.wait_for("25:00.00")?;
+    app.press("label:Sweep Second Hand")?;
+    app.press("label:60-Tick Ring")?;
+    app.press("label:Dial trail Comet Glow")?;
+    app.press("label:Dial trail Sculpted Channel")?;
+    app.press("label:Dial trail Solid Trail")?;
+    app.press("label:Shown")?;
+    app.press("label:Hidden")?;
+    app.press("label:Microsecond digits 6")?;
+    app.wait_for("25:00.000000")?;
+    app.press("label:Microsecond digits 0")?;
+    app.wait_for("25:00")?;
+    app.press("label:Microsecond digits 2")?;
+    app.wait_for("25:00.00")?;
 
     // 5. Clear sample data and Restore demo workspace cleanly.
     app.press("Clear sample data")?;

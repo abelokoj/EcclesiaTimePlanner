@@ -20,9 +20,10 @@
 //! - **iOS / Android**: exposes deterministic alternate-icon and activity-alias
 //!   identifiers consumed by `platforms/{ios,android}/`.
 //!
-//! Only a fixed allowlist of 21 bundled [`AppIconId`] presets is accepted; no
+//! Only a fixed allowlist of 24 bundled [`AppIconId`] presets is accepted; no
 //! caller-supplied path or untrusted image bytes ever cross the icon-switching boundary.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -32,10 +33,12 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::day_icon;
+
 /// Visual grouping used by the Settings UI icon picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppIconGroup {
-    /// Featured numbered and classic Ecclesia Time Planner editions (6 variants).
+    /// Featured numbered, live-date Day Planner, and classic Ecclesia Time Planner editions (9 variants).
     EcclesiaEditions,
     /// Scenic illustrated background editions (3 variants).
     BackgroundEditions,
@@ -61,17 +64,89 @@ impl AppIconGroup {
     }
 }
 
-/// The 21 bundled official app icon presets for Ecclesia Time Planner.
+/// Date aperture presentation style for the default [`AppIconId::WorldClockNumbered`] icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum WorldClockDateStyle {
+    /// Option 1 (Default): Gold-framed glossy crimson month band with warm ivory day plate.
+    #[default]
+    CrimsonIvory = 0,
+    /// Option 2: Champagne-gold framed matte obsidian dial with sunlit gold month and bright white day.
+    ObsidianGold = 1,
+    /// Option 3: Stepped steel-and-gold framed warm porcelain ivory plate with vermilion month and cobalt day.
+    PorcelainIvory = 2,
+}
+
+impl WorldClockDateStyle {
+    /// Returns all three selectable World Clock date aperture styles in Settings order.
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::CrimsonIvory, Self::ObsidianGold, Self::PorcelainIvory]
+    }
+
+    /// Parses an exact allowlisted date-style slug.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "crimson-ivory" | "option-1" | "default" => Some(Self::CrimsonIvory),
+            "obsidian-gold" | "option-2" => Some(Self::ObsidianGold),
+            "porcelain-ivory" | "option-3" => Some(Self::PorcelainIvory),
+            _ => None,
+        }
+    }
+
+    /// Canonical filesystem-safe slug for persistence and icon filenames.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::CrimsonIvory => "crimson-ivory",
+            Self::ObsidianGold => "obsidian-gold",
+            Self::PorcelainIvory => "porcelain-ivory",
+        }
+    }
+
+    /// Concise display name shown in the Settings UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CrimsonIvory => "Crimson & Ivory",
+            Self::ObsidianGold => "Obsidian & Gold",
+            Self::PorcelainIvory => "Porcelain Ivory",
+        }
+    }
+
+    /// Short caption explaining the aperture palette.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::CrimsonIvory => "Option 1: Crimson month band with ivory day plate",
+            Self::ObsidianGold => "Option 2: Matte obsidian dial with gold month & white day",
+            Self::PorcelainIvory => "Option 3: Warm ivory plate with vermilion month & navy day",
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ObsidianGold,
+            2 => Self::PorcelainIvory,
+            _ => Self::CrimsonIvory,
+        }
+    }
+}
+
+/// The 24 bundled official app icon presets for Ecclesia Time Planner.
 ///
-/// Default is [`AppIconId::WorldClockNumbered`]: the numbered World Clock
-/// metallic squircle edition.
+/// Default is [`AppIconId::WorldClockNumbered`]: the glare-free borderless
+/// Sapphire & Emerald World Clock with a live Month + Day date aperture. All four
+/// `DayPlanner*` presets dynamically display the current local day of the month
+/// (`1`..=`31`) at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum AppIconId {
-    /// Default: Numbered World Clock dial in brushed metallic steel with meridian orbit.
+    /// Default: Borderless Sapphire & Emerald World Clock with live Month & Day aperture.
     #[default]
     WorldClockNumbered = 0,
-    /// Numbered Day Planner calendar (14) and navy analog dial on teal stitched leather.
+    /// Numbered Day Planner calendar (live day) and navy analog dial on teal stitched leather.
     DayPlannerNumbered = 1,
     /// Numbered precision stopwatch timer with knurled orange crown and cobalt hands.
     TimerNumbered = 2,
@@ -111,12 +186,21 @@ pub enum AppIconId {
     ClassicWorldClock = 19,
     /// Classic Gloss brass sundial arch with a sunlit daylight arc tracker.
     ClassicSolarArch = 20,
+    /// Satin-anodized deep petrol-teal squircle Day Planner (live day) with brushed titanium rim.
+    DayPlannerSatinSquircle = 21,
+    /// Borderless free-floating 3D stacked Day Planner calendar (live day) and steel chronometer.
+    DayPlannerFloating3d = 22,
+    /// Editorial deep-teal horological Day Planner (live day) with champagne minute chapter ring.
+    DayPlannerHorological = 23,
 }
 
-/// All 21 bundled presets in display order.
-pub const ALL_APP_ICONS: [AppIconId; 21] = [
+/// All 24 bundled presets in display order.
+pub const ALL_APP_ICONS: [AppIconId; 24] = [
     AppIconId::WorldClockNumbered,
     AppIconId::DayPlannerNumbered,
+    AppIconId::DayPlannerSatinSquircle,
+    AppIconId::DayPlannerFloating3d,
+    AppIconId::DayPlannerHorological,
     AppIconId::TimerNumbered,
     AppIconId::ClassicHourglass,
     AppIconId::ClassicAlarmClock,
@@ -139,10 +223,37 @@ pub const ALL_APP_ICONS: [AppIconId; 21] = [
 ];
 
 impl AppIconId {
-    /// Returns all 21 bundled icon presets in display order.
+    /// Returns all 24 bundled icon presets in display order.
     #[must_use]
-    pub const fn all() -> [Self; 21] {
+    pub const fn all() -> [Self; 24] {
         ALL_APP_ICONS
+    }
+
+    /// Returns `true` for the four Day Planner calendar icons that dynamically display
+    /// the current day of the month (`1`..=`31`).
+    #[must_use]
+    pub const fn is_dynamic_day_icon(self) -> bool {
+        matches!(
+            self,
+            Self::DayPlannerNumbered
+                | Self::DayPlannerSatinSquircle
+                | Self::DayPlannerFloating3d
+                | Self::DayPlannerHorological
+        )
+    }
+
+    /// Returns `true` for the default World Clock icon that dynamically displays the current
+    /// month (`JAN`..`DEC`) and day (`1`..=`31`) in its selectable 6-o'clock date aperture.
+    #[must_use]
+    pub const fn is_dynamic_month_day_icon(self) -> bool {
+        matches!(self, Self::WorldClockNumbered)
+    }
+
+    /// Returns `true` for any icon preset that dynamically composites the current local date
+    /// at runtime (the default World Clock plus all four Day Planner calendar variants).
+    #[must_use]
+    pub const fn is_dynamic_date_icon(self) -> bool {
+        self.is_dynamic_day_icon() || self.is_dynamic_month_day_icon()
     }
 
     /// Parses an exact allowlisted icon slug, rejecting unknown strings and paths.
@@ -151,6 +262,9 @@ impl AppIconId {
         match raw.trim() {
             "world-clock-numbered" | "default" => Some(Self::WorldClockNumbered),
             "day-planner-numbered" => Some(Self::DayPlannerNumbered),
+            "day-planner-satin-squircle" => Some(Self::DayPlannerSatinSquircle),
+            "day-planner-floating-3d" => Some(Self::DayPlannerFloating3d),
+            "day-planner-horological" => Some(Self::DayPlannerHorological),
             "timer-numbered" => Some(Self::TimerNumbered),
             "classic-hourglass" => Some(Self::ClassicHourglass),
             "classic-alarm-clock" => Some(Self::ClassicAlarmClock),
@@ -180,6 +294,9 @@ impl AppIconId {
         match self {
             Self::WorldClockNumbered => "world-clock-numbered",
             Self::DayPlannerNumbered => "day-planner-numbered",
+            Self::DayPlannerSatinSquircle => "day-planner-satin-squircle",
+            Self::DayPlannerFloating3d => "day-planner-floating-3d",
+            Self::DayPlannerHorological => "day-planner-horological",
             Self::TimerNumbered => "timer-numbered",
             Self::ClassicHourglass => "classic-hourglass",
             Self::ClassicAlarmClock => "classic-alarm-clock",
@@ -208,6 +325,9 @@ impl AppIconId {
         match self {
             Self::WorldClockNumbered => "World Clock (Numbered)",
             Self::DayPlannerNumbered => "Day Planner (Numbered)",
+            Self::DayPlannerSatinSquircle => "Day Planner (Satin Squircle)",
+            Self::DayPlannerFloating3d => "Day Planner (Floating 3D)",
+            Self::DayPlannerHorological => "Day Planner (Horological)",
             Self::TimerNumbered => "Timer (Numbered)",
             Self::ClassicHourglass => "Classic Hourglass",
             Self::ClassicAlarmClock => "Classic Alarm Clock",
@@ -234,8 +354,11 @@ impl AppIconId {
     #[must_use]
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::WorldClockNumbered => "Default | Steel Bezel & World Dial",
-            Self::DayPlannerNumbered => "Teal Leather | Calendar & Dial",
+            Self::WorldClockNumbered => "Default | Live Month & Day Globe",
+            Self::DayPlannerNumbered => "Teal Leather | Live Day & Dial",
+            Self::DayPlannerSatinSquircle => "Satin Teal | Live Day & Dial",
+            Self::DayPlannerFloating3d => "Borderless 3D | Live Day & Dial",
+            Self::DayPlannerHorological => "Champagne Ring | Live Day & Dial",
             Self::TimerNumbered => "Brushed Steel | Orange Crown",
             Self::ClassicHourglass => "Brushed Teal | Golden Sand",
             Self::ClassicAlarmClock => "Stitched Teal | Twin Bells",
@@ -264,6 +387,9 @@ impl AppIconId {
         match self {
             Self::WorldClockNumbered
             | Self::DayPlannerNumbered
+            | Self::DayPlannerSatinSquircle
+            | Self::DayPlannerFloating3d
+            | Self::DayPlannerHorological
             | Self::TimerNumbered
             | Self::ClassicHourglass
             | Self::ClassicAlarmClock
@@ -297,6 +423,9 @@ impl AppIconId {
         match self {
             Self::WorldClockNumbered => None,
             Self::DayPlannerNumbered => Some("AppIconDayPlannerNumbered"),
+            Self::DayPlannerSatinSquircle => Some("AppIconDayPlannerSatinSquircle"),
+            Self::DayPlannerFloating3d => Some("AppIconDayPlannerFloating3d"),
+            Self::DayPlannerHorological => Some("AppIconDayPlannerHorological"),
             Self::TimerNumbered => Some("AppIconTimerNumbered"),
             Self::ClassicHourglass => Some("AppIconClassicHourglass"),
             Self::ClassicAlarmClock => Some("AppIconClassicAlarmClock"),
@@ -325,6 +454,9 @@ impl AppIconId {
         match self {
             Self::WorldClockNumbered => ".LauncherWorldClockNumbered",
             Self::DayPlannerNumbered => ".LauncherDayPlannerNumbered",
+            Self::DayPlannerSatinSquircle => ".LauncherDayPlannerSatinSquircle",
+            Self::DayPlannerFloating3d => ".LauncherDayPlannerFloating3d",
+            Self::DayPlannerHorological => ".LauncherDayPlannerHorological",
             Self::TimerNumbered => ".LauncherTimerNumbered",
             Self::ClassicHourglass => ".LauncherClassicHourglass",
             Self::ClassicAlarmClock => ".LauncherClassicAlarmClock",
@@ -356,6 +488,15 @@ impl AppIconId {
             }
             Self::DayPlannerNumbered => {
                 include_bytes!("../assets/icons/tile/day-planner-numbered.png")
+            }
+            Self::DayPlannerSatinSquircle => {
+                include_bytes!("../assets/icons/tile/day-planner-satin-squircle.png")
+            }
+            Self::DayPlannerFloating3d => {
+                include_bytes!("../assets/icons/tile/day-planner-floating-3d.png")
+            }
+            Self::DayPlannerHorological => {
+                include_bytes!("../assets/icons/tile/day-planner-horological.png")
             }
             Self::TimerNumbered => include_bytes!("../assets/icons/tile/timer-numbered.png"),
             Self::ClassicHourglass => include_bytes!("../assets/icons/tile/classic-hourglass.png"),
@@ -411,6 +552,28 @@ impl AppIconId {
         }
     }
 
+    /// Returns 192x192 RGBA PNG bytes with `(month, day)` stamped onto dynamic date icons.
+    #[must_use]
+    pub fn tile_png_for_date(
+        self,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Cow<'static, [u8]> {
+        if let Some(rendered) = day_icon::render_tile_png(self, month, day, date_style) {
+            Cow::Owned(rendered)
+        } else {
+            Cow::Borrowed(self.tile_png())
+        }
+    }
+
+    /// Returns 192x192 RGBA PNG bytes with `day` (`1`..=`31`) stamped onto dynamic date icons.
+    #[must_use]
+    pub fn tile_png_for_day(self, day: u8) -> Cow<'static, [u8]> {
+        let (month, _) = day_icon::current_local_month_day();
+        self.tile_png_for_date(month, day, current_world_clock_date_style())
+    }
+
     /// Cached `data:image/png;base64,...` URI for zero-network NSH `image(...)` previews.
     #[must_use]
     pub fn tile_data_uri(self) -> &'static str {
@@ -424,6 +587,28 @@ impl AppIconId {
             .as_str()
     }
 
+    /// Cached `data:image/png;base64,...` URI reflecting `(month, day)` and `date_style` on dynamic icons.
+    #[must_use]
+    pub fn tile_data_uri_for_date(
+        self,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Cow<'static, str> {
+        if let Some(uri) = day_icon::cached_tile_data_uri(self, month, day, date_style) {
+            Cow::Owned(uri)
+        } else {
+            Cow::Borrowed(self.tile_data_uri())
+        }
+    }
+
+    /// Cached `data:image/png;base64,...` URI reflecting `day` (`1`..=`31`) on dynamic date icons.
+    #[must_use]
+    pub fn tile_data_uri_for_day(self, day: u8) -> Cow<'static, str> {
+        let (month, _) = day_icon::current_local_month_day();
+        self.tile_data_uri_for_date(month, day, current_world_clock_date_style())
+    }
+
     /// Bundled multi-resolution Windows `.ico` (`16..=256` px frames).
     #[cfg(any(target_os = "windows", test))]
     #[must_use]
@@ -434,6 +619,15 @@ impl AppIconId {
             }
             Self::DayPlannerNumbered => {
                 include_bytes!("../assets/icons/win/day-planner-numbered.ico")
+            }
+            Self::DayPlannerSatinSquircle => {
+                include_bytes!("../assets/icons/win/day-planner-satin-squircle.ico")
+            }
+            Self::DayPlannerFloating3d => {
+                include_bytes!("../assets/icons/win/day-planner-floating-3d.ico")
+            }
+            Self::DayPlannerHorological => {
+                include_bytes!("../assets/icons/win/day-planner-horological.ico")
             }
             Self::TimerNumbered => include_bytes!("../assets/icons/win/timer-numbered.ico"),
             Self::ClassicHourglass => include_bytes!("../assets/icons/win/classic-hourglass.ico"),
@@ -489,6 +683,32 @@ impl AppIconId {
         }
     }
 
+    /// Returns multi-resolution Windows `.ico` bytes with `(month, day)` stamped onto
+    /// dynamic date icons using `date_style`.
+    #[cfg(any(target_os = "windows", test))]
+    #[must_use]
+    pub fn win_ico_for_date(
+        self,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Cow<'static, [u8]> {
+        if let Some(rendered) = day_icon::render_win_ico(self, month, day, date_style) {
+            Cow::Owned(rendered)
+        } else {
+            Cow::Borrowed(self.win_ico())
+        }
+    }
+
+    /// Returns multi-resolution Windows `.ico` bytes with `day` (`1`..=`31`) stamped onto
+    /// dynamic date icons.
+    #[cfg(any(target_os = "windows", test))]
+    #[must_use]
+    pub fn win_ico_for_day(self, day: u8) -> Cow<'static, [u8]> {
+        let (month, _) = day_icon::current_local_month_day();
+        self.win_ico_for_date(month, day, current_world_clock_date_style())
+    }
+
     /// Bundled 512x512 macOS PNG on Apple's 824/1024 grid with soft drop shadow.
     #[cfg(any(target_os = "macos", test))]
     #[must_use]
@@ -499,6 +719,15 @@ impl AppIconId {
             }
             Self::DayPlannerNumbered => {
                 include_bytes!("../assets/icons/mac/day-planner-numbered.png")
+            }
+            Self::DayPlannerSatinSquircle => {
+                include_bytes!("../assets/icons/mac/day-planner-satin-squircle.png")
+            }
+            Self::DayPlannerFloating3d => {
+                include_bytes!("../assets/icons/mac/day-planner-floating-3d.png")
+            }
+            Self::DayPlannerHorological => {
+                include_bytes!("../assets/icons/mac/day-planner-horological.png")
             }
             Self::TimerNumbered => include_bytes!("../assets/icons/mac/timer-numbered.png"),
             Self::ClassicHourglass => include_bytes!("../assets/icons/mac/classic-hourglass.png"),
@@ -552,6 +781,30 @@ impl AppIconId {
         }
     }
 
+    /// Returns 512x512 macOS PNG bytes with `(month, day)` stamped onto dynamic date icons.
+    #[cfg(any(target_os = "macos", test))]
+    #[must_use]
+    pub fn mac_png_for_date(
+        self,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Cow<'static, [u8]> {
+        if let Some(rendered) = day_icon::render_mac_png(self, month, day, date_style) {
+            Cow::Owned(rendered)
+        } else {
+            Cow::Borrowed(self.mac_png())
+        }
+    }
+
+    /// Returns 512x512 macOS PNG bytes with `day` (`1`..=`31`) stamped onto dynamic date icons.
+    #[cfg(any(target_os = "macos", test))]
+    #[must_use]
+    pub fn mac_png_for_day(self, day: u8) -> Cow<'static, [u8]> {
+        let (month, _) = day_icon::current_local_month_day();
+        self.mac_png_for_date(month, day, current_world_clock_date_style())
+    }
+
     const fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::DayPlannerNumbered,
@@ -574,6 +827,9 @@ impl AppIconId {
             18 => Self::ClassicHourglassCheck,
             19 => Self::ClassicWorldClock,
             20 => Self::ClassicSolarArch,
+            21 => Self::DayPlannerSatinSquircle,
+            22 => Self::DayPlannerFloating3d,
+            23 => Self::DayPlannerHorological,
             _ => Self::WorldClockNumbered,
         }
     }
@@ -651,11 +907,18 @@ pub enum AppIconError {
 }
 
 static CURRENT_ICON: AtomicU8 = AtomicU8::new(AppIconId::WorldClockNumbered as u8);
+static CURRENT_DATE_STYLE: AtomicU8 = AtomicU8::new(WorldClockDateStyle::CrimsonIvory as u8);
 
 /// Returns the currently active in-process [`AppIconId`].
 #[must_use]
 pub fn current_app_icon() -> AppIconId {
     AppIconId::from_u8(CURRENT_ICON.load(Ordering::SeqCst))
+}
+
+/// Returns the currently active in-process [`WorldClockDateStyle`].
+#[must_use]
+pub fn current_world_clock_date_style() -> WorldClockDateStyle {
+    WorldClockDateStyle::from_u8(CURRENT_DATE_STYLE.load(Ordering::SeqCst))
 }
 
 /// Resolves the device-local directory storing non-sensitive icon preference & cached `.ico` files.
@@ -718,28 +981,91 @@ pub fn save_app_icon_choice(id: AppIconId) -> Result<(), AppIconError> {
     Ok(())
 }
 
-/// Persists `id` locally and applies it to the running OS window/dock and launcher metadata.
+/// Loads the device-local saved [`WorldClockDateStyle`], defaulting to [`WorldClockDateStyle::CrimsonIvory`].
+#[must_use]
+pub fn load_saved_world_clock_date_style() -> WorldClockDateStyle {
+    let Some(dir) = local_app_data_dir() else {
+        return WorldClockDateStyle::CrimsonIvory;
+    };
+    let path = dir.join("world_clock_date_style.txt");
+    let loaded = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| WorldClockDateStyle::parse(&raw))
+        .unwrap_or_default();
+    CURRENT_DATE_STYLE.store(loaded as u8, Ordering::SeqCst);
+    loaded
+}
+
+/// Persists the chosen [`WorldClockDateStyle`] to device-local storage.
+///
+/// # Errors
+/// Returns [`AppIconError::Io`] if creating the local app-data folder or writing fails.
+pub fn save_world_clock_date_style(style: WorldClockDateStyle) -> Result<(), AppIconError> {
+    CURRENT_DATE_STYLE.store(style as u8, Ordering::SeqCst);
+    let Some(dir) = local_app_data_dir() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("world_clock_date_style.txt"),
+        format!("{}\n", style.slug()),
+    )?;
+    Ok(())
+}
+
+/// Persists `id` locally and applies it to the running OS window/dock and launcher metadata,
+/// stamping today's local date onto dynamic icons.
 ///
 /// # Errors
 /// Returns [`AppIconError`] if writing the cached icon or invoking native OS APIs fails.
 pub fn apply_app_icon(id: AppIconId) -> Result<AppIconApplyReport, AppIconError> {
+    let (month, day) = day_icon::current_local_month_day();
+    apply_app_icon_for_date(id, month, day, current_world_clock_date_style())
+}
+
+/// Persists `id` locally and applies it to the running OS window/dock and launcher metadata
+/// using an explicit calendar `day` (`1`..=`31`) for dynamic date icons.
+///
+/// # Errors
+/// Returns [`AppIconError`] if writing the cached icon or invoking native OS APIs fails.
+pub fn apply_app_icon_for_day(id: AppIconId, day: u8) -> Result<AppIconApplyReport, AppIconError> {
+    let (month, _) = day_icon::current_local_month_day();
+    apply_app_icon_for_date(id, month, day, current_world_clock_date_style())
+}
+
+/// Persists `id` and `date_style` locally and applies them to the running OS window/dock and
+/// launcher metadata using an explicit `(month, day)` date (`1..=12`, `1..=31`).
+///
+/// # Errors
+/// Returns [`AppIconError`] if writing the cached icon or invoking native OS APIs fails.
+pub fn apply_app_icon_for_date(
+    id: AppIconId,
+    month: u8,
+    day: u8,
+    date_style: WorldClockDateStyle,
+) -> Result<AppIconApplyReport, AppIconError> {
     let _ = save_app_icon_choice(id);
+    let _ = save_world_clock_date_style(date_style);
     CURRENT_ICON.store(id as u8, Ordering::SeqCst);
+    CURRENT_DATE_STYLE.store(date_style as u8, Ordering::SeqCst);
+    let clamped_month = month.clamp(1, 12);
+    let clamped_day = day.clamp(1, 31);
 
     #[cfg(target_os = "windows")]
     {
-        windows_icon::apply(id)
+        windows_icon::apply(id, clamped_month, clamped_day, date_style)
     }
     #[cfg(target_os = "macos")]
     {
-        macos_icon::apply(id)
+        macos_icon::apply(id, clamped_month, clamped_day, date_style)
     }
     #[cfg(target_os = "linux")]
     {
-        linux_icon::apply(id)
+        linux_icon::apply(id, clamped_month, clamped_day, date_style)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
+        let _ = (clamped_month, clamped_day, date_style);
         Ok(AppIconApplyReport {
             icon: id,
             platform: "other",
@@ -749,12 +1075,15 @@ pub fn apply_app_icon(id: AppIconId) -> Result<AppIconApplyReport, AppIconError>
     }
 }
 
-/// Re-applies a saved non-default icon on desktop startup so self-updates preserve user choice.
+/// Re-applies the saved icon (and live date on dynamic icons) on desktop startup so
+/// self-updates and new calendar days preserve user choice.
 #[must_use]
 pub fn restore_saved_app_icon_on_startup() -> AppIconId {
     let saved = load_saved_app_icon();
-    if !saved.is_default() {
-        let _ = apply_app_icon(saved);
+    let date_style = load_saved_world_clock_date_style();
+    if saved.is_dynamic_date_icon() || !saved.is_default() {
+        let (month, day) = day_icon::current_local_month_day();
+        let _ = apply_app_icon_for_date(saved, month, day, date_style);
     }
     saved
 }
@@ -851,7 +1180,8 @@ mod windows_icon {
     use windows::core::{BOOL, Interface, PCWSTR};
 
     use super::{
-        AppIconApplyReport, AppIconError, AppIconId, AppIconNote, local_app_data_dir, same_exe_name,
+        AppIconApplyReport, AppIconError, AppIconId, AppIconNote, WorldClockDateStyle,
+        local_app_data_dir, same_exe_name,
     };
 
     /// Holds live `HICON` handles currently assigned via `WM_SETICON` so old handles
@@ -1066,9 +1396,14 @@ mod windows_icon {
         }
     }
 
-    pub(super) fn apply(id: AppIconId) -> Result<AppIconApplyReport, AppIconError> {
-        let ico_bytes = id.win_ico();
-        update_running_windows(ico_bytes);
+    pub(super) fn apply(
+        id: AppIconId,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Result<AppIconApplyReport, AppIconError> {
+        let ico_bytes = id.win_ico_for_date(month, day, date_style);
+        update_running_windows(&ico_bytes);
 
         let exe = std::env::current_exe()?;
         let exe_name = exe
@@ -1077,15 +1412,48 @@ mod windows_icon {
             .unwrap_or("ecclesia-time-planner.exe")
             .to_owned();
 
-        let icon_path = if id.is_default() {
+        let icon_path = if id.is_default() && !id.is_dynamic_date_icon() {
             exe
         } else {
             let dir = local_app_data_dir()
                 .ok_or_else(|| AppIconError::Native("LOCALAPPDATA unavailable".to_owned()))?
                 .join("icons");
             std::fs::create_dir_all(&dir)?;
-            let file = dir.join(format!("{}.ico", id.slug()));
-            std::fs::write(&file, ico_bytes)?;
+            let filename = if id.is_dynamic_month_day_icon() {
+                // Include date style, month, and day in filename so Windows Explorer invalidates
+                // its icon cache when either the date or style changes, and prune stale files.
+                let prefix = format!("{}-date-", id.slug());
+                let keep_name = format!("{prefix}{}-m{month:02}-d{day:02}.ico", date_style.slug());
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if name_str.starts_with(&prefix) && name_str != keep_name {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+                keep_name
+            } else if id.is_dynamic_day_icon() {
+                // Include day number in filename so Windows Explorer invalidates its icon cache
+                // when the calendar rolls over to a new day, and prune stale day files.
+                let prefix = format!("{}-day-", id.slug());
+                let keep_name = format!("{prefix}{day:02}.ico");
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if name_str.starts_with(&prefix) && name_str != keep_name {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+                keep_name
+            } else {
+                format!("{}.ico", id.slug())
+            };
+            let file = dir.join(filename);
+            std::fs::write(&file, &ico_bytes)?;
             file
         };
 
@@ -1134,7 +1502,7 @@ mod macos_icon {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2_foundation::NSString;
 
-    use super::{AppIconApplyReport, AppIconError, AppIconId, AppIconNote};
+    use super::{AppIconApplyReport, AppIconError, AppIconId, AppIconNote, WorldClockDateStyle};
 
     fn ns_image_from_png(bytes: &[u8]) -> Option<Retained<AnyObject>> {
         let data_cls = AnyClass::get(c"NSData")?;
@@ -1157,16 +1525,22 @@ mod macos_icon {
         }
     }
 
-    pub(super) fn apply(id: AppIconId) -> Result<AppIconApplyReport, AppIconError> {
+    pub(super) fn apply(
+        id: AppIconId,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Result<AppIconApplyReport, AppIconError> {
         let app_cls = AnyClass::get(c"NSApplication")
             .ok_or_else(|| AppIconError::Native("NSApplication unavailable".to_owned()))?;
         // SAFETY: `sharedApplication` returns the process singleton `NSApplication`.
         let ns_app: Retained<AnyObject> = unsafe { msg_send![app_cls, sharedApplication] };
 
-        let image = if id.is_default() {
+        let image = if id.is_default() && !id.is_dynamic_date_icon() {
             None
         } else {
-            Some(ns_image_from_png(id.mac_png()).ok_or_else(|| {
+            let png_bytes = id.mac_png_for_date(month, day, date_style);
+            Some(ns_image_from_png(&png_bytes).ok_or_else(|| {
                 AppIconError::Native("Could not decode macOS icon PNG".to_owned())
             })?)
         };
@@ -1233,7 +1607,7 @@ mod linux_icon {
 
     use super::{
         AppIconApplyReport, AppIconError, AppIconId, AppIconNote, DESKTOP_ICON_MARKER,
-        desktop_entry_with_icon, has_desktop_icon_marker,
+        WorldClockDateStyle, desktop_entry_with_icon, has_desktop_icon_marker,
     };
 
     const SYSTEM_DESKTOP: &str = "/usr/share/applications/ecclesia-time-planner.desktop";
@@ -1249,14 +1623,19 @@ mod linux_icon {
             .ok_or_else(|| AppIconError::Native("No HOME or XDG_DATA_HOME available".to_owned()))
     }
 
-    pub(super) fn apply(id: AppIconId) -> Result<AppIconApplyReport, AppIconError> {
+    pub(super) fn apply(
+        id: AppIconId,
+        month: u8,
+        day: u8,
+        date_style: WorldClockDateStyle,
+    ) -> Result<AppIconApplyReport, AppIconError> {
         let data_dir = xdg_data_dir()?;
         let apps_dir = data_dir.join("applications");
         std::fs::create_dir_all(&apps_dir)?;
         let user_desktop = apps_dir.join(DESKTOP_ID);
         let system_exists = Path::new(SYSTEM_DESKTOP).exists();
 
-        if id.is_default() {
+        if id.is_default() && !id.is_dynamic_date_icon() {
             if let Ok(existing) = std::fs::read_to_string(&user_desktop) {
                 if system_exists && has_desktop_icon_marker(&existing) {
                     let _ = std::fs::remove_file(&user_desktop);
@@ -1270,8 +1649,19 @@ mod linux_icon {
         } else {
             let icon_dir = data_dir.join("icons/hicolor/256x256/apps");
             std::fs::create_dir_all(&icon_dir)?;
-            let icon_path = icon_dir.join(format!("ecclesia-time-planner-alt-{}.png", id.slug()));
-            std::fs::write(&icon_path, id.tile_png())?;
+            let icon_filename = if id.is_dynamic_month_day_icon() {
+                format!(
+                    "ecclesia-time-planner-alt-{}-date-{}-m{month:02}-d{day:02}.png",
+                    id.slug(),
+                    date_style.slug()
+                )
+            } else if id.is_dynamic_day_icon() {
+                format!("ecclesia-time-planner-alt-{}-day-{day:02}.png", id.slug())
+            } else {
+                format!("ecclesia-time-planner-alt-{}.png", id.slug())
+            };
+            let icon_path = icon_dir.join(icon_filename);
+            std::fs::write(&icon_path, id.tile_png_for_date(month, day, date_style))?;
             let icon_value = icon_path.to_string_lossy().into_owned();
             if icon_value.contains(['\n', '\r']) {
                 return Err(AppIconError::Native(
@@ -1331,13 +1721,13 @@ mod linux_icon {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppIconGroup, AppIconId, DESKTOP_ICON_MARKER, desktop_entry_with_icon,
+        AppIconGroup, AppIconId, DESKTOP_ICON_MARKER, WorldClockDateStyle, desktop_entry_with_icon,
         has_desktop_icon_marker, same_exe_name,
     };
 
     #[test]
-    fn allowlist_parses_all_twenty_one_presets_and_rejects_untrusted_inputs() {
-        assert_eq!(AppIconId::all().len(), 21);
+    fn allowlist_parses_all_twenty_four_presets_and_rejects_untrusted_inputs() {
+        assert_eq!(AppIconId::all().len(), 24);
         assert_eq!(AppIconId::default(), AppIconId::WorldClockNumbered);
         assert_eq!(AppIconId::all()[0], AppIconId::WorldClockNumbered);
         assert!(AppIconId::WorldClockNumbered.is_default());
@@ -1374,6 +1764,10 @@ mod tests {
                 id.subtitle()
             );
             assert!(id.tile_data_uri().starts_with("data:image/png;base64,"));
+            assert!(
+                id.tile_data_uri_for_day(20)
+                    .starts_with("data:image/png;base64,")
+            );
             assert!(id.android_activity_alias().starts_with(".Launcher"));
             if id.is_default() {
                 assert!(id.ios_alternate_icon_name().is_none());
@@ -1407,11 +1801,24 @@ mod tests {
             .into_iter()
             .filter(|id| id.group() == AppIconGroup::ClassicGloss)
             .count();
-        assert_eq!(ecclesia_count, 6);
+        assert_eq!(ecclesia_count, 9);
         assert_eq!(bg_count, 3);
         assert_eq!(chrono_count, 5);
         assert_eq!(hourglass_count, 2);
         assert_eq!(classic_gloss_count, 5);
+
+        let dynamic_day_count = AppIconId::all()
+            .into_iter()
+            .filter(|id| id.is_dynamic_day_icon())
+            .count();
+        assert_eq!(dynamic_day_count, 4);
+        let dynamic_date_count = AppIconId::all()
+            .into_iter()
+            .filter(|id| id.is_dynamic_date_icon())
+            .count();
+        assert_eq!(dynamic_date_count, 5);
+        assert!(AppIconId::WorldClockNumbered.is_dynamic_month_day_icon());
+        assert!(AppIconId::WorldClockNumbered.is_dynamic_date_icon());
 
         for bad in [
             "",
@@ -1430,6 +1837,84 @@ mod tests {
             "custom",
         ] {
             assert!(AppIconId::parse(bad).is_none(), "{bad} must be rejected");
+        }
+    }
+
+    #[test]
+    fn world_clock_live_month_day_renders_all_three_date_styles_distinctly() {
+        assert_eq!(
+            WorldClockDateStyle::default(),
+            WorldClockDateStyle::CrimsonIvory
+        );
+        assert_eq!(WorldClockDateStyle::all().len(), 3);
+        let id = AppIconId::WorldClockNumbered;
+
+        let mut dec20_by_style = Vec::new();
+        for style in WorldClockDateStyle::all() {
+            assert_eq!(WorldClockDateStyle::parse(style.slug()), Some(style));
+            assert_eq!(WorldClockDateStyle::from_u8(style as u8), style);
+            assert!(!style.label().is_empty());
+            assert!(!style.description().is_empty());
+            assert!(
+                !style.label().contains('\u{00B7}')
+                    && !style.label().contains('\u{2014}')
+                    && !style.description().contains('\u{00B7}')
+                    && !style.description().contains('\u{2014}')
+            );
+
+            let jan1 = id.tile_png_for_date(1, 1, style);
+            let dec20 = id.tile_png_for_date(12, 20, style);
+            assert!(jan1.len() > 2_000);
+            assert!(dec20.len() > 2_000);
+            assert_eq!(&jan1[..8], b"\x89PNG\r\n\x1a\n");
+            assert_eq!(&dec20[..8], b"\x89PNG\r\n\x1a\n");
+            assert_ne!(jan1.as_ref(), dec20.as_ref());
+
+            let ico = id.win_ico_for_date(12, 20, style);
+            assert!(ico.len() > 4_000);
+            assert_eq!(u16::from_le_bytes([ico[0], ico[1]]), 0);
+            assert_eq!(u16::from_le_bytes([ico[2], ico[3]]), 1);
+            assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 7);
+
+            let mac = id.mac_png_for_date(12, 20, style);
+            assert!(mac.len() > 4_000);
+            assert_eq!(&mac[..8], b"\x89PNG\r\n\x1a\n");
+
+            dec20_by_style.push(dec20.into_owned());
+        }
+        assert_ne!(dec20_by_style[0], dec20_by_style[1]);
+        assert_ne!(dec20_by_style[1], dec20_by_style[2]);
+        assert_ne!(dec20_by_style[0], dec20_by_style[2]);
+    }
+
+    #[test]
+    fn dynamic_day_planner_icons_render_distinct_valid_png_and_ico_for_each_day() {
+        for id in [
+            AppIconId::DayPlannerNumbered,
+            AppIconId::DayPlannerSatinSquircle,
+            AppIconId::DayPlannerFloating3d,
+            AppIconId::DayPlannerHorological,
+        ] {
+            assert!(id.is_dynamic_day_icon());
+            let png_1 = id.tile_png_for_day(1);
+            let png_20 = id.tile_png_for_day(20);
+            let png_31 = id.tile_png_for_day(31);
+            for png in [&png_1, &png_20, &png_31] {
+                assert!(png.len() > 2_000, "{} dynamic tile too small", id.slug());
+                assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+            }
+            assert_ne!(png_1.as_ref(), png_20.as_ref());
+            assert_ne!(png_20.as_ref(), png_31.as_ref());
+
+            let ico_20 = id.win_ico_for_day(20);
+            assert!(ico_20.len() > 4_000, "{} dynamic ico too small", id.slug());
+            assert_eq!(u16::from_le_bytes([ico_20[0], ico_20[1]]), 0);
+            assert_eq!(u16::from_le_bytes([ico_20[2], ico_20[3]]), 1);
+            assert_eq!(u16::from_le_bytes([ico_20[4], ico_20[5]]), 7);
+
+            let mac_20 = id.mac_png_for_day(20);
+            assert!(mac_20.len() > 4_000);
+            assert_eq!(&mac_20[..8], b"\x89PNG\r\n\x1a\n");
         }
     }
 

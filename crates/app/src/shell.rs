@@ -75,24 +75,38 @@ pub(crate) fn Shell() -> impl IntoElement {
         store.tick();
     });
 
-    // Fast centisecond tick only when stopwatch is running in live desktop sessions.
-    let _stopwatch_ticker = set_interval(Duration::from_millis(50), move || {
+    // Fast high-precision tick (~30 FPS) when Focus, Countdown Timers, or Stopwatch are active,
+    // or when the Sweep Second Hand / Hour & Minute hands are visible on Focus Studio.
+    let _precision_ticker = set_interval(Duration::from_millis(33), move || {
         if is_ephemeral_test_process() {
             return;
         }
-        if store.stopwatch.with_untracked(|sw| sw.is_running()) {
+        let needs_fast_tick = store.stopwatch.with_untracked(|sw| sw.is_running())
+            || store.focus.with_untracked(|f| f.is_running())
+            || store
+                .timers
+                .with_untracked(|list| list.iter().any(|t| t.is_running()))
+            || (store.nav.get_untracked() == NavSection::Focus
+                && store.settings.with_untracked(|s| {
+                    s.dial_variant == crate::state::FocusDialVariant::SweepHand || s.show_dial_hands
+                }));
+        if needs_fast_tick {
             store.now_ms.set(crate::state::now_ms());
+            store.now_us.set(crate::state::now_us());
         }
     });
 
-    // Restore saved non-default OS app icon after initial window creation.
+    // Restore saved OS app icon after initial window creation (stamping live local month/day).
     let _icon_restore = set_timeout(Duration::from_millis(150), move || {
         if is_ephemeral_test_process() {
             return;
         }
-        let saved = store.settings.with_untracked(|s| s.app_icon);
-        if !saved.is_default() {
-            let _ = ecclesia_time_platform::apply_app_icon(saved);
+        let (saved, date_style) = store
+            .settings
+            .with_untracked(|s| (s.app_icon, s.world_clock_date_style));
+        if saved.is_dynamic_date_icon() || !saved.is_default() {
+            let (month, day) = crate::state::month_day_from_iso(&store.today.get_untracked());
+            let _ = ecclesia_time_platform::apply_app_icon_for_date(saved, month, day, date_style);
         }
     });
 
@@ -197,13 +211,20 @@ fn active_app_icon(store: AppStore, size_px: f32, radius_px: f32) -> impl IntoEl
         .rounded(px(radius_px))
         .overflow_hidden()
         .child(dynamic(move || {
-            let icon_id = store.settings.with(|s| s.app_icon);
-            image(icon_id.tile_data_uri())
-                .w(px(size_px))
-                .h(px(size_px))
-                .rounded(px(radius_px))
-                .object_fit(ResizeMode::Contain)
-                .accessibility_elements_hidden(true)
+            let (icon_id, date_style) = store
+                .settings
+                .with(|s| (s.app_icon, s.world_clock_date_style));
+            let (month, day) = store.today_month_day();
+            image(
+                icon_id
+                    .tile_data_uri_for_date(month, day, date_style)
+                    .into_owned(),
+            )
+            .w(px(size_px))
+            .h(px(size_px))
+            .rounded(px(radius_px))
+            .object_fit(ResizeMode::Contain)
+            .accessibility_elements_hidden(true)
         }))
 }
 

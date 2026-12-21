@@ -7,6 +7,7 @@
 
 pub mod activity;
 pub mod app_icon;
+mod day_icon;
 pub mod os;
 pub mod scheduler;
 pub mod security;
@@ -18,9 +19,12 @@ pub use activity::{
 };
 pub use app_icon::{
     ALL_APP_ICONS, AppIconApplyReport, AppIconError, AppIconGroup, AppIconId, AppIconNote,
-    apply_app_icon, current_app_icon, load_saved_app_icon, local_app_data_dir,
-    restore_saved_app_icon_on_startup, save_app_icon_choice,
+    WorldClockDateStyle, apply_app_icon, apply_app_icon_for_date, apply_app_icon_for_day,
+    current_app_icon, current_world_clock_date_style, load_saved_app_icon,
+    load_saved_world_clock_date_style, local_app_data_dir, restore_saved_app_icon_on_startup,
+    save_app_icon_choice, save_world_clock_date_style,
 };
+pub use day_icon::{current_local_day_of_month, current_local_month_day};
 
 pub use os::{
     AlarmMechanism, LiveSurfaceKind, PlatformCapabilities, PlatformError, PlatformTarget,

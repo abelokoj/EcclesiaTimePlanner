@@ -9,8 +9,12 @@
 
 use std::collections::BTreeSet;
 
-use nsh_base::{SelectEntry, SelectItem, button, input, select};
+use nsh_base::{
+    ColorChannel, ColorFormat, ColorPickerEvent, ColorSpace, PopoverEvent, SelectEntry, SelectItem,
+    button, color_area, color_picker, color_slider, input, popover, select, tooltip,
+};
 use nsh_core::{
+    Color,
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
 };
@@ -18,20 +22,23 @@ use nsh_core::{
 use crate::features::command_palette;
 use crate::persistence::{export_encrypted_copy, import_encrypted_copy};
 use crate::state::{
-    AppStore, ConfirmAction, DialogKind, FocusSound, NoticeRule, NoticeUnit, ReminderItem,
-    ReminderType, RepeatRule, add_days_iso, day_diff_iso, day_of_month, format_date_clock,
-    format_hm, format_long_date, format_month_year, format_short_date, format_time_of_day,
-    local_hm_at, monday_of_iso, month_days, month_name, notification_defaults, parse_hm,
-    parse_iso_date, reminder_alert_instant_ms, reminder_next_day, resolve_custom_notice_date,
-    time_to_reminder, today_iso_at,
+    AppStore, ConfirmAction, DialogKind, FocusSound, HabitDraft, HabitKind, NoticeRule, NoticeUnit,
+    ReminderItem, ReminderType, RepeatRule, add_days_iso, day_diff_iso, day_of_month,
+    format_date_clock, format_hm, format_long_date, format_month_year, format_short_date,
+    format_time_of_day, local_hm_at, monday_of_iso, month_days, month_name, notification_defaults,
+    parse_hm, parse_iso_date, reminder_alert_instant_ms, reminder_next_day,
+    resolve_custom_notice_date, time_to_reminder, today_iso_at,
 };
 use crate::ui::{
     controls::{
-        count_pill, dot_badge, icon_button, numeric_input, primary_button, segmented_control,
-        subtle_button, text_input,
+        count_pill, icon_button, inline_unit_input, numeric_input, primary_button,
+        segmented_control, subtle_button, text_input,
     },
-    icons::{IconKind, icon, project_icon},
-    theme::{ProjectTone, ThemeId, radius},
+    icons::{
+        IconKind, PROJECT_ICON_CATEGORIES, PROJECT_ICON_CHOICES, TickmarkStyle, icon, project_icon,
+        project_icon_choice, project_icon_tinted, tickmark_glyph,
+    },
+    theme::{ProjectTone, ThemeId, format_hex_color, parse_hex_color, radius},
 };
 
 fn dialog_shell(
@@ -1248,28 +1255,74 @@ fn render_task_dialog(
     dialog_shell(store, heading, body).into_element()
 }
 
-fn render_project_dialog(store: AppStore) -> AnyElement {
-    let theme = store.theme;
-    let default_idx = store.projects.with_untracked(Vec::len) % 6;
-    let title_sig = signal(String::new());
-    let tone_sig = signal(ProjectTone::all()[default_idx]);
-    let err_sig = signal(String::new());
+/// Curated 16-color quick-pick spectrum for the Custom Color drawer in Habit & Project dialogs.
+const CUSTOM_COLOR_SWATCHES: [(&str, u32); 16] = [
+    ("Crimson", 0xD63031),
+    ("Coral", 0xE17055),
+    ("Tangerine", 0xE67E22),
+    ("Amber", 0xF39C12),
+    ("Lime", 0x6AB04C),
+    ("Emerald", 0x009432),
+    ("Teal", 0x00897B),
+    ("Cyan", 0x0097A7),
+    ("Cobalt", 0x1E60D5),
+    ("Indigo", 0x3B3B98),
+    ("Violet", 0x8E44AD),
+    ("Magenta", 0xD63384),
+    ("Berry", 0x9B2242),
+    ("Espresso", 0x795548),
+    ("Slate", 0x546E7A),
+    ("Charcoal", 0x37474F),
+];
 
-    let submit =
-        move || match store.add_project(title_sig.get_untracked(), tone_sig.get_untracked()) {
-            Ok(()) => store.close_dialog(),
-            Err(msg) => err_sig.set(msg),
-        };
+/// Preset 6-tone color row plus a `Custom` chip that pops up an anchored color picker
+/// featuring an interactive 2D saturation/brightness area, rainbow hue slider, 16 curated
+/// quick swatches, `#RRGGBB` hex input, and `R / G / B` (`0..=255`) inputs with live preview.
+fn color_tone_picker(
+    theme: Signal<ThemeId>,
+    tick_style: Signal<TickmarkStyle>,
+    tone_sig: Signal<ProjectTone>,
+    a11y_prefix: &'static str,
+    habit_style: bool,
+) -> impl IntoElement {
+    let init_hex = match tone_sig.get_untracked() {
+        ProjectTone::Custom(h) => h & 0x00FF_FFFF,
+        other => other.tone_hex(),
+    };
+    let custom_hex = signal(init_hex);
+    let custom_open = signal(false);
+    let hex_text = signal(format_hex_color(init_hex));
+    let r_text = signal(((init_hex >> 16) & 0xFF).to_string());
+    let g_text = signal(((init_hex >> 8) & 0xFF).to_string());
+    let b_text = signal((init_hex & 0xFF).to_string());
 
-    let mut tone_row = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+    let apply_custom_hex = move |hex: u32, sync_hex_text: bool, sync_rgb: bool| {
+        let clean = hex & 0x00FF_FFFF;
+        custom_hex.set(clean);
+        tone_sig.set(ProjectTone::Custom(clean));
+        if sync_hex_text {
+            hex_text.set(format_hex_color(clean));
+        }
+        if sync_rgb {
+            r_text.set(((clean >> 16) & 0xFF).to_string());
+            g_text.set(((clean >> 8) & 0xFF).to_string());
+            b_text.set((clean & 0xFF).to_string());
+        }
+    };
+
+    let mut chip_row = view().w_full().flex_row().flex_wrap().gap(px(6.0));
     for tone in ProjectTone::all() {
         let is_sel = move || tone_sig.get() == tone;
-        tone_row = tone_row.child(
+        let a11y = format!("{a11y_prefix}{}", tone.label());
+        chip_row = chip_row.child(
             button()
-                .accessibility_label(tone.label())
+                .accessibility_label(a11y)
                 .selected(is_sel)
                 .cursor(Cursor::Pointer)
-                .on_press(move || tone_sig.set(tone))
+                .on_press(move || {
+                    tone_sig.set(tone);
+                    custom_open.set(false);
+                })
                 .px(px(10.0))
                 .py(px(7.0))
                 .flex_row()
@@ -1279,13 +1332,41 @@ fn render_project_dialog(store: AppStore) -> AnyElement {
                 .border_1()
                 .border_color(move || {
                     let p = theme.get().palette();
-                    if is_sel() { tone.tone() } else { p.line }
+                    if is_sel() {
+                        if habit_style {
+                            tone.habit_fill(p.is_dark)
+                        } else {
+                            tone.tone()
+                        }
+                    } else {
+                        p.line
+                    }
                 })
                 .bg(move || {
                     let p = theme.get().palette();
-                    if is_sel() { tone.wash_for(&p) } else { p.base }
+                    if is_sel() {
+                        if habit_style {
+                            tone.habit_soft(&p)
+                        } else {
+                            tone.wash_for(&p)
+                        }
+                    } else {
+                        p.base
+                    }
                 })
-                .child(dot_badge(tone, 9.0))
+                .child(
+                    view()
+                        .w(px(if habit_style { 10.0 } else { 9.0 }))
+                        .h(px(if habit_style { 10.0 } else { 9.0 }))
+                        .rounded(px(radius::PILL))
+                        .bg(move || {
+                            if habit_style {
+                                tone.habit_fill(theme.get().is_dark())
+                            } else {
+                                tone.tone()
+                            }
+                        }),
+                )
                 .child(
                     text(tone.label())
                         .text_size(px(12.5))
@@ -1295,6 +1376,715 @@ fn render_project_dialog(store: AppStore) -> AnyElement {
         );
     }
 
+    // "Custom" chip wrapped in a floating Popover color picker
+    let is_custom_sel = move || tone_sig.get().is_custom();
+    let custom_trigger = view()
+        .accessible(true)
+        .role(AccessibilityRole::Button)
+        .label(format!("{a11y_prefix}Custom"))
+        .cursor(Cursor::Pointer)
+        .px(px(10.0))
+        .py(px(7.0))
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(radius::CHIP))
+        .border_1()
+        .border_color(move || {
+            let p = theme.get().palette();
+            if is_custom_sel() || custom_open.get() {
+                ProjectTone::Custom(custom_hex.get()).tone()
+            } else {
+                p.line
+            }
+        })
+        .bg(move || {
+            let p = theme.get().palette();
+            if is_custom_sel() {
+                let t = ProjectTone::Custom(custom_hex.get());
+                if habit_style {
+                    t.habit_soft(&p)
+                } else {
+                    t.wash_for(&p)
+                }
+            } else {
+                p.base
+            }
+        })
+        .hover(move |s| s.border_color(move || theme.get().palette().muted))
+        .child(
+            view()
+                .w(px(10.0))
+                .h(px(10.0))
+                .rounded(px(radius::PILL))
+                .bg(move || rgb(custom_hex.get()).to_hsla())
+                .border_1()
+                .border_color(move || theme.get().palette().muted.opacity(0.35)),
+        )
+        .child(
+            text(move || {
+                if is_custom_sel() {
+                    SharedString::from(format_hex_color(custom_hex.get()))
+                } else {
+                    SharedString::from("Custom")
+                }
+            })
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .tabular_nums()
+            .text_color(move || theme.get().palette().ink),
+        )
+        .child(icon(IconKind::ChevronDown, 12.0, move || {
+            theme.get().palette().muted
+        }));
+
+    let custom_popover = popover()
+        .open(move || Some(custom_open.get()))
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(6.0))
+        .margin(px(10.0))
+        .close_on_escape(true)
+        .close_on_press_outside(true)
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(open_now, _) = *ev {
+                custom_open.set(open_now);
+                if open_now && !tone_sig.get_untracked().is_custom() {
+                    apply_custom_hex(custom_hex.get_untracked(), true, true);
+                }
+            }
+        })
+        .trigger(custom_trigger)
+        .popup_style(move |s| {
+            s.w(px(282.0))
+                .p(px(12.0))
+                .rounded(px(radius::PANEL))
+                .bg(move || theme.get().palette().panel)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .shadow_md()
+        })
+        .child({
+            let mut swatch_grid = view().w_full().gap(px(5.0));
+            for row_swatches in CUSTOM_COLOR_SWATCHES.chunks(8) {
+                let mut row = view().w_full().flex_row().gap(px(5.0));
+                for &(name, sw_hex) in row_swatches {
+                    let is_sw = move || tone_sig.get() == ProjectTone::Custom(sw_hex);
+                    row = row.child(
+                        button()
+                            .accessibility_label(format!("Custom swatch {name}"))
+                            .tooltip(
+                                tooltip()
+                                    .delay(180.0)
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(move || theme.get().palette().ink)
+                                    .child(
+                                        text(name)
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme.get().palette().base),
+                                    ),
+                            )
+                            .selected(is_sw)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || apply_custom_hex(sw_hex, true, true))
+                            .flex_1()
+                            .h(px(22.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .bg(rgb(sw_hex).to_hsla())
+                            .border(px(2.0))
+                            .border_color(move || {
+                                if is_sw() {
+                                    theme.get().palette().ink
+                                } else {
+                                    rgb(sw_hex).to_hsla()
+                                }
+                            })
+                            .child(when(is_sw, move || {
+                                icon(IconKind::Check, 11.0, move || {
+                                    ProjectTone::Custom(sw_hex).habit_on_fill(theme.get().is_dark())
+                                })
+                            })),
+                    );
+                }
+                swatch_grid = swatch_grid.child(row);
+            }
+
+            let hex_input = input()
+                .label("Custom color hex")
+                .placeholder("#00897B")
+                .value(move || hex_text.get())
+                .select_text_on_focus(true)
+                .on_change(move |raw: &str| {
+                    hex_text.set(raw.to_owned());
+                    if let Some(parsed) = parse_hex_color(raw) {
+                        apply_custom_hex(parsed, false, true);
+                    }
+                })
+                .on_submit(move |raw: &str| {
+                    if let Some(parsed) = parse_hex_color(raw) {
+                        apply_custom_hex(parsed, true, true);
+                    } else {
+                        hex_text.set(format_hex_color(custom_hex.get_untracked()));
+                    }
+                })
+                .flex_1()
+                .min_w(px(86.0))
+                .h(px(30.0))
+                .px(px(8.0))
+                .rounded(px(radius::CHIP))
+                .bg(move || theme.get().palette().base)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .focus(move |s| s.border_color(move || theme.get().palette().accent))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+                .text_color(move || theme.get().palette().ink)
+                .placeholder_color(move || theme.get().palette().muted);
+
+            let rgb_box = move |chan_label: &'static str,
+                                a11y: &'static str,
+                                shift: u32,
+                                sig: Signal<String>| {
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(3.0))
+                    .h(px(30.0))
+                    .px(px(6.0))
+                    .rounded(px(radius::CHIP))
+                    .bg(move || theme.get().palette().base)
+                    .border_1()
+                    .border_color(move || theme.get().palette().line)
+                    .child(
+                        text(chan_label)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme.get().palette().muted),
+                    )
+                    .child(
+                        input()
+                            .label(a11y)
+                            .value(move || sig.get())
+                            .select_text_on_focus(true)
+                            .on_change(move |raw: &str| {
+                                sig.set(raw.to_owned());
+                                if let Ok(v) = raw.trim().parse::<u16>()
+                                    && v <= 255
+                                {
+                                    let cur = custom_hex.get_untracked();
+                                    let mask = !(0xFF_u32 << shift);
+                                    let next = (cur & mask) | (u32::from(v) << shift);
+                                    apply_custom_hex(next, true, false);
+                                }
+                            })
+                            .on_submit(move |raw: &str| {
+                                let cur = custom_hex.get_untracked();
+                                let v = raw
+                                    .trim()
+                                    .parse::<u16>()
+                                    .map_or((cur >> shift) & 0xFF, |n| u32::from(n.min(255)));
+                                let mask = !(0xFF_u32 << shift);
+                                let next = (cur & mask) | (v << shift);
+                                apply_custom_hex(next, true, true);
+                            })
+                            .flex_1()
+                            .min_w(px(24.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink),
+                    )
+            };
+
+            let preview_tile = view()
+                .w(px(30.0))
+                .h(px(30.0))
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(move || rgb(custom_hex.get()).to_hsla())
+                .child(tickmark_glyph(
+                    move || tick_style.get(),
+                    16.0,
+                    move || {
+                        ProjectTone::Custom(custom_hex.get()).habit_on_fill(theme.get().is_dark())
+                    },
+                ));
+
+            let interactive_picker = color_picker()
+                .w_full()
+                .gap(px(10.0))
+                .format(ColorFormat::Hex)
+                .value(move || Some(rgb(custom_hex.get()).to_hsla()))
+                .on_change(move |ev: &ColorPickerEvent| {
+                    if let ColorPickerEvent::Change(hsla, _) = ev {
+                        let packed = Color::from(*hsla).0;
+                        let rgb24 = (packed >> 8) & 0x00FF_FFFF;
+                        apply_custom_hex(rgb24, true, true);
+                    }
+                })
+                .child(
+                    color_area()
+                        .w_full()
+                        .h(px(132.0))
+                        .cursor(Cursor::Crosshair)
+                        .accessibility_label("Color saturation and brightness")
+                        .fill_thumb(true)
+                        .panel_style(move |s| {
+                            s.rounded(px(10.0))
+                                .border_1()
+                                .border_color(move || theme.get().palette().line)
+                        })
+                        .thumb_style(|s| {
+                            s.w(px(16.0))
+                                .h(px(16.0))
+                                .rounded(px(radius::PILL))
+                                .border(px(2.5))
+                                .border_color(rgb(0xFFFFFF).to_hsla())
+                                .shadow_md()
+                        }),
+                )
+                .child(
+                    color_slider()
+                        .w_full()
+                        .h(px(20.0))
+                        .px(px(8.0))
+                        .justify_center()
+                        .cursor(Cursor::Pointer)
+                        .color_space(ColorSpace::Hsb)
+                        .channel(ColorChannel::Hue)
+                        .accessibility_label("Color hue")
+                        .fill_thumb(true)
+                        .track_style(|s| s.w_full().h(px(10.0)).rounded(px(radius::PILL)))
+                        .thumb_style(|s| {
+                            s.w(px(16.0))
+                                .h(px(16.0))
+                                .rounded(px(radius::PILL))
+                                .border(px(2.5))
+                                .border_color(rgb(0xFFFFFF).to_hsla())
+                                .shadow_md()
+                        }),
+                );
+
+            let header = view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    text("Custom color")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    button()
+                        .accessibility_label("Done choosing custom color")
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || custom_open.set(false))
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(7.0))
+                        .bg(move || theme.get().palette().accent)
+                        .child(
+                            text("Done")
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().on),
+                        ),
+                );
+
+            view()
+                .w_full()
+                .gap(px(10.0))
+                .child(header)
+                .child(interactive_picker)
+                .child(swatch_grid)
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(preview_tile)
+                        .child(hex_input),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(rgb_box("R", "Custom color R", 16, r_text))
+                        .child(rgb_box("G", "Custom color G", 8, g_text))
+                        .child(rgb_box("B", "Custom color B", 0, b_text)),
+                )
+        });
+
+    chip_row = chip_row.child(custom_popover);
+    chip_row
+}
+
+/// Compact emoji-picker style dropdown popover for choosing a project icon from 48 icons,
+/// with search, category tabs, icon-only tiles, hover tooltips, and a live preview footer.
+fn project_icon_picker_dropdown(
+    theme: Signal<ThemeId>,
+    tone_sig: Signal<ProjectTone>,
+    icon_sig: Signal<String>,
+) -> impl IntoElement {
+    let picker_open = signal(false);
+    let search_sig = signal(String::new());
+    let category_sig = signal("All".to_owned());
+    let hovered_sig: Signal<Option<&'static str>> = signal(None);
+
+    let trigger = view()
+        .w_full()
+        .min_h(px(40.0))
+        .px(px(11.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .rounded(px(radius::CONTROL))
+        .bg(move || theme.get().palette().base)
+        .border_1()
+        .border_color(move || {
+            let p = theme.get().palette();
+            if picker_open.get() { p.accent } else { p.line }
+        })
+        .cursor(Cursor::Pointer)
+        .transition_colors()
+        .hover(move |s| s.border_color(move || theme.get().palette().muted))
+        .accessible(true)
+        .role(AccessibilityRole::Button)
+        .label("Choose project icon")
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap(px(9.0))
+                .child(dynamic(move || {
+                    let cur = icon_sig.get();
+                    project_icon_tinted(&cur, move || tone_sig.get().tone(), 16.0)
+                }))
+                .child(
+                    text(move || {
+                        let cur = icon_sig.get();
+                        SharedString::from(project_icon_choice(&cur).label)
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme.get().palette().ink),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    text(format!("{} icons", PROJECT_ICON_CHOICES.len()))
+                        .text_size(px(11.5))
+                        .text_color(move || theme.get().palette().muted),
+                )
+                .child(icon(IconKind::ChevronDown, 14.0, move || {
+                    theme.get().palette().muted
+                })),
+        );
+
+    popover()
+        .w_full()
+        .open(move || Some(picker_open.get()))
+        .placement(Placement::Bottom)
+        .align(Align::Start)
+        .offset(px(6.0))
+        .margin(px(10.0))
+        .close_on_escape(true)
+        .close_on_press_outside(true)
+        .on_open_change(move |ev: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(open_now, _) = *ev {
+                picker_open.set(open_now);
+                if !open_now {
+                    hovered_sig.set(None);
+                }
+            }
+        })
+        .trigger(trigger)
+        .popup_style(move |s| {
+            s.w(px(364.0))
+                .p(px(10.0))
+                .rounded(px(radius::PANEL))
+                .bg(move || theme.get().palette().panel)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .shadow_md()
+        })
+        .child({
+            let search_bar = view()
+                .w_full()
+                .h(px(34.0))
+                .px(px(9.0))
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .rounded(px(radius::CONTROL))
+                .bg(move || theme.get().palette().base)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .child(icon(IconKind::Search, 14.0, move || {
+                    theme.get().palette().muted
+                }))
+                .child(
+                    input()
+                        .label("Search icons")
+                        .placeholder("Search icons...")
+                        .value(move || search_sig.get())
+                        .on_change(move |raw: &str| search_sig.set(raw.to_owned()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.5))
+                        .text_color(move || theme.get().palette().ink)
+                        .placeholder_color(move || theme.get().palette().muted)
+                        .caret_color(move || theme.get().palette().accent),
+                )
+                .child(when(
+                    move || !search_sig.with(String::is_empty),
+                    move || {
+                        button()
+                            .accessibility_label("Clear icon search")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || search_sig.set(String::new()))
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.0))
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .child(icon(IconKind::X, 12.0, move || theme.get().palette().muted))
+                    },
+                ));
+
+            let mut cat_row = view().w_full().flex_row().flex_wrap().gap(px(4.0));
+            for cat in PROJECT_ICON_CATEGORIES {
+                let is_cat = move || category_sig.with(|cur| cur == cat);
+                cat_row = cat_row.child(
+                    button()
+                        .accessibility_label(format!("Icon category {cat}"))
+                        .selected(is_cat)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || category_sig.set(cat.to_owned()))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(7.0))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_cat() { p.tint } else { p.well }
+                        })
+                        .child(
+                            text(cat)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_cat() { p.accent } else { p.muted }
+                                }),
+                        ),
+                );
+            }
+
+            let icon_grid = dynamic(move || {
+                let q = search_sig.get().trim().to_ascii_lowercase();
+                let cat = category_sig.get();
+                let filtered: Vec<_> = PROJECT_ICON_CHOICES
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        let cat_ok = cat == "All" || c.category == cat;
+                        let q_ok = q.is_empty()
+                            || c.label.to_ascii_lowercase().contains(&q)
+                            || c.category.to_ascii_lowercase().contains(&q)
+                            || c.id.to_ascii_lowercase().contains(&q);
+                        cat_ok && q_ok
+                    })
+                    .collect();
+
+                if filtered.is_empty() {
+                    return view()
+                        .w_full()
+                        .py(px(22.0))
+                        .items_center()
+                        .child(
+                            text("No matching icons")
+                                .text_size(px(12.5))
+                                .text_color(move || theme.get().palette().muted),
+                        )
+                        .into_element();
+                }
+
+                let mut rows = view().w_full().gap(px(5.0));
+                for chunk in filtered.chunks(8) {
+                    let mut row = view().w_full().flex_row().gap(px(5.0));
+                    for choice in chunk {
+                        let icon_id = choice.id;
+                        let icon_label = choice.label;
+                        let is_sel = move || icon_sig.with(|cur| cur == icon_id);
+                        row = row.child(
+                            button()
+                                .accessibility_label(format!("Project icon {icon_label}"))
+                                .tooltip(
+                                    tooltip()
+                                        .delay(140.0)
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .bg(move || theme.get().palette().ink)
+                                        .child(
+                                            text(icon_label)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || theme.get().palette().base),
+                                        ),
+                                )
+                                .selected(is_sel)
+                                .cursor(Cursor::Pointer)
+                                .on_mouse_enter(move |_: &MouseEvent| {
+                                    hovered_sig.set(Some(icon_id))
+                                })
+                                .on_mouse_leave(move |_: &MouseEvent| {
+                                    if hovered_sig.get_untracked() == Some(icon_id) {
+                                        hovered_sig.set(None);
+                                    }
+                                })
+                                .on_press(move || {
+                                    icon_sig.set(icon_id.to_owned());
+                                    hovered_sig.set(None);
+                                    picker_open.set(false);
+                                })
+                                .w(px(38.0))
+                                .h(px(38.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(9.0))
+                                .border_1()
+                                .border_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_sel() {
+                                        tone_sig.get().tone()
+                                    } else {
+                                        p.panel.opacity(0.0)
+                                    }
+                                })
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    if is_sel() {
+                                        tone_sig.get().wash_for(&p)
+                                    } else {
+                                        p.base
+                                    }
+                                })
+                                .hover(move |s| s.bg(move || theme.get().palette().well))
+                                .focus_visible(move |s| {
+                                    s.outline(px(2.0))
+                                        .outline_color(move || theme.get().palette().accent)
+                                })
+                                .child(project_icon_tinted(
+                                    icon_id,
+                                    move || tone_sig.get().tone(),
+                                    18.0,
+                                )),
+                        );
+                    }
+                    rows = rows.child(row);
+                }
+                rows.into_element()
+            });
+
+            let preview_footer = view()
+                .w_full()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(move || theme.get().palette().line)
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(dynamic(move || {
+                    let active_id = hovered_sig
+                        .get()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| icon_sig.get());
+                    project_icon_tinted(&active_id, move || tone_sig.get().tone(), 17.0)
+                }))
+                .child(
+                    text(move || {
+                        let choice = hovered_sig.get().map_or_else(
+                            || project_icon_choice(&icon_sig.get()),
+                            project_icon_choice,
+                        );
+                        SharedString::from(choice.label)
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    text(move || {
+                        let choice = hovered_sig.get().map_or_else(
+                            || project_icon_choice(&icon_sig.get()),
+                            project_icon_choice,
+                        );
+                        SharedString::from(choice.category)
+                    })
+                    .text_size(px(11.0))
+                    .text_color(move || theme.get().palette().muted),
+                );
+
+            view()
+                .w_full()
+                .gap(px(8.0))
+                .child(search_bar)
+                .child(cat_row)
+                .child(scroll().w_full().max_h(px(210.0)).child(icon_grid))
+                .child(preview_footer)
+        })
+}
+
+fn render_project_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let default_idx = store.projects.with_untracked(Vec::len) % 6;
+    let title_sig = signal(String::new());
+    let tone_sig = signal(ProjectTone::all()[default_idx]);
+    let icon_sig = signal("Folder".to_owned());
+    let err_sig = signal(String::new());
+
+    let submit = move || match store.add_project(
+        title_sig.get_untracked(),
+        tone_sig.get_untracked(),
+        icon_sig.get_untracked(),
+    ) {
+        Ok(()) => store.close_dialog(),
+        Err(msg) => err_sig.set(msg),
+    };
+
+    let tone_picker = color_tone_picker(theme, store.tickmark_style, tone_sig, "", false);
+    let icon_picker = project_icon_picker_dropdown(theme, tone_sig, icon_sig);
+
     let body = view()
         .w_full()
         .gap(px(12.0))
@@ -1303,7 +2093,8 @@ fn render_project_dialog(store: AppStore) -> AnyElement {
             "Project name",
             text_input(theme, "Project name", title_sig, move |_| submit()),
         ))
-        .child(field_group(theme, "Color", tone_row))
+        .child(field_group(theme, "Color", tone_picker))
+        .child(field_group(theme, "Icon", icon_picker))
         .child(error_banner(theme, err_sig))
         .child(action_footer(store, None, "Create project", submit));
 
@@ -1312,16 +2103,68 @@ fn render_project_dialog(store: AppStore) -> AnyElement {
 
 fn render_habit_dialog(store: AppStore, habit_id: Option<String>) -> AnyElement {
     let theme = store.theme;
+    let today = store.today.get_untracked();
     let existing = habit_id.as_deref().and_then(|id| {
         store
             .habits
             .with_untracked(|list| list.iter().find(|h| h.id == id).cloned())
     });
+    let default_tone_idx = store.habits.with_untracked(Vec::len) % 6;
     let title_sig = signal(
         existing
             .as_ref()
             .map_or_else(String::new, |h| h.title.clone()),
     );
+    let tone_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(|| ProjectTone::all()[default_tone_idx], |h| h.tone),
+    );
+    let is_counter_sig = signal(
+        existing
+            .as_ref()
+            .is_some_and(|h| matches!(h.kind, HabitKind::Counter { .. })),
+    );
+    let target_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|h| h.counter_target())
+            .map_or_else(|| "8".to_owned(), |t| t.to_string()),
+    );
+    let unit_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |h| h.unit.clone()),
+    );
+    let start_date_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|h| h.start_date.clone())
+            .unwrap_or_default(),
+    );
+    let start_time_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|h| h.start_time.clone())
+            .unwrap_or_default(),
+    );
+    let end_date_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|h| h.end_date.clone())
+            .unwrap_or_default(),
+    );
+    let end_time_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|h| h.end_time.clone())
+            .unwrap_or_default(),
+    );
+
+    let start_date_open = signal(false);
+    let start_time_open = signal(false);
+    let end_date_open = signal(false);
+    let end_time_open = signal(false);
     let err_sig = signal(String::new());
     let heading = if existing.is_some() {
         "Edit habit"
@@ -1331,13 +2174,34 @@ fn render_habit_dialog(store: AppStore, habit_id: Option<String>) -> AnyElement 
 
     let hid_submit = habit_id.clone();
     let submit = move || {
-        let trimmed = title_sig.get_untracked().trim().to_owned();
-        if trimmed.is_empty() {
-            err_sig.set("Enter a name.".to_owned());
-            return;
+        let kind = if is_counter_sig.get_untracked() {
+            let parsed = target_sig
+                .get_untracked()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(0);
+            HabitKind::Counter { target: parsed }
+        } else {
+            HabitKind::Check
+        };
+        let opt_trim = |sig: Signal<String>| -> Option<String> {
+            let s = sig.get_untracked().trim().to_owned();
+            if s.is_empty() { None } else { Some(s) }
+        };
+        let draft = HabitDraft {
+            title: title_sig.get_untracked(),
+            tone: tone_sig.get_untracked(),
+            kind,
+            unit: unit_sig.get_untracked(),
+            start_date: opt_trim(start_date_sig),
+            start_time: opt_trim(start_time_sig),
+            end_date: opt_trim(end_date_sig),
+            end_time: opt_trim(end_time_sig),
+        };
+        match store.upsert_habit(hid_submit.as_deref(), draft) {
+            Ok(()) => store.close_dialog(),
+            Err(msg) => err_sig.set(msg),
         }
-        store.upsert_habit(hid_submit.as_deref(), trimmed);
-        store.close_dialog();
     };
 
     let del_btn = habit_id.map(|hid| {
@@ -1346,6 +2210,114 @@ fn render_habit_dialog(store: AppStore, habit_id: Option<String>) -> AnyElement 
             store.close_dialog();
         })
     });
+
+    let tone_picker =
+        color_tone_picker(theme, store.tickmark_style, tone_sig, "Habit color ", true);
+
+    let kind_row = segmented_control(
+        theme,
+        vec![(false, "Checkmark"), (true, "Counter")],
+        move || is_counter_sig.get(),
+        move |is_cnt| is_counter_sig.set(is_cnt),
+    );
+
+    let counter_fields = when(
+        move || is_counter_sig.get(),
+        move || {
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(10.0))
+                .child(view().w(px(130.0)).child(field_group(
+                    theme,
+                    "Daily target",
+                    text_input(theme, "8", target_sig, |_| {}),
+                )))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Unit (optional)",
+                    text_input(theme, "e.g. glasses, pages", unit_sig, |_| {}),
+                )))
+        },
+    );
+
+    let start_row = view()
+        .w_full()
+        .gap(px(6.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(10.0))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Start date (optional)",
+                    date_input_with_toggle(
+                        theme,
+                        start_date_sig,
+                        start_date_open,
+                        Some(start_time_open),
+                        |_| {},
+                    ),
+                )))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Start time",
+                    time_input_with_toggle(
+                        theme,
+                        "07:00",
+                        start_time_sig,
+                        start_time_open,
+                        Some(start_date_open),
+                    ),
+                ))),
+        )
+        .child(date_picker_panel(
+            theme,
+            start_date_sig,
+            today.clone(),
+            start_date_open,
+        ))
+        .child(time_picker_panel(
+            theme,
+            start_time_sig,
+            true,
+            start_time_open,
+        ));
+
+    let end_row = view()
+        .w_full()
+        .gap(px(6.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(10.0))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "End date (optional)",
+                    date_input_with_toggle(
+                        theme,
+                        end_date_sig,
+                        end_date_open,
+                        Some(end_time_open),
+                        |_| {},
+                    ),
+                )))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "End time",
+                    time_input_with_toggle(
+                        theme,
+                        "21:00",
+                        end_time_sig,
+                        end_time_open,
+                        Some(end_date_open),
+                    ),
+                ))),
+        )
+        .child(date_picker_panel(theme, end_date_sig, today, end_date_open))
+        .child(time_picker_panel(theme, end_time_sig, true, end_time_open));
 
     let submit_input = submit.clone();
     let body = view()
@@ -1356,6 +2328,11 @@ fn render_habit_dialog(store: AppStore, habit_id: Option<String>) -> AnyElement 
             "Daily habit",
             text_input(theme, "Daily habit", title_sig, move |_| submit_input()),
         ))
+        .child(field_group(theme, "Habit type", kind_row))
+        .child(counter_fields)
+        .child(field_group(theme, "Color", tone_picker))
+        .child(start_row)
+        .child(end_row)
         .child(error_banner(theme, err_sig))
         .child(action_footer(store, del_btn, "Save habit", submit));
 
@@ -1375,6 +2352,8 @@ fn render_track_time_dialog(store: AppStore, preselect_task_id: Option<String>) 
     let sync_first = signal(false);
     let err_sig = signal(String::new());
 
+    const NEW_ACTIVITY_VALUE: &str = "__new_activity__";
+
     let today = store.today.get_untracked();
     let mut open_tasks = store.tasks.with_untracked(|list| {
         list.iter()
@@ -1383,82 +2362,43 @@ fn render_track_time_dialog(store: AppStore, preselect_task_id: Option<String>) 
             .collect::<Vec<_>>()
     });
     open_tasks.sort_by_key(|t| day_diff_iso(&t.day, &today).abs());
-    open_tasks.truncate(8);
 
-    let mut task_list = view().w_full().gap(px(4.0));
-    let is_new = move || selected_task.get().is_none();
-    task_list = task_list.child(
-        button()
-            .accessibility_label("New activity")
-            .selected(is_new)
-            .cursor(Cursor::Pointer)
-            .on_press(move || selected_task.set(None))
-            .w_full()
-            .px(px(11.0))
-            .py(px(8.0))
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .rounded(px(radius::CHIP))
-            .bg(move || {
-                let p = theme.get().palette();
-                if is_new() { p.tint } else { p.base }
-            })
-            .border_1()
-            .border_color(move || {
-                let p = theme.get().palette();
-                if is_new() { p.accent } else { p.line }
-            })
-            .child(icon(IconKind::Plus, 14.0, move || {
-                theme.get().palette().accent
-            }))
-            .child(
-                text("New activity")
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || theme.get().palette().ink),
-            ),
-    );
-
+    let mut task_items = Vec::with_capacity(open_tasks.len() + 1);
+    task_items.push(SelectItem::new(NEW_ACTIVITY_VALUE, "+ New activity"));
     for t in open_tasks {
-        let tid_chk = t.id.clone();
-        let tid_set = t.id.clone();
-        let is_sel = move || selected_task.get().as_deref() == Some(tid_chk.as_str());
-        let is_sel_bg = is_sel.clone();
-        let is_sel_border = is_sel.clone();
         let label = format!("{} | {}", t.title, format_short_date(&t.day));
-        task_list = task_list.child(
-            button()
-                .accessibility_label(label.clone())
-                .selected(is_sel)
-                .cursor(Cursor::Pointer)
-                .on_press(move || selected_task.set(Some(tid_set.clone())))
-                .w_full()
-                .px(px(11.0))
-                .py(px(7.0))
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .rounded(px(radius::CHIP))
-                .bg(move || {
-                    let p = theme.get().palette();
-                    if is_sel_bg() { p.tint } else { p.base }
-                })
-                .border_1()
-                .border_color(move || {
-                    let p = theme.get().palette();
-                    if is_sel_border() { p.accent } else { p.line }
-                })
-                .child(
-                    text(label)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(13.0))
-                        .text_color(move || theme.get().palette().ink),
-                ),
-        );
+        task_items.push(SelectItem::new(t.id, label));
     }
+
+    let task_dropdown = styled_select_dropdown(
+        theme,
+        "Task or activity",
+        task_items,
+        move || {
+            selected_task.with(|opt| match opt {
+                Some(id) => SharedString::from(id.clone()),
+                None => SharedString::from(NEW_ACTIVITY_VALUE),
+            })
+        },
+        move || {
+            selected_task.with(|opt| match opt {
+                Some(id) => store.task_by_id(id).map_or_else(
+                    || SharedString::from("+ New activity"),
+                    |t| SharedString::from(format!("{} | {}", t.title, format_short_date(&t.day))),
+                ),
+                None => SharedString::from("+ New activity"),
+            })
+        },
+        false,
+        move |val| {
+            if val.as_ref() == NEW_ACTIVITY_VALUE {
+                selected_task.set(None);
+            } else {
+                selected_task.set(Some(val.to_string()));
+            }
+            err_sig.set(String::new());
+        },
+    );
 
     let has_running = store.running.with_untracked(|list| !list.is_empty());
 
@@ -1488,7 +2428,7 @@ fn render_track_time_dialog(store: AppStore, preselect_task_id: Option<String>) 
     let body = view()
         .w_full()
         .gap(px(12.0))
-        .child(field_group(theme, "Task", task_list))
+        .child(field_group(theme, "Task", task_dropdown))
         .child(when(
             move || selected_task.get().is_none(),
             move || {
@@ -1730,6 +2670,8 @@ struct DraftNoticeRule {
     rule: Signal<NoticeRule>,
     day_text: Signal<String>,
     time_text: Signal<String>,
+    lead_amount_text: Signal<String>,
+    custom_lead_open: Signal<bool>,
 }
 
 fn make_draft_rule(id: u64, rule: NoticeRule) -> DraftNoticeRule {
@@ -1739,11 +2681,18 @@ fn make_draft_rule(id: u64, rule: NoticeRule) -> DraftNoticeRule {
         .and_then(parse_iso_date)
         .map_or_else(|| "1".to_owned(), |d| format!("{:02}", d.day));
     let time_str = rule.time_hm.clone();
+    let amount_str = if rule.amount > 0 {
+        rule.amount.to_string()
+    } else {
+        "15".to_owned()
+    };
     DraftNoticeRule {
         id,
         rule: signal(rule),
         day_text: signal(day_str),
         time_text: signal(time_str),
+        lead_amount_text: signal(amount_str),
+        custom_lead_open: signal(false),
     }
 }
 
@@ -2521,6 +3470,8 @@ fn render_reminder_dialog(
                 let rule_sig = entry.rule;
                 let day_text = entry.day_text;
                 let time_text = entry.time_text;
+                let lead_amount_text = entry.lead_amount_text;
+                let custom_lead_open = entry.custom_lead_open;
                 let build_draft_pick = build_draft_rules.clone();
                 let build_draft_fire = build_draft_rules.clone();
                 let build_draft_month = build_draft_rules.clone();
@@ -2537,6 +3488,7 @@ fn render_reminder_dialog(
                     if notice_rule_option_key(kind, &cur_rule) == "current" {
                         select_items.insert(0, SelectItem::new("current", cur_rule.label(kind)));
                     }
+                    select_items.push(SelectItem::new("custom_lead", "Custom lead time"));
                     select_items.push(SelectItem::new("custom", "Custom date & time"));
 
                     let build_draft_pick = build_draft_pick.clone();
@@ -2546,6 +3498,9 @@ fn render_reminder_dialog(
                         "Notification timing",
                         select_items,
                         move || {
+                            if custom_lead_open.get() {
+                                return SharedString::from("custom_lead");
+                            }
                             let k = kind_sig.get();
                             rule_sig.with(|r| notice_rule_option_key(k, r))
                         },
@@ -2556,6 +3511,7 @@ fn render_reminder_dialog(
                         true,
                         move |chosen_key| {
                             if chosen_key == "custom" {
+                                custom_lead_open.set(false);
                                 let draft = build_draft_pick();
                                 let now_val = store.now_ms.get_untracked();
                                 let occ = reminder_next_day(&draft, now_val)
@@ -2573,14 +3529,163 @@ fn render_reminder_dialog(
                                 day_text.set(format!("{day_num:02}"));
                                 time_text.set(hm.clone());
                                 rule_sig.set(NoticeRule::custom(iso, hm));
+                            } else if chosen_key == "custom_lead" {
+                                custom_lead_open.set(true);
+                                let cur = rule_sig.get_untracked();
+                                let (unit, amount) = match cur.unit {
+                                    NoticeUnit::Minutes
+                                    | NoticeUnit::Hours
+                                    | NoticeUnit::Days
+                                    | NoticeUnit::Weeks
+                                    | NoticeUnit::After => (cur.unit, cur.amount.max(1)),
+                                    _ if kind.is_annual() => (NoticeUnit::Days, 3),
+                                    _ => (NoticeUnit::Minutes, 15),
+                                };
+                                lead_amount_text.set(amount.to_string());
+                                rule_sig.set(NoticeRule {
+                                    unit,
+                                    amount,
+                                    time_hm: if cur.time_hm.is_empty() {
+                                        "09:00".to_owned()
+                                    } else {
+                                        cur.time_hm
+                                    },
+                                    custom_date: None,
+                                });
                             } else if let Some((_, preset)) =
                                 presets_for_pick.iter().find(|(k, _)| *k == chosen_key)
                             {
+                                custom_lead_open.set(false);
                                 rule_sig.set(preset.clone());
                             }
                         },
                     )
                 });
+
+                let custom_lead_editor = when(
+                    move || {
+                        custom_lead_open.get()
+                            || (rule_sig.with(|r| {
+                                matches!(
+                                    r.unit,
+                                    NoticeUnit::Minutes
+                                        | NoticeUnit::Hours
+                                        | NoticeUnit::Days
+                                        | NoticeUnit::Weeks
+                                        | NoticeUnit::After
+                                )
+                            }) && notice_rule_option_key(kind_sig.get(), &rule_sig.get())
+                                == "current")
+                    },
+                    move || {
+                        let unit_items = vec![
+                            SelectItem::new("min", "Minutes before"),
+                            SelectItem::new("hr", "Hours before"),
+                            SelectItem::new("day", "Days before"),
+                            SelectItem::new("wk", "Weeks before"),
+                            SelectItem::new("after", "Minutes after"),
+                        ];
+                        let unit_picker = styled_select_dropdown(
+                            theme,
+                            "Notification lead unit",
+                            unit_items,
+                            move || {
+                                SharedString::from(match rule_sig.with(|r| r.unit) {
+                                    NoticeUnit::Hours => "hr",
+                                    NoticeUnit::Days => "day",
+                                    NoticeUnit::Weeks => "wk",
+                                    NoticeUnit::After => "after",
+                                    _ => "min",
+                                })
+                            },
+                            move || {
+                                SharedString::from(match rule_sig.with(|r| r.unit) {
+                                    NoticeUnit::Hours => "Hours before",
+                                    NoticeUnit::Days => "Days before",
+                                    NoticeUnit::Weeks => "Weeks before",
+                                    NoticeUnit::After => "Minutes after",
+                                    _ => "Minutes before",
+                                })
+                            },
+                            true,
+                            move |key| {
+                                let next_unit = match key.as_ref() {
+                                    "hr" => NoticeUnit::Hours,
+                                    "day" => NoticeUnit::Days,
+                                    "wk" => NoticeUnit::Weeks,
+                                    "after" => NoticeUnit::After,
+                                    _ => NoticeUnit::Minutes,
+                                };
+                                rule_sig.update(|r| {
+                                    r.unit = next_unit;
+                                    if r.amount == 0 {
+                                        r.amount = 1;
+                                        lead_amount_text.set("1".to_owned());
+                                    }
+                                    r.custom_date = None;
+                                });
+                            },
+                        );
+
+                        let amount_input = input()
+                            .label("Notification lead amount")
+                            .placeholder("15")
+                            .value(move || lead_amount_text.get())
+                            .select_text_on_focus(true)
+                            .on_change(move |v: &str| {
+                                lead_amount_text.set(v.to_owned());
+                                if let Ok(amt) = v.trim().parse::<u32>()
+                                    && (1..=999).contains(&amt)
+                                {
+                                    rule_sig.update(|r| r.amount = amt);
+                                }
+                            })
+                            .w_full()
+                            .h(px(34.0))
+                            .px(px(9.0))
+                            .rounded(px(8.0))
+                            .bg(move || theme.get().palette().panel)
+                            .border_1()
+                            .border_color(move || theme.get().palette().line)
+                            .text_size(px(12.5))
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink)
+                            .placeholder_color(move || theme.get().palette().muted);
+
+                        view()
+                            .w_full()
+                            .pl(px(22.0))
+                            .pt(px(4.0))
+                            .flex_row()
+                            .items_end()
+                            .gap(px(8.0))
+                            .child(
+                                view()
+                                    .w(px(84.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        text("Amount")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme.get().palette().muted),
+                                    )
+                                    .child(amount_input),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(130.0))
+                                    .gap(px(3.0))
+                                    .child(
+                                        text("Unit")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme.get().palette().muted),
+                                    )
+                                    .child(unit_picker),
+                            )
+                    },
+                );
 
                 let custom_editor = when(
                     move || rule_sig.with(|r| r.unit == NoticeUnit::Custom),
@@ -2793,6 +3898,7 @@ fn render_reminder_dialog(
                                 },
                             )),
                     )
+                    .child(custom_lead_editor)
                     .child(custom_editor)
                     .child(
                         text(move || {
@@ -2923,68 +4029,135 @@ fn render_reminder_dialog(
     dialog_shell(store, heading, body).into_element()
 }
 
-struct NumberDialogSpec {
-    title: &'static str,
-    field_label: &'static str,
-    initial: u16,
-    min_val: u16,
-    max_val: u16,
-    show_presets: bool,
-    warning_note: Option<&'static str>,
-}
-
-fn render_number_dialog(
-    store: AppStore,
-    spec: NumberDialogSpec,
-    on_apply: impl Fn(u16) + Copy + 'static,
-) -> AnyElement {
-    let NumberDialogSpec {
-        title,
-        field_label,
-        initial,
-        min_val,
-        max_val,
-        show_presets,
-        warning_note,
-    } = spec;
+fn render_focus_duration_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
-    let val_sig = signal(initial.to_string());
+    let (init_secs, is_used) = store.focus.with_untracked(|f| (f.length_secs, f.is_used()));
+    let init_h = init_secs / 3600;
+    let init_m = (init_secs % 3600) / 60;
+    let init_s = init_secs % 60;
+
+    let hrs_sig = signal(init_h.to_string());
+    let min_sig = signal(init_m.to_string());
+    let sec_sig = signal(init_s.to_string());
     let err_sig = signal(String::new());
 
-    let submit = move || {
-        let Ok(parsed) = val_sig.get_untracked().trim().parse::<u16>() else {
-            err_sig.set(format!("Enter a number between {min_val} and {max_val}."));
-            return;
+    let parse_total_secs = move || -> Result<u64, String> {
+        let parse_part = |raw: &str, name: &str| -> Result<u64, String> {
+            let t = raw.trim();
+            if t.is_empty() {
+                return Ok(0);
+            }
+            t.parse::<u64>()
+                .map_err(|_| format!("Enter a valid whole number for {name}."))
         };
-        if parsed < min_val || parsed > max_val {
-            err_sig.set(format!("Enter a number between {min_val} and {max_val}."));
-            return;
+        let h = parse_part(&hrs_sig.get_untracked(), "hours")?;
+        let m = parse_part(&min_sig.get_untracked(), "minutes")?;
+        let s = parse_part(&sec_sig.get_untracked(), "seconds")?;
+        let total = h
+            .saturating_mul(3600)
+            .saturating_add(m.saturating_mul(60))
+            .saturating_add(s);
+        if total == 0 || total > 24 * 3600 {
+            return Err("Enter a duration between 1 second and 24 hours.".to_owned());
         }
-        on_apply(parsed);
-        store.close_dialog();
+        Ok(total)
     };
 
-    let presets = when(
-        move || show_presets,
-        move || {
-            let mut row = view().flex_row().gap(px(8.0));
-            for n in [5_u16, 15, 25, 50] {
-                row = row.child(subtle_button(
-                    theme,
-                    None,
-                    format!("{n}m"),
-                    true,
-                    move || {
-                        val_sig.set(n.to_string());
-                    },
-                ));
-            }
-            row
-        },
-    );
+    let submit = move || match parse_total_secs() {
+        Ok(total_secs) => {
+            store.set_focus_duration_secs(total_secs);
+            store.close_dialog();
+        }
+        Err(msg) => err_sig.set(msg),
+    };
 
-    let note = warning_note.map(|msg| {
-        text(msg)
+    let set_hms = move |h: u64, m: u64, s: u64| {
+        hrs_sig.set(h.to_string());
+        min_sig.set(m.to_string());
+        sec_sig.set(s.to_string());
+        err_sig.set(String::new());
+    };
+
+    let fields_row = view()
+        .w_full()
+        .flex_row()
+        .items_end()
+        .gap(px(8.0))
+        .child(view().flex_1().min_w(px(0.0)).child(field_group(
+            theme,
+            "Hours",
+            numeric_input(theme, "0", hrs_sig, move |_| submit()),
+        )))
+        .child(
+            text(":")
+                .pb(px(10.0))
+                .text_size(px(18.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || theme.get().palette().muted),
+        )
+        .child(view().flex_1().min_w(px(0.0)).child(field_group(
+            theme,
+            "Minutes",
+            numeric_input(theme, "25", min_sig, move |_| submit()),
+        )))
+        .child(
+            text(":")
+                .pb(px(10.0))
+                .text_size(px(18.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || theme.get().palette().muted),
+        )
+        .child(view().flex_1().min_w(px(0.0)).child(field_group(
+            theme,
+            "Seconds",
+            numeric_input(theme, "0", sec_sig, move |_| submit()),
+        )));
+
+    let live_summary = text(move || {
+        let h = hrs_sig.get().trim().parse::<u64>().unwrap_or(0);
+        let m = min_sig.get().trim().parse::<u64>().unwrap_or(0);
+        let s = sec_sig.get().trim().parse::<u64>().unwrap_or(0);
+        let total = h
+            .saturating_mul(3600)
+            .saturating_add(m.saturating_mul(60))
+            .saturating_add(s);
+        let nh = total / 3600;
+        let nm = (total % 3600) / 60;
+        let ns = total % 60;
+        if total == 0 {
+            "Total: 0s (minimum 1 second)".to_owned()
+        } else if total > 24 * 3600 {
+            "Maximum focus duration is 24 hours".to_owned()
+        } else if nh > 0 {
+            format!("Total: {nh}h {nm:02}m {ns:02}s")
+        } else if ns > 0 {
+            format!("Total: {nm}m {ns:02}s")
+        } else {
+            format!("Total: {nm}m")
+        }
+    })
+    .text_size(px(12.5))
+    .font_weight(FontWeight::MEDIUM)
+    .tabular_nums()
+    .text_color(move || theme.get().palette().muted);
+
+    let mut presets = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+    for (label, h, m, s) in [
+        ("5m", 0_u64, 5_u64, 0_u64),
+        ("15m", 0, 15, 0),
+        ("25m", 0, 25, 0),
+        ("50m", 0, 50, 0),
+        ("1h", 1, 0, 0),
+        ("1h 30m", 1, 30, 0),
+        ("2h", 2, 0, 0),
+    ] {
+        presets = presets.child(subtle_button(theme, None, label, true, move || {
+            set_hms(h, m, s);
+        }));
+    }
+
+    let note = is_used.then(|| {
+        text("This resets the current countdown.")
             .text_size(px(12.5))
             .text_color(move || theme.get().palette().muted)
     });
@@ -2992,17 +4165,14 @@ fn render_number_dialog(
     let body = view()
         .w_full()
         .gap(px(12.0))
-        .child(field_group(
-            theme,
-            field_label,
-            numeric_input(theme, field_label, val_sig, move |_| submit()),
-        ))
+        .child(fields_row)
+        .child(live_summary)
         .child(presets)
         .child(note)
         .child(error_banner(theme, err_sig))
         .child(action_footer(store, None, "Apply", submit));
 
-    dialog_shell(store, title, body).into_element()
+    dialog_shell(store, "Timer duration", body).into_element()
 }
 
 fn render_pick_focus_task_dialog(store: AppStore) -> AnyElement {
@@ -3303,15 +4473,52 @@ fn render_ringing_alert_dialog(
 ) -> AnyElement {
     let theme = store.theme;
 
-    let snooze_btn = reminder_id.map(|rid| {
+    let snooze_mins_sig = signal(10_u16);
+    let snooze_text_sig = signal("10".to_owned());
+    let snooze_controls = reminder_id.map(|rid| {
         let day = reminder_day.unwrap_or_else(|| store.today.get_untracked());
-        subtle_button(
-            theme,
-            Some(IconKind::AlarmClockPlus),
-            "Snooze 10 min",
-            false,
-            move || store.snooze_reminder(&rid, &day, 10),
-        )
+        let rid_submit = rid.clone();
+        let day_submit = day.clone();
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(inline_unit_input(
+                theme,
+                "Custom snooze minutes",
+                "min",
+                38.0,
+                snooze_text_sig,
+                move || snooze_mins_sig.get() != 10,
+                move |raw| {
+                    snooze_text_sig.set(raw.to_owned());
+                    if let Ok(v) = raw.trim().parse::<u16>()
+                        && (1..=1440).contains(&v)
+                    {
+                        snooze_mins_sig.set(v);
+                    }
+                },
+                move |raw| {
+                    let mins = raw
+                        .trim()
+                        .parse::<u16>()
+                        .unwrap_or_else(|_| snooze_mins_sig.get_untracked())
+                        .clamp(1, 1440);
+                    snooze_mins_sig.set(mins);
+                    snooze_text_sig.set(mins.to_string());
+                    store.snooze_reminder(&rid_submit, &day_submit, u32::from(mins));
+                },
+            ))
+            .child(subtle_button(
+                theme,
+                Some(IconKind::AlarmClockPlus),
+                move || format!("Snooze {} min", snooze_mins_sig.get()),
+                false,
+                move || {
+                    let mins = snooze_mins_sig.get_untracked().clamp(1, 1440);
+                    store.snooze_reminder(&rid, &day, u32::from(mins));
+                },
+            ))
     });
 
     let body = view()
@@ -3372,7 +4579,7 @@ fn render_ringing_alert_dialog(
                 .items_center()
                 .justify_center()
                 .gap(px(10.0))
-                .child(snooze_btn)
+                .child(snooze_controls)
                 .child(primary_button(theme, None, "Dismiss", move || {
                     store.close_dialog();
                 })),
@@ -3557,58 +4764,7 @@ pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
             reminder_id,
             default_date,
         } => render_reminder_dialog(store, reminder_id, default_date),
-        DialogKind::FocusDuration => {
-            let current = (store.focus.with_untracked(|f| f.length_secs) / 60).clamp(1, 240) as u16;
-            let note = store
-                .focus
-                .with_untracked(|f| f.is_used())
-                .then_some("This resets the current countdown.");
-            render_number_dialog(
-                store,
-                NumberDialogSpec {
-                    title: "Timer duration",
-                    field_label: "Minutes",
-                    initial: current,
-                    min_val: 1,
-                    max_val: 240,
-                    show_presets: true,
-                    warning_note: note,
-                },
-                move |m| store.set_focus_duration_minutes(m),
-            )
-        }
-        DialogKind::DefaultFocusMinutes => {
-            let current = store.settings.with_untracked(|s| s.focus_minutes);
-            render_number_dialog(
-                store,
-                NumberDialogSpec {
-                    title: "Default session",
-                    field_label: "Minutes",
-                    initial: current,
-                    min_val: 1,
-                    max_val: 240,
-                    show_presets: false,
-                    warning_note: None,
-                },
-                move |m| store.set_focus_minutes(m),
-            )
-        }
-        DialogKind::WeeklyGoal => {
-            let current = store.settings.with_untracked(|s| s.weekly_goal_hours);
-            render_number_dialog(
-                store,
-                NumberDialogSpec {
-                    title: "Weekly goal",
-                    field_label: "Hours",
-                    initial: current,
-                    min_val: 1,
-                    max_val: 168,
-                    show_presets: false,
-                    warning_note: None,
-                },
-                move |h| store.set_weekly_goal_hours(h),
-            )
-        }
+        DialogKind::FocusDuration => render_focus_duration_dialog(store),
         DialogKind::PickFocusTask => render_pick_focus_task_dialog(store),
         DialogKind::GoToDate => render_go_to_date_dialog(store),
         DialogKind::AmbientSound => render_ambient_sound_dialog(store),

@@ -303,6 +303,280 @@ pub(crate) fn play_icon_filled(size_px: f32, color: impl Fn() -> Hsla + 'static)
     .flex_shrink(0.0)
 }
 
+/// Metadata for a selectable project icon shown in the emoji-style icon dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectIconChoice {
+    /// Stable serialized icon identifier stored on `ProjectItem::icon`.
+    pub(crate) id: &'static str,
+    /// Human-readable icon name shown on hover, tooltip, and trigger label.
+    pub(crate) label: &'static str,
+    /// Category tab used to group icons in the dropdown picker.
+    pub(crate) category: &'static str,
+}
+
+/// Category filter tabs for the project icon dropdown picker.
+pub(crate) const PROJECT_ICON_CATEGORIES: [&str; 6] =
+    ["All", "Work", "Study", "Creative", "Life", "Nature"];
+
+/// 48 curated solid-silhouette project icons grouped across 5 categories.
+pub(crate) const PROJECT_ICON_CHOICES: [ProjectIconChoice; 48] = [
+    // Work & Productivity (10)
+    ProjectIconChoice {
+        id: "Folder",
+        label: "Folder",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "BriefcaseBusiness",
+        label: "Work",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Target",
+        label: "Goals",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Calendar",
+        label: "Schedule",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Clock",
+        label: "Time",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "CheckCircle",
+        label: "Tasks",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Clipboard",
+        label: "Checklist",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Inbox",
+        label: "Inbox",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Rocket",
+        label: "Launch",
+        category: "Work",
+    },
+    ProjectIconChoice {
+        id: "Flag",
+        label: "Milestone",
+        category: "Work",
+    },
+    // Study & Tech (10)
+    ProjectIconChoice {
+        id: "FlaskConical",
+        label: "Research",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "BookOpen",
+        label: "Study",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "GraduationCap",
+        label: "Academic",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "Code2",
+        label: "Code",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "Terminal",
+        label: "Terminal",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "Cpu",
+        label: "Hardware",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "Database",
+        label: "Data",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "Globe",
+        label: "World",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "Calculator",
+        label: "Math",
+        category: "Study",
+    },
+    ProjectIconChoice {
+        id: "ChartBar",
+        label: "Analytics",
+        category: "Study",
+    },
+    // Creative & Media (8)
+    ProjectIconChoice {
+        id: "PenLine",
+        label: "Writing",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Palette",
+        label: "Design",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Music",
+        label: "Music",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Camera",
+        label: "Photo",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Film",
+        label: "Video",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Mic",
+        label: "Podcast",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Sparkles",
+        label: "Creative",
+        category: "Creative",
+    },
+    ProjectIconChoice {
+        id: "Lightbulb",
+        label: "Ideas",
+        category: "Creative",
+    },
+    // Life & Health (10)
+    ProjectIconChoice {
+        id: "Heart",
+        label: "Health",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Home",
+        label: "Home",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Wallet",
+        label: "Finance",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "ShoppingBag",
+        label: "Shopping",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Coffee",
+        label: "Coffee",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Utensils",
+        label: "Food",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Dumbbell",
+        label: "Fitness",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Users",
+        label: "Family",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Shield",
+        label: "Security",
+        category: "Life",
+    },
+    ProjectIconChoice {
+        id: "Gift",
+        label: "Events",
+        category: "Life",
+    },
+    // Nature & Travel (10)
+    ProjectIconChoice {
+        id: "Leaf",
+        label: "Personal",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Sun",
+        label: "Morning",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Moon",
+        label: "Evening",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Mountain",
+        label: "Outdoors",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Compass",
+        label: "Explore",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Plane",
+        label: "Travel",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Car",
+        label: "Commute",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Flame",
+        label: "Streak",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Star",
+        label: "Featured",
+        category: "Nature",
+    },
+    ProjectIconChoice {
+        id: "Bookmark",
+        label: "Reading",
+        category: "Nature",
+    },
+];
+
+/// Looks up the metadata entry for a project icon identifier, defaulting to `Folder`.
+#[must_use]
+pub(crate) fn project_icon_choice(icon_id: &str) -> ProjectIconChoice {
+    PROJECT_ICON_CHOICES
+        .iter()
+        .copied()
+        .find(|c| c.id == icon_id)
+        .unwrap_or(PROJECT_ICON_CHOICES[0])
+}
+
 fn project_icon_path(icon_name: &str) -> &'static str {
     match icon_name {
         "FlaskConical" => {
@@ -316,6 +590,135 @@ fn project_icon_path(icon_name: &str) -> &'static str {
         }
         "Leaf" => {
             "M20.7 1.9c.48-.32 1.08-.08 1.2.55.97 5.9.7 12-3.18 15.67-2.82 2.66-6.94 3.25-10.67 1.32 1.63-3.1 5.95-6.34 8.63-10.29.38-.55-.22-.97-.67-.56C10.3 13.38 6.98 15.3 4.34 21.4a1.2 1.2 0 0 1-2.24-.88c.55-1.5 1.38-2.98 2.53-4.59C1.73 10.12 5.94 5.54 12.56 4.8c3.04-.34 5.52-1.08 8.14-2.9Z"
+        }
+        "BookOpen" => {
+            "M2.2 4.8A1.8 1.8 0 0 1 4 3h5c1.3 0 2.4.65 3 1.7.6-1.05 1.7-1.7 3-1.7h5a1.8 1.8 0 0 1 1.8 1.8v13.4A1.8 1.8 0 0 1 20 20h-5.6c-1.1 0-1.9.45-2.4 1.2-.5-.75-1.3-1.2-2.4-1.2H4a1.8 1.8 0 0 1-1.8-1.8ZM11.2 6.4A1.8 1.8 0 0 0 9.4 4.8H4.2v13.2h5.2c.68 0 1.3.22 1.8.6Zm1.6 12.2c.5-.38 1.12-.6 1.8-.6h5.2V4.8h-5.2a1.8 1.8 0 0 0-1.8 1.6Z"
+        }
+        "Code2" => {
+            "M9.1 6.3a1.3 1.3 0 0 1 0 1.84L5.24 12l3.86 3.86a1.3 1.3 0 1 1-1.84 1.84l-4.78-4.78a1.3 1.3 0 0 1 0-1.84l4.78-4.78a1.3 1.3 0 0 1 1.84 0Zm5.8 0a1.3 1.3 0 0 1 1.84 0l4.78 4.78a1.3 1.3 0 0 1 0 1.84l-4.78 4.78a1.3 1.3 0 1 1-1.84-1.84L18.76 12l-3.86-3.86a1.3 1.3 0 0 1 0-1.84Zm-1.2-2.2a1.2 1.2 0 0 1 .9 1.44l-2.8 13.4a1.2 1.2 0 1 1-2.34-.5l2.8-13.4a1.2 1.2 0 0 1 1.44-.94Z"
+        }
+        "GraduationCap" => {
+            "M12 3.2 1.6 8.4a.8.8 0 0 0 0 1.44L12 15l8.4-4.2v5.4a1.1 1.1 0 1 0 2.2 0V9.1a.8.8 0 0 0-.45-.72L12 3.2ZM5.6 13.6v3.7c0 1.6 2.85 3.1 6.4 3.1s6.4-1.5 6.4-3.1v-3.7l-5.65 2.82a1.7 1.7 0 0 1-1.5 0Z"
+        }
+        "Heart" => {
+            "M12 21.2c-.4 0-.8-.15-1.12-.44C5.7 16.05 2 12.82 2 8.72 2 5.45 4.55 3 7.7 3c1.82 0 3.5.88 4.3 2.26C12.8 3.88 14.48 3 16.3 3 19.45 3 22 5.45 22 8.72c0 4.1-3.7 7.33-8.88 12.04-.32.29-.72.44-1.12.44Z"
+        }
+        "Home" => {
+            "M11.15 2.45a1.3 1.3 0 0 1 1.7 0l8.6 7.55a1.2 1.2 0 0 1-.8 2.1H19.4v7.4a2 2 0 0 1-2 2h-3.6v-5.7a1.8 1.8 0 0 0-3.6 0v5.7H6.6a2 2 0 0 1-2-2v-7.4H3.35a1.2 1.2 0 0 1-.8-2.1Z"
+        }
+        "Star" => {
+            "M12 2.1c.48 0 .92.28 1.12.72l2.48 5.36 5.88.72c.98.12 1.38 1.33.66 2l-4.32 4.02 1.12 5.82c.19.97-.84 1.72-1.71 1.24L12 19.12l-5.23 2.86c-.87.48-1.9-.27-1.71-1.24l1.12-5.82-4.32-4.02c-.72-.67-.32-1.88.66-2l5.88-.72 2.48-5.36c.2-.44.64-.72 1.12-.72Z"
+        }
+        "Target" => {
+            "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm0 2.8a7.2 7.2 0 1 0 0 14.4 7.2 7.2 0 0 0 0-14.4Zm0 2.6a4.6 4.6 0 1 1 0 9.2 4.6 4.6 0 0 1 0-9.2Zm0 2.5a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 0 0 0-4.2Z"
+        }
+        "Lightbulb" => {
+            "M12 2a7 7 0 0 0-4.4 12.44c.72.58 1.15 1.44 1.2 2.36h6.4c.05-.92.48-1.78 1.2-2.36A7 7 0 0 0 12 2Zm-3 16.4a1.1 1.1 0 0 0 1.1 1.1h3.8a1.1 1.1 0 1 0 0-2.2h-3.8A1.1 1.1 0 0 0 9 18.4Zm1.2 2.5a1 1 0 0 0 1 1h1.6a1 1 0 1 0 0-2h-1.6a1 1 0 0 0-1 1Z"
+        }
+        "Palette" => {
+            "M12 2.2C6.4 2.2 2 6.5 2 11.9c0 5.3 4.3 9.9 9.7 9.9h1.4c1.65 0 2.8-1.45 2.45-3.05-.16-.72-.22-1.25.1-1.68.3-.4.82-.57 1.55-.57h1.4c2.15 0 3.4-1.65 3.4-4.15C22 6.65 17.6 2.2 12 2.2ZM7.4 12.2a1.45 1.45 0 1 1 0-2.9 1.45 1.45 0 0 1 0 2.9Zm2.5-4.3a1.45 1.45 0 1 1 0-2.9 1.45 1.45 0 0 1 0 2.9Zm4.7 0a1.45 1.45 0 1 1 0-2.9 1.45 1.45 0 0 1 0 2.9Zm3.1 4.1a1.45 1.45 0 1 1 0-2.9 1.45 1.45 0 0 1 0 2.9Z"
+        }
+        "Wallet" => {
+            "M4.5 4.2A2.7 2.7 0 0 0 1.8 6.9v10.6a2.7 2.7 0 0 0 2.7 2.7h14.6a2.7 2.7 0 0 0 2.7-2.7v-1.7h-4.4a3.4 3.4 0 0 1 0-6.8h4.4V7.3a2.7 2.7 0 0 0-2.7-2.7H6.2v-.4Zm12.9 6.6a1.6 1.6 0 1 0 0 3.2h4.8v-3.2Z"
+        }
+        "Music" => {
+            "M19.8 2.4a1.1 1.1 0 0 1 .4.86v12.2a3.7 3.7 0 1 1-2.2-3.38V7.1l-8 1.75v8.85a3.7 3.7 0 1 1-2.2-3.38V5.65a1.3 1.3 0 0 1 1.02-1.27l9.8-2.15a1.1 1.1 0 0 1 1.18.17Z"
+        }
+        "Calendar" => {
+            "M7 2a1.1 1.1 0 0 1 1.1 1.1V4.5h7.8V3.1a1.1 1.1 0 1 1 2.2 0V4.5h1.2A2.7 2.7 0 0 1 22 7.2v12.1A2.7 2.7 0 0 1 19.3 22H4.7A2.7 2.7 0 0 1 2 19.3V7.2a2.7 2.7 0 0 1 2.7-2.7h1.2V3.1A1.1 1.1 0 0 1 7 2ZM4.4 9.5v9.6c0 .4.3.7.7.7h13.8c.4 0 .7-.3.7-.7V9.5ZM7.4 12.2h2.4v2.4H7.4Zm3.8 0h2.4v2.4h-2.4Zm3.8 0h2.4v2.4H15Z"
+        }
+        "Clock" => {
+            "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm-.9 4.5v5.95c0 .38.18.74.48.96l3.9 2.75a1.1 1.1 0 1 0 1.28-1.78L13.3 11.9V6.5a1.1 1.1 0 1 0-2.2 0Z"
+        }
+        "CheckCircle" => {
+            "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm4.65 6.85a1.2 1.2 0 0 0-1.7 0l-4.2 4.2-1.7-1.7a1.2 1.2 0 1 0-1.7 1.7l2.55 2.55a1.2 1.2 0 0 0 1.7 0l5.05-5.05a1.2 1.2 0 0 0 0-1.7Z"
+        }
+        "Clipboard" => {
+            "M9 2.2h6a1.8 1.8 0 0 1 1.8 1.8v.6h2A2.4 2.4 0 0 1 21.2 7v12.6a2.4 2.4 0 0 1-2.4 2.4H5.2a2.4 2.4 0 0 1-2.4-2.4V7a2.4 2.4 0 0 1 2.4-2.4h2V4A1.8 1.8 0 0 1 9 2.2Zm0 2.1v1.4h6V4.3ZM7.2 10.2a1.1 1.1 0 1 0 0 2.2h9.6a1.1 1.1 0 1 0 0-2.2Zm0 4.5a1.1 1.1 0 1 0 0 2.2h6.8a1.1 1.1 0 1 0 0-2.2Z"
+        }
+        "Inbox" => {
+            "M4.6 3.2h14.8a2.3 2.3 0 0 1 2.25 1.82l1.1 5.48v8.1a2.4 2.4 0 0 1-2.4 2.4H3.65a2.4 2.4 0 0 1-2.4-2.4v-8.1l1.1-5.48A2.3 2.3 0 0 1 4.6 3.2Zm.2 2.4-1 5.1h4.6l1.3 2.2h4.6l1.3-2.2h4.6l-1-5.1Z"
+        }
+        "Rocket" => {
+            "M14.9 2.5c3.2-.6 5.9-.3 6.5.3.6.6.9 3.3.3 6.5-.6 3.1-2.4 5.9-5 8.1l-2.6 2.1a1.2 1.2 0 0 1-1.9-.6l-.7-2.5-3.9-3.9-2.5-.7a1.2 1.2 0 0 1-.6-1.9l2.1-2.6c2.2-2.6 5-4.4 8.2-5Zm1 5.6a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM4.4 15.8c1.1-.4 2.3-.1 3.1.7.8.8 1.1 2 .7 3.1-.5 1.5-2.6 2.2-4.6 2.3a.8.8 0 0 1-.8-.8c.1-2 .8-4.1 2.3-4.6Z"
+        }
+        "Flag" => {
+            "M5 2.4a1.2 1.2 0 0 1 1.2 1.2v.6h12.6a1.1 1.1 0 0 1 .95 1.65L17.4 9.8l2.35 3.95a1.1 1.1 0 0 1-.95 1.65H6.2v5.4a1.2 1.2 0 1 1-2.4 0V3.6A1.2 1.2 0 0 1 5 2.4Z"
+        }
+        "Terminal" => {
+            "M4.2 3.2h15.6a2.4 2.4 0 0 1 2.4 2.4v12.8a2.4 2.4 0 0 1-2.4 2.4H4.2a2.4 2.4 0 0 1-2.4-2.4V5.6a2.4 2.4 0 0 1 2.4-2.4Zm2.4 5.1a1.1 1.1 0 0 0 0 1.56L8.9 12l-2.3 2.14a1.1 1.1 0 1 0 1.5 1.6l3.15-2.94a1.1 1.1 0 0 0 0-1.6L8.1 8.26a1.1 1.1 0 0 0-1.5.04Zm5.6 5.9a1.1 1.1 0 1 0 0 2.2h5.2a1.1 1.1 0 1 0 0-2.2Z"
+        }
+        "Cpu" => {
+            "M9 2.2a1 1 0 0 1 1 1V5h4V3.2a1 1 0 1 1 2 0V5h1a2 2 0 0 1 2 2v1h1.8a1 1 0 1 1 0 2H19v4h1.8a1 1 0 1 1 0 2H19v1a2 2 0 0 1-2 2h-1v1.8a1 1 0 1 1-2 0V19h-4v1.8a1 1 0 1 1-2 0V19H7a2 2 0 0 1-2-2v-1H3.2a1 1 0 1 1 0-2H5v-4H3.2a1 1 0 1 1 0-2H5V7a2 2 0 0 1 2-2h1V3.2a1 1 0 0 1 1-1Zm0 6.8v6h6V9Z"
+        }
+        "Database" => {
+            "M12 2.4c4.7 0 8.4 1.5 8.4 3.4S16.7 9.2 12 9.2 3.6 7.7 3.6 5.8 7.3 2.4 12 2.4Zm-8.4 6c1.8 1.5 4.9 2.3 8.4 2.3s6.6-.8 8.4-2.3v4c0 1.9-3.7 3.4-8.4 3.4s-8.4-1.5-8.4-3.4Zm0 6.2c1.8 1.5 4.9 2.3 8.4 2.3s6.6-.8 8.4-2.3v3.6c0 1.9-3.7 3.4-8.4 3.4s-8.4-1.5-8.4-3.4Z"
+        }
+        "Globe" => {
+            "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm-1.8 2.3c-1.1 1.4-1.9 3.6-2.1 6.2h7.8c-.2-2.6-1-4.8-2.1-6.2a8 8 0 0 0-3.6 0Zm-2.1 8.4c.2 2.6 1 4.8 2.1 6.2a8 8 0 0 0 3.6 0c1.1-1.4 1.9-3.6 2.1-6.2Zm-3.9 0a8 8 0 0 0 3.6 5.6c-.8-1.6-1.3-3.5-1.4-5.6Zm11.7 5.6a8 8 0 0 0 3.6-5.6h-2.2c-.1 2.1-.6 4-1.4 5.6ZM7.8 5.7A8 8 0 0 0 4.2 10.5h2.2c.1-1.8.6-3.4 1.4-4.8Zm8.4 0c.8 1.4 1.3 3 1.4 4.8h2.2a8 8 0 0 0-3.6-4.8Z"
+        }
+        "Calculator" => {
+            "M5.5 2.2h13a2.3 2.3 0 0 1 2.3 2.3v15a2.3 2.3 0 0 1-2.3 2.3h-13a2.3 2.3 0 0 1-2.3-2.3v-15a2.3 2.3 0 0 1 2.3-2.3Zm1 2.6v3.6h11V4.8Zm.8 6.2a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm4.7 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm4.7 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm-9.4 4.6a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm4.7 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm4.7 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z"
+        }
+        "ChartBar" => {
+            "M4 19.6h16a1.1 1.1 0 1 1 0 2.2H4a1.1 1.1 0 1 1 0-2.2Zm1.5-8.4h3a1.3 1.3 0 0 1 1.3 1.3v5.7H4.2v-5.7a1.3 1.3 0 0 1 1.3-1.3Zm5-5h3a1.3 1.3 0 0 1 1.3 1.3v10.7h-5.6V7.5a1.3 1.3 0 0 1 1.3-1.3Zm5-3.4h3a1.3 1.3 0 0 1 1.3 1.3v14.1h-5.6V4.1a1.3 1.3 0 0 1 1.3-1.3Z"
+        }
+        "Camera" => {
+            "M8.4 3.4h7.2l1.5 2.2h2.4a2.5 2.5 0 0 1 2.5 2.5v10.2a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 18.3V8.1a2.5 2.5 0 0 1 2.5-2.5h2.4ZM12 8.6a4.4 4.4 0 1 0 0 8.8 4.4 4.4 0 0 0 0-8.8Zm0 2.2a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z"
+        }
+        "Film" => {
+            "M4.2 3h15.6A2.2 2.2 0 0 1 22 5.2v13.6a2.2 2.2 0 0 1-2.2 2.2H4.2A2.2 2.2 0 0 1 2 18.8V5.2A2.2 2.2 0 0 1 4.2 3Zm.3 2.5V8h2.2V5.5Zm12.8 0V8h2.2V5.5Zm-12.8 5v3h2.2v-3Zm12.8 0v3h2.2v-3Zm-12.8 5.5v2.5h2.2V16Zm12.8 0v2.5h2.2V16ZM9.2 5.5v5.3h5.6V5.5Zm0 7.7v5.3h5.6v-5.3Z"
+        }
+        "Mic" => {
+            "M12 2.2a3.7 3.7 0 0 1 3.7 3.7v5.6a3.7 3.7 0 1 1-7.4 0V5.9A3.7 3.7 0 0 1 12 2.2ZM5.6 11a1.1 1.1 0 0 1 2.2 0 4.2 4.2 0 0 0 8.4 0 1.1 1.1 0 1 1 2.2 0 6.4 6.4 0 0 1-5.3 6.3v2.3h2.6a1.1 1.1 0 1 1 0 2.2H8.3a1.1 1.1 0 1 1 0-2.2h2.6v-2.3A6.4 6.4 0 0 1 5.6 11Z"
+        }
+        "Sparkles" => {
+            "M10.5 2.3c.3-.9 1.5-.9 1.8 0l1.45 4.4 4.4 1.45c.9.3.9 1.5 0 1.8l-4.4 1.45-1.45 4.4c-.3.9-1.5.9-1.8 0l-1.45-4.4-4.4-1.45c-.9-.3-.9-1.5 0-1.8l4.4-1.45ZM18 14.4c.2-.6 1-.6 1.2 0l.7 2.1 2.1.7c.6.2.6 1 0 1.2l-2.1.7-.7 2.1c-.2.6-1 .6-1.2 0l-.7-2.1-2.1-.7c-.6-.2-.6-1 0-1.2l2.1-.7ZM5.2 15.8c.16-.5.84-.5 1 0l.5 1.5 1.5.5c.5.16.5.84 0 1l-1.5.5-.5 1.5c-.16.5-.84.5-1 0l-.5-1.5-1.5-.5c-.5-.16-.5-.84 0-1l1.5-.5Z"
+        }
+        "ShoppingBag" => {
+            "M7.6 7V6.2a4.4 4.4 0 0 1 8.8 0V7h2.5a2 2 0 0 1 2 1.85l.9 10.6A2.3 2.3 0 0 1 19.5 22h-15a2.3 2.3 0 0 1-2.3-2.55l.9-10.6A2 2 0 0 1 5.1 7Zm2.2 0h4.4V6.2a2.2 2.2 0 0 0-4.4 0Zm-.6 3.5a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Zm5.6 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Z"
+        }
+        "Coffee" => {
+            "M3 7.5h13.4a4.6 4.6 0 1 1 0 9.2h-.9A5.4 5.4 0 0 1 10.4 20H8.2A5.2 5.2 0 0 1 3 14.8Zm13.4 2.2v4.8h.2a2.4 2.4 0 1 0 0-4.8ZM6.5 2.4a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1Zm4.5 0a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1Z"
+        }
+        "Utensils" => {
+            "M5 2.4a1 1 0 0 1 1 1v4.4h1.3V3.4a1 1 0 1 1 2 0v4.4h1.3V3.4a1 1 0 1 1 2 0v5.1a3.4 3.4 0 0 1-2.6 3.3v8.8a1.2 1.2 0 1 1-2.4 0v-8.8A3.4 3.4 0 0 1 5 8.5V3.4a1 1 0 0 1 1-1Zm11.4 0c2 0 3.4 2.1 3.4 5.4v5.7a1.2 1.2 0 0 1-1.2 1.2h-.6v5.9a1.2 1.2 0 1 1-2.4 0V3.6a1.2 1.2 0 0 1 .8-1.2Z"
+        }
+        "Dumbbell" => {
+            "M4.2 7.2a1.4 1.4 0 0 1 1.4 1.4v6.8a1.4 1.4 0 1 1-2.8 0v-2H2a1 1 0 1 1 0-2h.8v-2.8a1.4 1.4 0 0 1 1.4-1.4Zm3.2-2.2a1.6 1.6 0 0 1 1.6 1.6v4.1h6V6.6a1.6 1.6 0 1 1 3.2 0v10.8a1.6 1.6 0 1 1-3.2 0v-4.1H9v4.1a1.6 1.6 0 1 1-3.2 0V6.6A1.6 1.6 0 0 1 7.4 5Zm12.4 2.2a1.4 1.4 0 0 1 1.4 1.4v2.8h.8a1 1 0 1 1 0 2h-.8v2a1.4 1.4 0 1 1-2.8 0V8.6a1.4 1.4 0 0 1 1.4-1.4Z"
+        }
+        "Users" => {
+            "M9 4.2a3.7 3.7 0 1 1 0 7.4 3.7 3.7 0 0 1 0-7.4Zm7.2 1.4a3 3 0 1 1 0 6 3 3 0 0 1 0-6ZM2.4 18.8c0-3 3-5.2 6.6-5.2s6.6 2.2 6.6 5.2v.9a1.3 1.3 0 0 1-1.3 1.3H3.7a1.3 1.3 0 0 1-1.3-1.3Zm13.8-4.5c2.9.2 5.4 2 5.4 4.6v.8a1.3 1.3 0 0 1-1.3 1.3h-3.3v-1.9c0-1.8-.4-3.4-1.2-4.8Z"
+        }
+        "Shield" => {
+            "M12 2.2 4 5.4v6c0 5.1 3.4 9.2 8 10.6 4.6-1.4 8-5.5 8-10.6v-6Zm3.6 7.4-4.2 4.3a1.1 1.1 0 0 1-1.56 0l-1.9-1.9a1.1 1.1 0 1 1 1.56-1.56l1.12 1.12 3.42-3.52a1.1 1.1 0 1 1 1.56 1.56Z"
+        }
+        "Gift" => {
+            "M8.5 2.4c1.6 0 2.9 1.1 3.5 2.5.6-1.4 1.9-2.5 3.5-2.5A2.7 2.7 0 0 1 18.2 5c0 1.2-.8 2.2-2 2.5H20a1.5 1.5 0 0 1 1.5 1.5v2.4a1.2 1.2 0 0 1-1.2 1.2h-.8v7.1a2.1 2.1 0 0 1-2.1 2.1H6.6a2.1 2.1 0 0 1-2.1-2.1v-7.1h-.8a1.2 1.2 0 0 1-1.2-1.2V9A1.5 1.5 0 0 1 4 7.5h3.8c-1.2-.3-2-1.3-2-2.5a2.7 2.7 0 0 1 2.7-2.6Zm0 2.1a.6.6 0 0 0 0 1.2h2.2c-.3-.7-.9-1.2-2.2-1.2Zm7 0c-1.3 0-1.9.5-2.2 1.2h2.2a.6.6 0 0 0 0-1.2ZM11 12.6H6.7v7h4.3Zm2 0v7h4.3v-7Z"
+        }
+        "Sun" => {
+            "M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0-5a1.1 1.1 0 0 1 1.1 1.1v1.8a1.1 1.1 0 1 1-2.2 0V3.1A1.1 1.1 0 0 1 12 2Zm0 16a1.1 1.1 0 0 1 1.1 1.1v1.8a1.1 1.1 0 1 1-2.2 0v-1.8A1.1 1.1 0 0 1 12 18ZM2 12a1.1 1.1 0 0 1 1.1-1.1h1.8a1.1 1.1 0 1 1 0 2.2H3.1A1.1 1.1 0 0 1 2 12Zm16 0a1.1 1.1 0 0 1 1.1-1.1h1.8a1.1 1.1 0 1 1 0 2.2h-1.8A1.1 1.1 0 0 1 18 12ZM4.9 4.9a1.1 1.1 0 0 1 1.56 0l1.28 1.28a1.1 1.1 0 1 1-1.56 1.56L4.9 6.46a1.1 1.1 0 0 1 0-1.56Zm11.36 11.36a1.1 1.1 0 0 1 1.56 0l1.28 1.28a1.1 1.1 0 1 1-1.56 1.56l-1.28-1.28a1.1 1.1 0 0 1 0-1.56Zm2.84-11.36a1.1 1.1 0 0 1 0 1.56l-1.28 1.28a1.1 1.1 0 1 1-1.56-1.56l1.28-1.28a1.1 1.1 0 0 1 1.56 0ZM7.74 16.26a1.1 1.1 0 0 1 0 1.56L6.46 19.1a1.1 1.1 0 1 1-1.56-1.56l1.28-1.28a1.1 1.1 0 0 1 1.56 0Z"
+        }
+        "Moon" => {
+            "M13.6 2.3a1 1 0 0 1 .4 1.65A7.3 7.3 0 0 0 20.05 16a1 1 0 0 1 .95 1.38A9.7 9.7 0 1 1 12.22 2.2a1 1 0 0 1 1.38.1Z"
+        }
+        "Mountain" => {
+            "M9.4 5.2a1.2 1.2 0 0 1 2.1 0l4.1 7.2 1.6-2.4a1.2 1.2 0 0 1 2 .08l3.5 6.4a1.4 1.4 0 0 1-1.22 2.08H2.52A1.4 1.4 0 0 1 1.3 16.5Z"
+        }
+        "Compass" => {
+            "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm4.5 5.5-6.2 2.4-2.8 6.6 6.2-2.4ZM12 10.7a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z"
+        }
+        "Plane" => {
+            "M21.4 2.6a1.8 1.8 0 0 1 .1 2.5L16.3 10.3l2.6 8.3a1 1 0 0 1-.25 1l-1.4 1.4a1 1 0 0 1-1.55-.25L12.1 14.5l-3.4 3.4.5 2.7a.9.9 0 0 1-.25.8l-1 1a.9.9 0 0 1-1.45-.2l-1.9-3.4-3.4-1.9a.9.9 0 0 1-.2-1.45l1-1a.9.9 0 0 1 .8-.25l2.7.5 3.4-3.4-6.25-3.6a1 1 0 0 1-.25-1.55l1.4-1.4a1 1 0 0 1 1-.25l8.3 2.6 5.2-5.2a1.8 1.8 0 0 1 2.5.1Z"
+        }
+        "Car" => {
+            "M6.5 5.2h11a2.6 2.6 0 0 1 2.45 1.72l1.25 3.58h.3a1.5 1.5 0 0 1 1.5 1.5v5.2a1.5 1.5 0 0 1-1.5 1.5h-.9v1.1a1.4 1.4 0 1 1-2.8 0v-1.1H6.2v1.1a1.4 1.4 0 1 1-2.8 0v-1.1h-.9A1.5 1.5 0 0 1 1 17.2V12a1.5 1.5 0 0 1 1.5-1.5h.3l1.25-3.58A2.6 2.6 0 0 1 6.5 5.2Zm.2 2.3-1 3h12.6l-1-3Zm.1 5.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8Zm10.4 0a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8Z"
+        }
+        "Flame" => {
+            "M12.6 2.1c.6-.3 1.3.2 1.2.9-.3 2.1.6 3.7 2.2 5.3 2 2 3.3 4.1 3.3 6.6A7.3 7.3 0 1 1 5.7 11.4c.5-1.5 1.4-2.8 2.6-3.9.5-.5 1.4-.1 1.3.6-.1 1 .2 1.8.8 2.4-.5-3.1.2-6.8 2.2-8.4Zm-.6 10.6c-1.5 1.3-2.2 2.5-2.2 3.8a2.4 2.4 0 0 0 4.8 0c0-1.3-.8-2.5-2.6-3.8Z"
+        }
+        "Bookmark" => {
+            "M6.5 2.4h11a2.2 2.2 0 0 1 2.2 2.2v16.1a1 1 0 0 1-1.58.82L12 17.2l-6.12 4.32a1 1 0 0 1-1.58-.82V4.6a2.2 2.2 0 0 1 2.2-2.2Z"
         }
         _ => {
             "M1.5 6a2.8 2.8 0 0 1 2.8-2.8h4.4c.8 0 1.5.3 2 .9l2 2.1h7A2.8 2.8 0 0 1 22.5 9v9.2a2.8 2.8 0 0 1-2.8 2.8H4.3a2.8 2.8 0 0 1-2.8-2.8Z"
