@@ -1,0 +1,74 @@
+name: Desktop CI
+
+on:
+  push:
+    branches: [main, "ui_v3_*"]
+    paths-ignore:
+      - "docs/**"
+      - ".github/media/**"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - ".github/media/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            run_fmt: true
+          - label: macOS arm64
+            os: macos-latest
+            run_fmt: false
+          - label: Linux x64
+            os: ubuntu-latest
+            run_fmt: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK4 & audio dev libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libssl-dev \
+            libgtk-4-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: matrix.run_fmt
+        run: cargo fmt --all --check
+
+      - name: Run clippy (-D warnings) and workspace tests
+        run: cargo xtask verify --online
+
+      - name: Verify desktop app & CLI release linkability (check)
+        run: cargo check --workspace --all-targets

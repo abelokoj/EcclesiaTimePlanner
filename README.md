@@ -11,7 +11,8 @@
 A local-first, zero-knowledge desktop planner for schedules, tasks, deep focus, time logging,
 habits, reminders, and world time, written from scratch in Pure Rust and Native Shell with zero telemetry.
 
-<a href="#install"><img src="https://img.shields.io/badge/Platform-Windows%20MSI%205.0-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows MSI 5.0"></a>
+<a href="#install"><img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square" alt="Windows, macOS, Linux"></a>
+<a href="https://github.com/abelokoj/EcclesiaTimePlanner/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/abelokoj/EcclesiaTimePlanner/ci.yml?branch=main&style=flat-square&label=Desktop%20CI&logo=githubactions&logoColor=white" alt="Desktop CI"></a>
 <a href="#build-it-yourself"><img src="https://img.shields.io/badge/Rust-Edition%202024-E05D44?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024"></a>
 <a href="#offline-world-clock"><img src="https://img.shields.io/badge/Offline%20Atlas-81%2C943%20Cities-0F766E?style=flat-square&logo=openstreetmap&logoColor=white" alt="81,943 Offline Cities"></a>
 <a href="#privacy-and-security"><img src="https://img.shields.io/badge/Encryption-XChaCha20--Poly1305-6C5CE7?style=flat-square&logo=letsencrypt&logoColor=white" alt="Zero-Knowledge Encryption"></a>
@@ -160,13 +161,15 @@ Eleven focused Pure Rust crates (Edition 2024) form one clean, auditable workspa
 
 ## Install
 
-### Windows (MSI 5.0 Installer)
+Automated GitHub Actions desktop builds ([`desktop-release.yml`](.github/workflows/desktop-release.yml)) produce native packages for **Windows**, **macOS**, and **Linux** (every release includes both the desktop app `ecclesia-time-planner`, the companion CLI `ecclesia-time`, and `SHA256SUMS.txt`):
 
-Download the latest `EcclesiaTimePlanner-*-win-x64.msi` installer from [GitHub Releases](https://github.com/abelokoj/EcclesiaTimePlanner/releases) (or build it locally with `cargo xtask dist`).
+| Platform | Package Formats | Notes |
+|---|---|---|
+| **Windows (x64)** | `.msi` (MSI 5.0 installer) & portable `.zip` | Dual per-user / per-machine installer, zero external runtimes |
+| **macOS (Apple Silicon & Intel)** | `.dmg` (`Ecclesia Time Planner.app`) & `.tar.gz` | Native `arm64` and `x86_64` bundles with generated `.icns` icon |
+| **Linux (x64)** | `.deb` (Debian / Ubuntu) & portable `.tar.gz` | Native GTK4 + GStreamer binary with `.desktop` entry and 256px icon |
 
-- Self-contained native Windows binary (`~19 MB` MSI) with no runtime dependencies or WebView/Electron bundle.
-- Includes both `ecclesia-time-planner.exe` (desktop app) and `ecclesia-time.exe` (companion CLI).
-- Clean per-user or per-machine install/uninstall via standard Windows Installer.
+Download the latest packages from [GitHub Releases](https://github.com/abelokoj/EcclesiaTimePlanner/releases) or trigger **Desktop Build & Release** directly from the **Actions** tab.
 
 ## FAQ
 
@@ -203,7 +206,7 @@ Open <b>Settings</b> and use the workspace clear controls to remove the preinsta
 <details>
 <summary><b>What platforms are supported?</b></summary>
 <br>
-The Pure Rust workspace ships with a full Windows MSI 5.0 desktop installer today and includes platform bridges for Windows, macOS, Linux, Android, and iOS under <code>crates/platform/</code> and <code>platforms/</code>.
+Ecclesia Time Planner builds natively for <b>Windows (x64)</b>, <b>macOS (Apple Silicon &amp; Intel)</b>, and <b>Linux (x64)</b> via automated GitHub Actions workflows, with mobile platform bridges under <code>platforms/android/</code> and <code>platforms/ios/</code> reserved for future releases.
 </details>
 
 ## Companion CLI

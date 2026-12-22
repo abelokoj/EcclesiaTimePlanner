@@ -1,0 +1,363 @@
+name: Desktop Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Release version label (defaults to Cargo.toml version + short SHA)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Create a GitHub Release when running manually"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Resolve Build Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      date_short: ${{ steps.meta.outputs.date_short }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute version and artifact label
+        id: meta
+        shell: bash
+        run: |
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          DATE_SHORT=$(date -u +%y-%m-%d)
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            SHOULD_RELEASE="true"
+          elif [[ -n "${{ inputs.version_tag }}" ]]; then
+            TAG="${{ inputs.version_tag }}"
+            SHOULD_RELEASE="${{ inputs.publish_release }}"
+          else
+            TAG="v${CARGO_VER}-${SHORT_SHA}"
+            SHOULD_RELEASE="${{ inputs.publish_release }}"
+          fi
+
+          echo "version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "date_short=${DATE_SHORT}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${TAG} version=${CARGO_VER} date=${DATE_SHORT} release=${SHOULD_RELEASE}"
+
+  build-windows:
+    name: Build Windows (x64 MSI + ZIP)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release desktop app & CLI
+        run: cargo build --release -p ecclesia-time-app -p ecclesia-time-cli
+
+      - name: Validate Windows MSI 5.0 harness
+        run: cargo xtask test-msi --exe target/release/ecclesia-time-planner.exe --cli-exe target/release/ecclesia-time.exe
+
+      - name: Build Windows MSI 5.0 installer & portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          $dateShort = "${{ needs.prepare.outputs.date_short }}"
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          cargo xtask dist --release 1 --date $dateShort --out-dir release-out --exe target/release/ecclesia-time-planner.exe --cli-exe target/release/ecclesia-time.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Also package portable ZIP containing desktop app + CLI
+          $stage = "stage-win-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/ecclesia-time-planner.exe" "$stage/"
+          Copy-Item "target/release/ecclesia-time.exe" "$stage/"
+          Copy-Item "README.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md" "$stage/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "release-out/EcclesiaTimePlanner-$tag-win-x64.zip" -Force
+          Get-ChildItem release-out
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: release-out/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch_label }} DMG + TAR.GZ)
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_label: Apple Silicon (arm64)
+            target: aarch64-apple-darwin
+            slug: macos-arm64
+          - arch_label: Intel (x64)
+            target: x86_64-apple-darwin
+            slug: macos-x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.slug }}
+
+      - name: Build release desktop app & CLI
+        run: cargo build --release --target ${{ matrix.target }} -p ecclesia-time-app -p ecclesia-time-cli
+
+      - name: Package macOS .app bundle, .dmg, and .tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${{ needs.prepare.outputs.version }}"
+          SLUG="${{ matrix.slug }}"
+          BIN_DIR="target/${{ matrix.target }}/release"
+          APP_DIR="Ecclesia Time Planner.app"
+
+          rm -rf "$APP_DIR" release-out icon.iconset
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" release-out icon.iconset
+
+          cp "$BIN_DIR/ecclesia-time-planner" "$APP_DIR/Contents/MacOS/ecclesia-time-planner"
+          cp "$BIN_DIR/ecclesia-time" "$APP_DIR/Contents/MacOS/ecclesia-time"
+          chmod +x "$APP_DIR/Contents/MacOS/ecclesia-time-planner" "$APP_DIR/Contents/MacOS/ecclesia-time"
+
+          # Generate macOS .icns from the 1024x1024 World Clock master PNG
+          MASTER_ICON="app/assets/icons/master/world-clock-numbered.png"
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" "$MASTER_ICON" --out "icon.iconset/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -z "$sz2" "$sz2" "$MASTER_ICON" --out "icon.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns icon.iconset -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+
+          sed 's/^          //' > "$APP_DIR/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleDisplayName</key>
+            <string>Ecclesia Time Planner</string>
+            <key>CFBundleExecutable</key>
+            <string>ecclesia-time-planner</string>
+            <key>CFBundleIconFile</key>
+            <string>AppIcon</string>
+            <key>CFBundleIdentifier</key>
+            <string>org.ecclesiasoftlabs.timeplanner</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>Ecclesia Time Planner</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VER}</string>
+            <key>CFBundleVersion</key>
+            <string>${VER}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>13.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+
+          # Ad-hoc sign so Apple Silicon launches cleanly after removing quarantine
+          codesign --force --deep --sign - "$APP_DIR"
+
+          # Create drag-to-Applications DMG
+          DMG_STAGE="dmg-stage"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$DMG_STAGE"
+          cp -R "$APP_DIR" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create \
+            -volname "Ecclesia Time Planner" \
+            -srcfolder "$DMG_STAGE" \
+            -ov -format UDZO \
+            "release-out/EcclesiaTimePlanner-${TAG}-${SLUG}.dmg"
+
+          # Also create standalone CLI + .app tar.gz archive
+          tar -czf "release-out/EcclesiaTimePlanner-${TAG}-${SLUG}.tar.gz" "$APP_DIR"
+          ls -lh release-out
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.slug }}
+          path: release-out/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x64 DEB + TAR.GZ)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK4 & audio dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libssl-dev \
+            libgtk-4-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release desktop app & CLI
+        run: cargo build --release -p ecclesia-time-app -p ecclesia-time-cli
+
+      - name: Package Linux .deb and .tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${{ needs.prepare.outputs.version }}"
+          rm -rf release-out deb-stage tar-stage
+          mkdir -p release-out
+
+          # 1. Debian / Ubuntu .deb package
+          mkdir -p \
+            deb-stage/DEBIAN \
+            deb-stage/usr/bin \
+            deb-stage/usr/share/applications \
+            deb-stage/usr/share/icons/hicolor/256x256/apps \
+            deb-stage/usr/share/doc/ecclesia-time-planner
+
+          cp target/release/ecclesia-time-planner deb-stage/usr/bin/ecclesia-time-planner
+          cp target/release/ecclesia-time deb-stage/usr/bin/ecclesia-time
+          chmod 0755 deb-stage/usr/bin/ecclesia-time-planner deb-stage/usr/bin/ecclesia-time
+          cp crates/platform/assets/icons/tile/world-clock-numbered.png deb-stage/usr/share/icons/hicolor/256x256/apps/ecclesia-time-planner.png
+          cp THIRD_PARTY_NOTICES.md SECURITY.md deb-stage/usr/share/doc/ecclesia-time-planner/
+
+          sed 's/^          //' > deb-stage/usr/share/applications/ecclesia-time-planner.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Ecclesia Time Planner
+          Comment=Offline-first schedule, task, focus, habit, reminder, and world clock planner
+          Exec=/usr/bin/ecclesia-time-planner %U
+          StartupWMClass=org.ecclesiasoftlabs.timeplanner
+          Icon=ecclesia-time-planner
+          Terminal=false
+          Categories=Office;Calendar;Clock;Utility;
+          DESKTOP
+
+          sed 's/^          //' > deb-stage/DEBIAN/control <<CONTROL
+          Package: ecclesia-time-planner
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Ecclesia Time Planner Maintainers
+          Depends: libc6, libgtk-4-1, libfontconfig1, libssl3, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0
+          Description: Offline-first desktop time, schedule, focus, habit, and world clock planner
+           Local-first, zero-knowledge desktop planner built in Pure Rust and Native Shell.
+          CONTROL
+
+          dpkg-deb --root-owner-group --build deb-stage "release-out/EcclesiaTimePlanner-${TAG}-linux-amd64.deb"
+
+          # 2. Portable Linux tar.gz bundle
+          STAGE="tar-stage/EcclesiaTimePlanner-${TAG}-linux-x64"
+          mkdir -p "$STAGE"
+          cp target/release/ecclesia-time-planner "$STAGE/"
+          cp target/release/ecclesia-time "$STAGE/"
+          cp crates/platform/assets/icons/tile/world-clock-numbered.png "$STAGE/ecclesia-time-planner.png"
+          cp deb-stage/usr/share/applications/ecclesia-time-planner.desktop "$STAGE/"
+          cp README.md SECURITY.md THIRD_PARTY_NOTICES.md "$STAGE/"
+          tar -C tar-stage -czf "release-out/EcclesiaTimePlanner-${TAG}-linux-x64.tar.gz" "EcclesiaTimePlanner-${TAG}-linux-x64"
+
+          ls -lh release-out
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-x64
+          path: release-out/*
+          if-no-files-found: error
+
+  publish:
+    name: Checksums & Release
+    needs: [prepare, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-all
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined desktop bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecclesia-desktop-${{ needs.prepare.outputs.tag }}
+          path: dist-all/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Ecclesia Time Planner ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          files: dist-all/*
