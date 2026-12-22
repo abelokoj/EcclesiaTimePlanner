@@ -7,6 +7,9 @@
   "appearance": "system",
   "rust": "../crates/app",
   "root": "App",
+  "updater": {
+    "github": "abelokoj/EcclesiaTimePlanner"
+  },
   "capabilities": {
     "application": true,
     "audio": true,

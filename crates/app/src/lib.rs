@@ -11,11 +11,17 @@ mod persistence;
 mod shell;
 mod state;
 mod ui;
+mod updater;
 
 /// Native module entry point referenced by `app/nsh.json`.
 #[native_module("ecclesia-time-app/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
+}
+
+/// Completes any update staged for "Install on quit" before process exit.
+pub fn finish_staged_update_on_quit() {
+    updater::finish_staged_on_quit();
 }
 
 /// Root component mounted across Windows, macOS, Linux, Android, and iOS.

@@ -30,6 +30,12 @@ use crate::persistence::{
 };
 use crate::ui::icons::{IconKind, TickmarkStyle, set_current_tickmark_style};
 use crate::ui::theme::{ProjectTone, ThemeId};
+use crate::updater::{
+    AppUpdateStatus, RELEASES_PAGE_URL, UpdateInfo, apply_install_and_relaunch,
+    cancel_download as cancel_updater_download, cleanup_leftovers_on_startup,
+    poll_status as poll_updater_status, schedule_install_on_quit, spawn_check_for_update,
+    spawn_download_update,
+};
 
 /// All 11 top-level navigation sections in the application sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -1140,6 +1146,8 @@ pub(crate) struct Settings {
     pub(crate) show_dial_hands: bool,
     #[serde(default = "default_microsecond_digits")]
     pub(crate) microsecond_digits: u8,
+    #[serde(default)]
+    pub(crate) auto_check_updates: bool,
 }
 
 const fn default_true() -> bool {
@@ -1184,6 +1192,7 @@ impl Default for Settings {
             dial_trail_style: DialTrailStyle::SolidTrail,
             show_dial_hands: false,
             microsecond_digits: 2,
+            auto_check_updates: false,
         }
     }
 }
@@ -1359,6 +1368,7 @@ pub(crate) struct AppStore {
     pub(crate) next_id: Signal<u64>,
     pub(crate) app_icon_status: Signal<Option<String>>,
     pub(crate) extended_atlas: Signal<ExtendedAtlasStatus>,
+    pub(crate) update_status: Signal<AppUpdateStatus>,
 }
 
 static ATLAS_DOWNLOAD_PROGRESS: Mutex<Option<ExtendedAtlasStatus>> = Mutex::new(None);
@@ -1370,11 +1380,23 @@ impl AppStore {
         let now = now_ms();
         let now_micros = now_us();
         let today = today_iso_at(now);
-        let mut snap = load_workspace_snapshot().unwrap_or_else(|| seed_snapshot(&today, now));
+        let loaded = load_workspace_snapshot();
+        let fresh_workspace = loaded.is_none();
+        let mut snap = loaded.unwrap_or_else(|| seed_snapshot(&today, now));
 
         if !is_ephemeral_test_process() {
             snap.settings.app_icon = load_saved_app_icon();
             snap.settings.world_clock_date_style = load_saved_world_clock_date_style();
+            if fresh_workspace
+                && let Some(opted_in) =
+                    ecclesia_time_platform::installer_auto_check_updates_preference()
+            {
+                snap.settings.auto_check_updates = opted_in;
+            }
+            cleanup_leftovers_on_startup();
+            if snap.settings.auto_check_updates {
+                spawn_check_for_update(true);
+            }
         }
         set_current_tickmark_style(snap.settings.tickmark_style);
 
@@ -1434,6 +1456,7 @@ impl AppStore {
             next_id: signal(snap.next_id),
             app_icon_status: signal(None),
             extended_atlas: signal(initial_atlas),
+            update_status: signal(AppUpdateStatus::Idle),
         }
     }
 
@@ -1733,6 +1756,60 @@ impl AppStore {
         let clamped = digits.min(6);
         self.settings.update(|s| s.microsecond_digits = clamped);
         self.save_workspace();
+    }
+
+    /// Toggles whether the app checks GitHub Releases for updates automatically on startup.
+    pub(crate) fn set_auto_check_updates(&self, enabled: bool) {
+        self.settings.update(|s| s.auto_check_updates = enabled);
+        self.save_workspace();
+    }
+
+    /// Manually checks GitHub Releases for a newer desktop version.
+    pub(crate) fn check_for_updates(&self) {
+        if is_ephemeral_test_process() {
+            self.update_status.set(AppUpdateStatus::UpToDate {
+                version: crate::updater::CURRENT_VERSION.to_owned(),
+            });
+            return;
+        }
+        spawn_check_for_update(false);
+    }
+
+    /// Downloads and stages the verified update archive in the background.
+    pub(crate) fn download_available_update(&self, info: UpdateInfo) {
+        if is_ephemeral_test_process() {
+            return;
+        }
+        spawn_download_update(info);
+    }
+
+    /// Cancels an active software update download.
+    pub(crate) fn cancel_update_download(&self) {
+        cancel_updater_download();
+    }
+
+    /// Replaces the installed app with the staged update and relaunches immediately.
+    pub(crate) fn install_update_and_relaunch(&self) {
+        if let Err(msg) = apply_install_and_relaunch() {
+            self.update_status.set(AppUpdateStatus::Error(msg.clone()));
+            self.notify(msg, false);
+        }
+    }
+
+    /// Schedules the staged update to replace the app cleanly on normal exit.
+    pub(crate) fn install_update_on_quit(&self, version: String) {
+        if let Err(msg) = schedule_install_on_quit(version) {
+            self.update_status.set(AppUpdateStatus::Error(msg.clone()));
+            self.notify(msg, false);
+        }
+    }
+
+    /// Opens the GitHub Releases page (or direct release asset URL) in the system browser.
+    pub(crate) fn open_update_release_page(&self, url: Option<&str>) {
+        let target = url.unwrap_or(RELEASES_PAGE_URL);
+        if let Err(msg) = ecclesia_time_platform::open_external_url(target) {
+            self.notify(msg, false);
+        }
     }
 
     /// Plays the soft horological alert chime when sound is enabled.
@@ -3053,6 +3130,32 @@ impl AppStore {
                 _ => {}
             }
             self.extended_atlas.set(status);
+        }
+
+        // Sync background software update check / download progress onto the reactive UI thread
+        if let Some(status) = poll_updater_status() {
+            match &status {
+                AppUpdateStatus::Available(info) => {
+                    self.notify(format!("Update v{} available", info.version), false);
+                }
+                AppUpdateStatus::ReadyToInstall { info } => {
+                    self.notify(
+                        format!("Update v{} downloaded and ready to install", info.version),
+                        false,
+                    );
+                }
+                AppUpdateStatus::ScheduledOnQuit { version } => {
+                    self.notify(
+                        format!("Update v{version} will install when you close the app"),
+                        false,
+                    );
+                }
+                AppUpdateStatus::Error(msg) => {
+                    self.notify(msg.clone(), false);
+                }
+                _ => {}
+            }
+            self.update_status.set(status);
         }
 
         // Midnight date rollover

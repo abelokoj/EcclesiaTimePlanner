@@ -588,6 +588,13 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
     app.press("label:Microsecond digits 2")?;
     app.wait_for("25:00.00")?;
 
+    // 4c. Software updates section: off by default, opt-in toggle, manual Check for updates button.
+    app.wait_for("Software updates")?;
+    app.wait_for("Source: abelokoj/EcclesiaTimePlanner")?;
+    app.press("label:Notify")?;
+    app.press("Check for updates")?;
+    app.wait_for("You are up to date (v0.1.0).")?;
+
     // 5. Clear sample data and Restore demo workspace cleanly.
     app.press("Clear sample data")?;
     app.wait_for("Replace this workspace?")?;

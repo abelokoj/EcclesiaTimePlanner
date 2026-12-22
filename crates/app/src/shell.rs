@@ -567,6 +567,23 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
                     .bg(move || store.theme.get().palette().green)
             },
         ))
+        .child(when(
+            move || {
+                section == NavSection::Settings
+                    && matches!(
+                        store.update_status.get(),
+                        crate::updater::AppUpdateStatus::Available(_)
+                            | crate::updater::AppUpdateStatus::ReadyToInstall { .. }
+                    )
+            },
+            move || {
+                view()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded(px(radius::PILL))
+                    .bg(move || store.theme.get().palette().accent)
+            },
+        ))
 }
 
 fn appearance_toggle_button(store: AppStore) -> impl IntoElement {
@@ -676,6 +693,42 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
             },
         ))
         .child(view().flex_1().h_full())
+        .child(
+            // Subtle clickable update pill when a newer release is found
+            view()
+                .window_drag(false)
+                .flex_shrink(0.0)
+                .child(dynamic(move || match store.update_status.get() {
+                    crate::updater::AppUpdateStatus::Available(info)
+                    | crate::updater::AppUpdateStatus::ReadyToInstall { info } => {
+                        let label = format!("Update v{}", info.version);
+                        button()
+                            .accessibility_label("Open Software updates in Settings")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || store.go(NavSection::Settings))
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(radius::PILL))
+                            .bg(move || store.theme.get().palette().tint)
+                            .border_1()
+                            .border_color(move || store.theme.get().palette().accent.opacity(0.45))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icon(IconKind::Download, 13.0, move || {
+                                store.theme.get().palette().accent
+                            }))
+                            .child(
+                                text(label)
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || store.theme.get().palette().accent),
+                            )
+                            .into_element()
+                    }
+                    _ => view().into_element(),
+                })),
+        )
         .child(
             // Active running tracker chip or focus timer chip
             view()

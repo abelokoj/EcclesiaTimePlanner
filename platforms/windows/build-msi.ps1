@@ -639,6 +639,7 @@ try {
         SCOPESUMMARY           = 'Current user only (no administrator privileges required)'
         REGISTERFILETYPES      = '1'
         FILEASSOCSUMMARY       = 'Register for calendar/backup files (.ics, .ectimebak) and ecclesia-time:// links'
+        UPDATESUMMARY          = 'Manual check only in Settings (off by default)'
         OPENDEFAULTAPPS        = '0'
         LAUNCHAPP              = '1'
         _BrowseProperty        = 'INSTALLDIR'
@@ -646,7 +647,7 @@ try {
         ARPPRODUCTICON         = 'AppIcon.ico'
         DefaultUIFont          = 'DlgFont8'
         ErrorDialog            = 'ErrorDialog'
-        SecureCustomProperties = 'OLDERFOUND;NEWERFOUND;INSTALLDIR;ALLUSERS;MSIINSTALLPERUSER;INSTALLSCOPE;LAUNCHAPP;REGISTERFILETYPES;OPENDEFAULTAPPS;MACHINEINSTALLDIR;USERINSTALLDIR;USERCUSTOMDIR;MAINTMODE'
+        SecureCustomProperties = 'OLDERFOUND;NEWERFOUND;INSTALLDIR;ALLUSERS;MSIINSTALLPERUSER;INSTALLSCOPE;LAUNCHAPP;REGISTERFILETYPES;AUTOCHECKUPDATES;OPENDEFAULTAPPS;MACHINEINSTALLDIR;USERINSTALLDIR;USERCUSTOMDIR;MAINTMODE'
     }
     foreach ($key in $properties.Keys) { Add-Row Property @($key, $properties[$key]) }
 
@@ -684,6 +685,7 @@ try {
     $regKey = 'Software\EcclesiaTimePlanner\Installer'
     $aumid  = 'org.ecclesiasoftlabs.timeplanner'
     Add-Row Registry @('AppInstalled', -1, $regKey, 'InstallDir', '[INSTALLDIR]', 'App')
+    Add-Row Registry @('AutoCheckUpdatesPref', -1, $regKey, 'AutoCheckUpdates', '[AUTOCHECKUPDATES]', 'App')
     Add-Row Registry @('AppUserModelId', -1, 'Software\Classes\Applications\ecclesia-time-planner.exe', 'AppUserModelID', $aumid, 'App')
     Add-Row Registry @('AppFriendlyName', -1, 'Software\Classes\Applications\ecclesia-time-planner.exe', 'FriendlyAppName', 'Ecclesia Time Planner', 'App')
     Add-Row Registry @('AppDefaultIcon', -1, 'Software\Classes\Applications\ecclesia-time-planner.exe\DefaultIcon', $null, '[INSTALLDIR]ecclesia-time-planner.exe,0', 'App')
@@ -868,11 +870,14 @@ try {
         '{\DlgFontBold8}Selected scope:', $null, $null)
     Add-Row Control @('FolderDialog', 'ScopeInfo', 'Text', 22, 120, 326, 16, $CTL_TEXT_PATH, $null,
         '[SCOPESUMMARY]', $null, $null)
-    Add-Row Control @('FolderDialog', 'FolderHint', 'Text', 22, 142, 326, 24, $CTL_TEXT, $null,
+    Add-Row Control @('FolderDialog', 'FolderHint', 'Text', 22, 138, 326, 22, $CTL_TEXT, $null,
         'Type any valid folder path directly above or click Browse to pick or create a folder on any drive.', $null, $null)
-    Add-Row Control @('FolderDialog', 'FileAssocCheckBox', 'CheckBox', 22, 174, 326, 30, $CTL_BTN, 'REGISTERFILETYPES',
-        '&Register Ecclesia Time Planner for calendar (.ics), encrypted backup (.ectimebak), and ecclesia-time:// links', 'Back', $null)
+    Add-Row Control @('FolderDialog', 'FileAssocCheckBox', 'CheckBox', 22, 166, 326, 28, $CTL_BTN, 'REGISTERFILETYPES',
+        '&Register Ecclesia Time Planner for calendar (.ics), encrypted backup (.ectimebak), and ecclesia-time:// links', 'UpdateNotifyCheckBox', $null)
     Add-Row CheckBox @('REGISTERFILETYPES', '1')
+    Add-Row Control @('FolderDialog', 'UpdateNotifyCheckBox', 'CheckBox', 22, 198, 326, 28, $CTL_BTN, 'AUTOCHECKUPDATES',
+        '&Notify me when new software updates are available on GitHub (off by default)', 'Back', $null)
+    Add-Row CheckBox @('AUTOCHECKUPDATES', '1')
     Add-Row Control @('FolderDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN, $null, '< &Back', 'Next', $null)
     Add-Row Control @('FolderDialog', 'Next', 'PushButton', 236, 243, 56, 17, $CTL_BTN, $null, '&Next >', 'Cancel', $null)
     Add-Row Control @('FolderDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'FolderEdit', $null)
@@ -884,7 +889,9 @@ try {
     Add-Row ControlEvent @('FolderDialog', 'Next', '[USERCUSTOMDIR]', '1', 'INSTALLDIR <> USERINSTALLDIR AND INSTALLDIR <> MACHINEINSTALLDIR', 2)
     Add-Row ControlEvent @('FolderDialog', 'Next', '[FILEASSOCSUMMARY]', 'Register for calendar/backup files (.ics, .ectimebak) and ecclesia-time:// links', 'REGISTERFILETYPES = "1"', 3)
     Add-Row ControlEvent @('FolderDialog', 'Next', '[FILEASSOCSUMMARY]', 'Do not change file or protocol associations', 'REGISTERFILETYPES <> "1"', 4)
-    Add-Row ControlEvent @('FolderDialog', 'Next', 'NewDialog', 'VerifyReadyDialog', '1', 5)
+    Add-Row ControlEvent @('FolderDialog', 'Next', '[UPDATESUMMARY]', 'Notify me when new updates are available on GitHub', 'AUTOCHECKUPDATES = "1"', 5)
+    Add-Row ControlEvent @('FolderDialog', 'Next', '[UPDATESUMMARY]', 'Manual check only in Settings (off by default)', 'AUTOCHECKUPDATES <> "1"', 6)
+    Add-Row ControlEvent @('FolderDialog', 'Next', 'NewDialog', 'VerifyReadyDialog', '1', 7)
     Add-Row ControlEvent @('FolderDialog', 'Cancel', 'SpawnDialog', 'CancelDialog', '1', 1)
 
     # 5. BrowseDialog
@@ -914,11 +921,13 @@ try {
     Add-Row Control @('VerifyReadyDialog', 'ScopeValue', 'Text', 32, 70, 316, 16, $CTL_TEXT_PATH, $null, '[SCOPESUMMARY]', $null, $null)
     Add-Row Control @('VerifyReadyDialog', 'DirTitle', 'Text', 22, 92, 326, 14, $CTL_TEXT, $null, '{\DlgFontBold8}Destination folder:', $null, $null)
     Add-Row Control @('VerifyReadyDialog', 'DirValue', 'Text', 32, 106, 316, 24, $CTL_TEXT_PATH, $null, '[INSTALLDIR]', $null, $null)
-    Add-Row Control @('VerifyReadyDialog', 'FileAssocTitle', 'Text', 22, 134, 326, 14, $CTL_TEXT, $null, '{\DlgFontBold8}File & protocol associations:', $null, $null)
-    Add-Row Control @('VerifyReadyDialog', 'FileAssocValue', 'Text', 32, 148, 316, 18, $CTL_TEXT_PATH, $null, '[FILEASSOCSUMMARY]', $null, $null)
-    Add-Row Control @('VerifyReadyDialog', 'ElevationNote', 'Text', 22, 172, 326, 24, $CTL_TEXT, $null,
+    Add-Row Control @('VerifyReadyDialog', 'FileAssocTitle', 'Text', 22, 130, 326, 13, $CTL_TEXT, $null, '{\DlgFontBold8}File & protocol associations:', $null, $null)
+    Add-Row Control @('VerifyReadyDialog', 'FileAssocValue', 'Text', 32, 143, 316, 16, $CTL_TEXT_PATH, $null, '[FILEASSOCSUMMARY]', $null, $null)
+    Add-Row Control @('VerifyReadyDialog', 'UpdateTitle', 'Text', 22, 161, 326, 13, $CTL_TEXT, $null, '{\DlgFontBold8}Software updates:', $null, $null)
+    Add-Row Control @('VerifyReadyDialog', 'UpdateValue', 'Text', 32, 174, 316, 16, $CTL_TEXT_PATH, $null, '[UPDATESUMMARY]', $null, $null)
+    Add-Row Control @('VerifyReadyDialog', 'ElevationNote', 'Text', 22, 193, 326, 16, $CTL_TEXT, $null,
         'Windows will prompt for administrator permission (UAC) when you click Install.', $null, $null)
-    Add-Row Control @('VerifyReadyDialog', 'ReadyPrompt', 'Text', 22, 200, 326, 26, $CTL_TEXT, $null,
+    Add-Row Control @('VerifyReadyDialog', 'ReadyPrompt', 'Text', 22, 211, 326, 22, $CTL_TEXT, $null,
         'Click Install to begin the installation, Back to change any settings, or Cancel to exit.', $null, $null)
     Add-Row Control @('VerifyReadyDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN, $null, '< &Back', 'InstallPerUser', $null)
     Add-Row Control @('VerifyReadyDialog', 'InstallPerUser', 'PushButton', 236, 243, 56, 17, $CTL_BTN, $null, '&Install', 'InstallPerMachine', $null)

@@ -106,6 +106,7 @@ try {
         Assert-True ($props['ALLUSERS'] -eq '2') "Expected ALLUSERS=2"
         Assert-True ($props['MSIINSTALLPERUSER'] -eq '1') "Expected MSIINSTALLPERUSER=1"
         Assert-True ($props['REGISTERFILETYPES'] -eq '1') "Expected REGISTERFILETYPES=1"
+        Assert-True (-not $props.ContainsKey('AUTOCHECKUPDATES')) "Expected AUTOCHECKUPDATES unset (off by default)"
         Assert-True ($props['ARPPRODUCTICON'] -eq 'AppIcon.ico') "Expected ARPPRODUCTICON=AppIcon.ico"
         Assert-True ($props['ErrorDialog'] -eq 'ErrorDialog') "Expected ErrorDialog='ErrorDialog'"
 
@@ -113,6 +114,8 @@ try {
         foreach ($r in $regRows) {
             Assert-True ([int]$r.Root -eq -1) "Registry '$($r.Registry)' Root must be -1 for dual-scope"
         }
+        $autoUpdateReg = $regRows | Where-Object { $_.Registry -eq 'AutoCheckUpdatesPref' } | Select-Object -First 1
+        Assert-True ($null -ne $autoUpdateReg -and $autoUpdateReg.Name -eq 'AutoCheckUpdates') "Missing AutoCheckUpdatesPref registry row"
         $shortcutProps = Read-Table 'MsiShortcutProperty' @('MsiShortcutProperty', 'Shortcut_', 'PropertyKey', 'PropVariantValue')
         $startMenuAumid = $shortcutProps | Where-Object { $_.Shortcut_ -eq 'StartMenu' -and $_.PropertyKey -eq 'System.AppUserModel.ID' } | Select-Object -First 1
         Assert-True ($null -ne $startMenuAumid -and $startMenuAumid.PropVariantValue -eq 'org.ecclesiasoftlabs.timeplanner') "Missing StartMenu System.AppUserModel.ID"

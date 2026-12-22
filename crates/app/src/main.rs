@@ -12,7 +12,7 @@ use nsh_platform_windows as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
-    platform::run_app(
+    let result = platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<ecclesia_time_app::App>()),
         platform::AppOptions {
             title: "Ecclesia Time Planner".to_owned(),
@@ -22,7 +22,9 @@ fn main() -> impl std::process::Termination {
             notifications: true,
             ..Default::default()
         },
-    )
+    );
+    ecclesia_time_app::finish_staged_update_on_quit();
+    result
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
