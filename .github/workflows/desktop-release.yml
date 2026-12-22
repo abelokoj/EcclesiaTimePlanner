@@ -197,6 +197,8 @@ jobs:
             <string>${VER}</string>
             <key>LSMinimumSystemVersion</key>
             <string>13.0</string>
+            <key>NSHumanReadableCopyright</key>
+            <string>Copyright © 2026 Ecclesia Software Labs. All rights reserved.</string>
             <key>NSHighResolutionCapable</key>
             <true/>
           </dict>
@@ -300,7 +302,7 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
-          Maintainer: Ecclesia Time Planner Maintainers
+          Maintainer: Ecclesia Software Labs
           Depends: libc6, libgtk-4-1, libfontconfig1, libssl3, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0
           Description: Offline-first desktop time, schedule, focus, habit, and world clock planner
            Local-first, zero-knowledge desktop planner built in Pure Rust and Native Shell.

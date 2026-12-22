@@ -631,7 +631,7 @@ try {
         ProductName            = 'Ecclesia Time Planner'
         ProductVersion         = $version
         ProductLanguage        = '1033'
-        Manufacturer           = 'EcclesiaSoft Labs'
+        Manufacturer           = 'Ecclesia Software Labs'
         UpgradeCode            = $UpgradeCode
         ALLUSERS               = '2'
         MSIINSTALLPERUSER      = '1'
@@ -1237,7 +1237,7 @@ try {
         1  = [int] 1252
         2  = 'Installation Database'
         3  = 'Ecclesia Time Planner'
-        4  = 'EcclesiaSoft Labs'
+        4  = 'Ecclesia Software Labs'
         5  = 'Installer'
         6  = 'Ecclesia Time Planner - Dual-purpose per-user / per-machine Windows installer'
         7  = 'x64;1033'

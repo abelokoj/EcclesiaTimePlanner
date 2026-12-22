@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
+authors = ["Ecclesia Software Labs"]
 repository = "https://github.com/EccleSoftLabs/EcclesiaTimePlanner"
 
 [workspace.lints.rust]

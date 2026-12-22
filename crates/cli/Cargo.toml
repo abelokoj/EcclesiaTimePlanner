@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+authors.workspace = true
 repository.workspace = true
 description = "Companion CLI for Ecclesia Time Planner: sealed quick-add, time math, world clocks, solar times, sleep advisor, crypto audit, and analytics reports."
 

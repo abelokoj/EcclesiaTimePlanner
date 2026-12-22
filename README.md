@@ -23,7 +23,7 @@ habits, reminders, and world time, written from scratch in Pure Rust and Native 
 
 <br>
 
-https://github.com/user-attachments/assets/eb2449d7-29b0-4b23-a797-018c91a9b989
+https://github.com/user-attachments/assets/6f72780b-2081-4984-abe7-c953d01818db
 
 </div>
 
