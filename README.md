@@ -27,13 +27,15 @@ https://github.com/user-attachments/assets/6f72780b-2081-4984-abe7-c953d01818db
 
 </div>
 
-## Why it exists
+<a id="why-it-exists"></a>
+## 💡 Why it exists
 
 Your calendar, tasks, habits, focus sessions, and reminders are a daily record of how you spend your life. Somewhere along the way, most productivity apps decided that keeping track of your own time required a mandatory cloud account, a subscription, background analytics, and a full web browser eating memory in the background.
 
 Ecclesia Time Planner takes the opposite path. Every view runs locally in a single native Rust binary with no JavaScript VM, no cloud dependency, and no telemetry. Your day's schedule, multi-hour focus dial, offline 81,943-city world atlas, habit streaks, time logs, and encrypted backups live together in one fast, calm workspace that behaves identically in airplane mode.
 
-## A few screenshots
+<a id="a-few-screenshots"></a>
+## 🖼️ A few screenshots
 
 <table>
   <tr>
@@ -78,7 +80,8 @@ Ecclesia Time Planner takes the opposite path. Every view runs locally in a sing
 
 </details>
 
-## One workspace, every time tool
+<a id="one-workspace"></a>
+## ✨ One workspace, every time tool
 
 Everything below runs on your machine with zero network requests and zero lag.
 
@@ -91,42 +94,46 @@ Everything below runs on your machine with zero network requests and zero lag.
 | **Global time** | Pure-Rust `.ecatlas` offline search over 81,943 bundled cities (plus optional 5.09M-place pack), Natural Earth vector coastlines, and live NOAA solar day/night shading |
 | **Never miss a date** | 6 reminder types (`Reminder`, `Alarm`, `Event`, `Birthday`, `Task`, `Anniversary`) with custom Month/Day/Time alerts, Next Up countdown spotlight, and Mini Calendar |
 
-## The tour
+<a id="the-tour"></a>
+## 🧭 The tour
 
-### Today, Schedule and Calendar
+### 📅 Today, Schedule and Calendar
 
 - **Visual schedule roadmaps.** Choose between four distinct connector rails in Settings (`Medallion Rail` default, `Metro Spine`, `Progress Ribbon`, and `Minimal Rail`), aligned cleanly across scheduled blocks and `+ free` gap rows.
 - **Tasks with real deadlines.** Create tasks with project icons, interactive Date Picker and AM/PM Time Picker dialogs, quick-add capture, project filters, and Undo-backed workspace cleanup.
 - **Week and Month calendars.** Switch seamlessly between 7-day time-blocked weeks and full monthly grids, color-coded by project.
 - **Live Focus Scene Card.** Sits on Today alongside your schedule with 23 built-in illustrated, nature, and wildlife scenes and an optional automatic slideshow loop.
 
-### Focus Studio and Timers
+### ⏱️ Focus Studio and Timers
 
 - **Multi-hour precision dial.** Set any duration from 1 second up to 24 hours (`Hours`, `Minutes`, `Seconds`, plus `5m` to `2h` presets). Perimeter ticks and readout typography auto-scale cleanly for long sessions (`0..55` up to 1h, `0..110` for 2h, up to 24h) alongside configurable microsecond digits (`0..6`, default `2`).
 - **Automatic Focus session logging.** Finishing a countdown naturally (`00:00`), stopping early, switching tasks mid-session, or moving to a break records your exact elapsed focus time into **Time log** and **Reports** under the linked task and project.
 - **Immersive view and ambient sound.** Expand into a full-viewport scene with optional built-in procedural audio (`Brown noise`, `White noise`) and selectable dial styles.
 - **Multi-timer grid and Stopwatch.** Run parallel countdown timers alongside a centisecond stopwatch with lap history.
 
-### Habits, Projects and Customization
+<a id="habits-projects-and-customization"></a>
+### 🎨 Habits, Projects and Customization
 
 - **Per-habit colors and counters.** Track either single-tap checkmark habits or numeric counter habits with custom targets, units, and optional start/end date and time schedules.
 - **Floating 48-icon and 2D color pickers.** Pick project icons from a searchable, categorized 48-icon dropdown with hover previews, and choose any custom shade anywhere in the app via a floating 2D saturation/brightness area, hue slider, swatches, `#RRGGBB` hex, and RGB inputs.
 - **Ten built-in Light and Dark themes.** `Paper`, `Snow`, `Dawn`, `Ink`, `Nord`, `Forge`, `Dracula`, `Material`, `Quiet Light`, and `Quiet Dark` switch instantly at runtime.
 - **Every visual detail tunable.** Choose among 6 vector tickmark styles, custom tickmark sizes (`18px..29px` or custom input), 3 habit box styles (`Clean Outline`, `Theme Fill`, `Soft Color`), square or rounded boxes, and 21 live-switching app icons including the default **World Clock** icon with a live Month + Day display (`3` date styles).
 
-### Offline World Clock
+<a id="offline-world-clock"></a>
+### 🌍 Offline World Clock
 
 - **81,943 cities bundled offline.** Search cities, regions, and time zones instantly in pure Rust from a compact embedded `.ecatlas` index with zero internet connection.
 - **Optional 5,091,658-place extended pack.** Download smaller towns on demand into your local app data folder whenever you need finer geographic coverage.
 - **Live solar terminator atlas.** Interactive pan and zoom Natural Earth vector coastline map with real-time NOAA day/night shading and second-by-second analog and digital city cards.
 
-### Time Log, Reminders and Reports
+### 🔔 Time Log, Reminders and Reports
 
 - **Concurrent time tracking.** Run one or multiple live counters at once, pick existing tasks from a compact dropdown or start a new activity, and review a 9-column weekly Timesheet matrix.
 - **Structured reminders.** Track birthdays, anniversaries, alarms, events, tasks, and general reminders with dropdown month selectors, custom Month/Day/Time notification rules, and a live ticking **Next Up** spotlight.
 - **Reports and plain CSV export.** Inspect weekly totals, daily bar charts, and per-project breakdowns, or export your time log directly to CSV.
 
-### Privacy and Security
+<a id="privacy-and-security"></a>
+### 🔒 Privacy and Security
 
 The planner has no background network calls, no analytics SDK, no crash telemetry, and no mandatory account.
 
@@ -159,7 +166,8 @@ Eleven focused Pure Rust crates (Edition 2024) form one clean, auditable workspa
 
 </details>
 
-## Install
+<a id="install"></a>
+## 📥 Install
 
 Automated GitHub Actions desktop builds ([`desktop-release.yml`](.github/workflows/desktop-release.yml)) produce native packages for **Windows**, **macOS**, and **Linux** (every release includes both the desktop app `ecclesia-time-planner`, the companion CLI `ecclesia-time`, and `SHA256SUMS.txt`):
 
@@ -171,7 +179,8 @@ Automated GitHub Actions desktop builds ([`desktop-release.yml`](.github/workflo
 
 Download the latest packages from [GitHub Releases](https://github.com/abelokoj/EcclesiaTimePlanner/releases) or trigger **Desktop Build & Release** directly from the **Actions** tab.
 
-## FAQ
+<a id="faq"></a>
+## ❓ FAQ
 
 <details>
 <summary><b>Is anything sent to the cloud?</b></summary>
@@ -209,7 +218,8 @@ Open <b>Settings</b> and use the workspace clear controls to remove the preinsta
 Ecclesia Time Planner builds natively for <b>Windows (x64)</b>, <b>macOS (Apple Silicon &amp; Intel)</b>, and <b>Linux (x64)</b> via automated GitHub Actions workflows, with mobile platform bridges under <code>platforms/android/</code> and <code>platforms/ios/</code> reserved for future releases.
 </details>
 
-## Companion CLI
+<a id="companion-cli"></a>
+## 💻 Companion CLI
 
 The workspace includes `ecclesia-time` for quick offline time calculations and cryptographic verification from your terminal:
 
@@ -221,7 +231,8 @@ cargo run -p ecclesia-time-cli -- solar --lat 40.7128 --lon -74.0060 --date 2026
 cargo run -p ecclesia-time-cli -- sleep --wake 06:30
 ```
 
-## Build it yourself
+<a id="build-it-yourself"></a>
+## ⚙️ Build it yourself
 
 Requires Rust `1.100.1+` (pinned in [`rust-toolchain.toml`](rust-toolchain.toml), Edition 2024). On Linux desktop, install GTK4 and fontconfig dev headers (`libfontconfig1-dev libssl-dev libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`).
 
@@ -291,7 +302,8 @@ EcclesiaTimePlanner/
 
 </details>
 
-## Credits
+<a id="credits"></a>
+## 📜 Credits
 
 Ecclesia Time Planner builds on great open data and open-source Rust libraries. Full attribution and license notices live in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
