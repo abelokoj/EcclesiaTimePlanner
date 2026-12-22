@@ -182,13 +182,26 @@ try {
         'vcruntime140.dll'          = (Join-Path $CrtDir 'vcruntime140.dll')
         'vcruntime140_1.dll'        = (Join-Path $CrtDir 'vcruntime140_1.dll')
     }
+    function Get-Sha256Hex([string]$FilePath) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $stream = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $bytes = $sha.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($bytes) -replace '-', '')
+        }
+        finally {
+            $stream.Dispose()
+            $sha.Dispose()
+        }
+    }
+
     $extractedFiles = Get-ChildItem -Path $extractDir -Recurse -File
     foreach ($name in $expectedSources.Keys) {
         $match = $extractedFiles | Where-Object { $_.Name -ieq $name } | Select-Object -First 1
         Assert-True ($null -ne $match) "Unpacked payload missing '$name'"
         if ($null -ne $match) {
-            $srcHash = (Get-FileHash -Path $expectedSources[$name] -Algorithm SHA256).Hash
-            $dstHash = (Get-FileHash -Path $match.FullName -Algorithm SHA256).Hash
+            $srcHash = Get-Sha256Hex $expectedSources[$name]
+            $dstHash = Get-Sha256Hex $match.FullName
             Assert-True ($srcHash -eq $dstHash) "SHA-256 mismatch for '$name'"
         }
     }
