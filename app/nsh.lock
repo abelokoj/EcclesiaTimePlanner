@@ -2,6 +2,19 @@
   "version": 2,
   "packages": [
     {
+      "name": "kubai-icons-nsh",
+      "version": "0.39.0",
+      "source": "crates.io",
+      "checksum": "sha256-5484654569d0e399fd0d79927c67f96efa3ae4f9a951a79afbbd7e33330cd9ab",
+      "dir": "kubai-icons-nsh/0.39.0",
+      "module": "kubai-icons-nsh/native",
+      "exports": {
+        "kubai-icons-nsh/duotone": "tsx/duotone.ts",
+        "kubai-icons-nsh/layered": "tsx/layered.ts",
+        "kubai-icons-nsh/line": "tsx/line.ts"
+      }
+    },
+    {
       "name": "nsh-ui",
       "version": "0.2.0",
       "source": "crates.io",

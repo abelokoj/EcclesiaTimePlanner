@@ -1,20 +1,24 @@
-//! Clean v3 UI primitives shared across all feature views and modals.
-//!
-//! Every visual token comes exclusively from [`super::theme`], with zero
-//! centered dots or em dashes anywhere.
+//! Clean v3 UI primitives built on `nsh-ui` tokens, spacing, radius, motion,
+//! and components (`Button`, `Badge`, `Kbd`, `Progress`, `Separator`, `Spinner`)
+//! bridged to all 10 Ecclesia themes via `nsh_ui::provide_theme_scope_with`.
 
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
+use nsh_ui::{
+    BadgeVariant, ButtonVariant, Size, badge as ui_badge, button as ui_button, kbd as ui_kbd,
+    progress as ui_progress_bar, separator as ui_sep, spinner as ui_spin,
+};
 
 use super::icons::{
     IconKind, TickmarkStyle, icon, icon_with_tick, play_icon_filled, tickmark_glyph,
 };
 use super::theme::{ProjectTone, ThemeId, radius};
 
-/// Elevated v3 rounded panel container (`1px solid line`, `18px` radius, `panel` surface).
+/// Elevated v3 rounded panel container (`1px solid line`, continuous curve, `panel` surface).
 pub(crate) fn panel_card(theme: Signal<ThemeId>) -> View {
     view()
         .rounded(px(radius::PANEL))
+        .border_curve(BorderCurve::Continuous)
         .bg(move || theme.get().palette().panel)
         .border_1()
         .border_color(move || theme.get().palette().line)
@@ -58,31 +62,17 @@ pub(crate) fn page_header(
         )
 }
 
-/// Primary terracotta / theme-accent button (`min_h 40px`, `10px` radius).
+/// Primary theme-accent action button built on `nsh-ui` (`ButtonVariant::Default`, `Size::Md`).
 pub(crate) fn primary_button(
     theme: Signal<ThemeId>,
     icon_kind: Option<IconKind>,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .min_h(px(40.0))
-        .px(px(16.0))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(8.0))
-        .rounded(px(radius::CONTROL))
-        .bg(move || theme.get().palette().accent)
-        .transition_colors()
-        .hover(move |s| s.bg(move || theme.get().palette().accent_hover))
-        .active(|s| s.opacity(0.88))
-        .focus_visible(move |s| {
-            s.outline(px(2.0))
-                .outline_color(move || theme.get().palette().accent)
-        })
+    ui_button()
+        .variant(ButtonVariant::Default)
+        .size(Size::Md)
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .child(icon_kind.map(|k| icon(k, 16.0, move || theme.get().palette().on)))
         .child(
             text(label)
@@ -92,7 +82,7 @@ pub(crate) fn primary_button(
         )
 }
 
-/// Subtle bordered panel button (`min_h 40px`, or `32px` when `small == true`).
+/// Subtle bordered secondary action button built on `nsh-ui` (`ButtonVariant::Outline`).
 pub(crate) fn subtle_button(
     theme: Signal<ThemeId>,
     icon_kind: Option<IconKind>,
@@ -100,26 +90,10 @@ pub(crate) fn subtle_button(
     small: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .min_h(px(if small { 32.0 } else { 40.0 }))
-        .px(px(if small { 11.0 } else { 16.0 }))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(7.0))
-        .rounded(px(radius::CONTROL))
-        .bg(move || theme.get().palette().panel)
-        .border_1()
-        .border_color(move || theme.get().palette().line)
-        .transition_colors()
-        .hover(move |s| s.bg(move || theme.get().palette().well))
-        .active(|s| s.opacity(0.86))
-        .focus_visible(move |s| {
-            s.outline(px(2.0))
-                .outline_color(move || theme.get().palette().accent)
-        })
+    ui_button()
+        .variant(ButtonVariant::Outline)
+        .size(if small { Size::Sm } else { Size::Md })
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
         .child(icon_kind.map(|k| {
             icon(k, if small { 14.0 } else { 16.0 }, move || {
                 theme.get().palette().text
@@ -127,7 +101,7 @@ pub(crate) fn subtle_button(
         }))
         .child(
             text(label)
-                .text_size(px(if small { 12.0 } else { 13.5 }))
+                .text_size(px(if small { 12.5 } else { 13.5 }))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme.get().palette().text),
         )
@@ -142,26 +116,25 @@ pub(crate) fn dark_pill_button(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
-        .cursor(Cursor::Pointer)
         .on_press(on_press)
-        .min_h(px(41.0))
-        .px(px(22.0))
+        .min_h(px(40.0))
+        .px(px(20.0))
         .flex_row()
         .items_center()
         .justify_center()
         .gap(px(8.0))
-        .rounded(px(25.0))
+        .rounded(px(24.0))
         .bg(move || theme.get().palette().dark_btn_bg)
         .transition_colors()
         .hover(move |s| s.bg(move || theme.get().palette().dark_btn_hover))
-        .active(|s| s.opacity(0.88))
+        .active(|s| s.scale(0.97).opacity(0.90))
         .focus_visible(move |s| {
             s.outline(px(2.0))
                 .outline_color(move || theme.get().palette().accent)
         })
         .child(icon_kind.map(|k| {
             if filled_play && k == IconKind::Play {
-                play_icon_filled(15.0, move || theme.get().palette().dark_btn_on)
+                play_icon_filled(15.0, move || theme.get().palette().dark_btn_on).into_element()
             } else {
                 icon(k, 15.0, move || theme.get().palette().dark_btn_on)
             }
@@ -174,7 +147,7 @@ pub(crate) fn dark_pill_button(
         )
 }
 
-/// Compact square icon button (`32x32px`, `8px` radius, optional subtle border/fill).
+/// Compact square icon button built on `nsh-ui` (`icon_only`, `Outline` or `Ghost`, `Size::Sm`).
 pub(crate) fn icon_button(
     theme: Signal<ThemeId>,
     icon_kind: IconKind,
@@ -184,35 +157,22 @@ pub(crate) fn icon_button(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let label: SharedString = label.into();
-    let mut btn = button()
-        .accessibility_label(label)
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .w(px(32.0))
-        .h(px(32.0))
-        .flex_shrink(0.0)
-        .items_center()
-        .justify_center()
-        .rounded(px(radius::CHIP))
-        .transition_colors()
-        .hover(move |s| s.bg(move || theme.get().palette().well))
-        .active(|s| s.opacity(0.82))
-        .focus_visible(move |s| {
-            s.outline(px(2.0))
-                .outline_color(move || theme.get().palette().accent)
-        });
-    if bordered {
-        btn = btn
-            .bg(move || theme.get().palette().panel)
-            .border_1()
-            .border_color(move || theme.get().palette().line);
-    }
-    btn.child(icon(icon_kind, icon_px, move || {
-        theme.get().palette().muted
-    }))
+    ui_button()
+        .variant(if bordered {
+            ButtonVariant::Outline
+        } else {
+            ButtonVariant::Ghost
+        })
+        .size(Size::Sm)
+        .icon_only(true)
+        .accessibility_label(Some(label))
+        .on_press(move |_: &nsh_ui::PressEvent| on_press())
+        .child(icon(icon_kind, icon_px, move || {
+            theme.get().palette().muted
+        }))
 }
 
-/// Segmented control pill bar.
+/// Segmented control pill bar with concentric radii (`radius::WELL` outer, `radius::CHIP` inner).
 pub(crate) fn segmented_control<T>(
     theme: Signal<ThemeId>,
     options: Vec<(T, &'static str)>,
@@ -228,6 +188,7 @@ where
         .p(px(4.0))
         .gap(px(2.0))
         .rounded(px(radius::WELL))
+        .border_curve(BorderCurve::Continuous)
         .bg(move || theme.get().palette().well);
 
     for (val, label) in options {
@@ -236,11 +197,11 @@ where
             button()
                 .accessibility_label(label)
                 .selected(is_sel)
-                .cursor(Cursor::Pointer)
                 .on_press(move || on_select(val))
-                .px(px(14.0))
-                .py(px(7.0))
+                .px(px(12.0))
+                .py(px(6.0))
                 .rounded(px(radius::CHIP))
+                .border_curve(BorderCurve::Continuous)
                 .bg(move || {
                     let p = theme.get().palette();
                     if is_sel() {
@@ -249,6 +210,14 @@ where
                         p.well.opacity(0.0)
                     }
                 })
+                .transition_colors()
+                .hover(move |s| {
+                    s.bg(move || {
+                        let p = theme.get().palette();
+                        if is_sel() { p.panel } else { p.soft }
+                    })
+                })
+                .active(|s| s.scale(0.98))
                 .focus_visible(move |s| {
                     s.outline(px(2.0))
                         .outline_color(move || theme.get().palette().accent)
@@ -280,7 +249,6 @@ pub(crate) fn checkbox_circle(
     button()
         .accessibility_label(label)
         .selected(checked)
-        .cursor(Cursor::Pointer)
         .on_press(on_toggle)
         .w(px(36.0))
         .h(px(36.0))
@@ -305,6 +273,8 @@ pub(crate) fn checkbox_circle(
                 p.panel.opacity(0.0)
             }
         })
+        .transition_colors()
+        .active(|s| s.scale(0.95))
         .hover(move |s| {
             s.border_color(move || {
                 let p = theme.get().palette();
@@ -385,23 +355,46 @@ pub(crate) fn section_head(
         .child(right)
 }
 
-/// Compact recessed counter badge (`well` background, tabular digits).
+/// Compact recessed counter badge built on `nsh-ui` (`BadgeVariant::Secondary`, tabular digits).
 pub(crate) fn count_pill(
     theme: Signal<ThemeId>,
     label: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
-    view()
-        .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(radius::CHIP))
-        .bg(move || theme.get().palette().well)
-        .child(
-            text(label)
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .tabular_nums()
-                .text_color(move || theme.get().palette().muted),
-        )
+    ui_badge().variant(BadgeVariant::Secondary).child(
+        text(label)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .tabular_nums()
+            .text_color(move || theme.get().palette().muted),
+    )
+}
+
+/// Compact keyboard shortcut cap built on `nsh-ui::kbd`.
+pub(crate) fn kbd_badge(label: &'static str) -> impl IntoElement {
+    ui_kbd().child(
+        text(label)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM),
+    )
+}
+
+/// Horizontal hairline divider built on `nsh-ui::separator`.
+pub(crate) fn ui_divider() -> impl IntoElement {
+    ui_sep()
+}
+
+/// Live activity spinner built on `nsh-ui::spinner`.
+pub(crate) fn ui_spinner(size: Size, a11y_label: &'static str) -> impl IntoElement {
+    ui_spin()
+        .size(Some(size))
+        .accessibility_label(Some(SharedString::from(a11y_label)))
+}
+
+/// Linear progress bar built on `nsh-ui::progress` (`ratio` in `0.0..=1.0`).
+pub(crate) fn ui_progress(ratio: f32, a11y_label: &'static str) -> impl IntoElement {
+    ui_progress_bar()
+        .value((ratio.clamp(0.0, 1.0)) * 100.0)
+        .accessibility_label(Some(SharedString::from(a11y_label)))
 }
 
 /// Styled controlled v3 text input (`base` fill, `line` border, `accent` focus ring).

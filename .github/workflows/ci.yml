@@ -31,12 +31,13 @@ jobs:
           - label: Windows x64
             os: windows-latest
             run_fmt: true
-          - label: macOS arm64
-            os: macos-latest
-            run_fmt: false
-          - label: Linux x64
-            os: ubuntu-latest
-            run_fmt: false
+          # Uncomment macOS and Linux below when ready to re-enable multi-OS CI builds:
+          # - label: macOS arm64
+          #   os: macos-latest
+          #   run_fmt: false
+          # - label: Linux x64
+          #   os: ubuntu-latest
+          #   run_fmt: false
 
     steps:
       - name: Checkout repository

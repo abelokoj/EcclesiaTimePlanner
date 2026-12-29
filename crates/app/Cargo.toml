@@ -25,6 +25,7 @@ ecclesia-time-platform.workspace = true
 env_logger.workspace = true
 hex.workspace = true
 jiff.workspace = true
+kubai-icons-nsh.workspace = true
 nsh-base.workspace = true
 nsh-core.workspace = true
 nsh-ui.workspace = true

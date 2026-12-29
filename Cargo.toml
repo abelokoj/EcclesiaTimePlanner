@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -31,6 +31,7 @@ nsh-engine = { version = "0.11.1", default-features = false }
 nsh-testing = { version = "0.11.1", default-features = false }
 nsh-updater = "0.11.1"
 nsh-ui = "0.2"
+kubai-icons-nsh = "0.39.0"
 
 # Core utilities
 base64 = "0.23"

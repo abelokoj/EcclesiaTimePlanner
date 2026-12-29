@@ -301,6 +301,59 @@ impl ThemeId {
             scene_end_ink: rgb(0x33291E).to_hsla(),
         }
     }
+
+    /// Returns the `nsh-ui` appearance polarity (`Light` or `Dark`) matching this theme.
+    #[must_use]
+    pub(crate) const fn nsh_ui_appearance(self) -> nsh_ui::ThemeAppearance {
+        if self.is_dark() {
+            nsh_ui::ThemeAppearance::Dark
+        } else {
+            nsh_ui::ThemeAppearance::Light
+        }
+    }
+
+    /// Maps this Ecclesia v3 theme's semantic colors, spacing, radii, and motion
+    /// into [`nsh_ui::ScopeTokens`] so all `nsh-ui` components follow the active theme.
+    #[must_use]
+    pub(crate) fn nsh_ui_scope_tokens(self) -> nsh_ui::ScopeTokens {
+        let s = self.spec();
+        let hex = |c: u32| format!("#{:06X}", c & 0x00FF_FFFF);
+        let accent_hover = mix_hex(s.accent, 0x161212, 0.90);
+        nsh_ui::ScopeTokens::new()
+            .set("background", hex(s.base))
+            .set("foreground", hex(s.ink))
+            .set("card", hex(s.panel))
+            .set("card-foreground", hex(s.ink))
+            .set("popover", hex(s.panel))
+            .set("popover-foreground", hex(s.ink))
+            .set("primary", hex(s.accent))
+            .set("primary-foreground", hex(s.on))
+            .set("secondary", hex(s.well))
+            .set("secondary-foreground", hex(s.text))
+            .set("muted", hex(s.well))
+            .set("muted-foreground", hex(s.muted))
+            .set("accent", hex(s.soft))
+            .set("accent-foreground", hex(s.ink))
+            .set("destructive", hex(s.danger))
+            .set("destructive-foreground", hex(s.on))
+            .set("border", hex(s.line))
+            .set("input", hex(s.line))
+            .set("ring", hex(s.accent))
+            .set("sidebar", hex(s.rail))
+            .set("sidebar-foreground", hex(s.text))
+            .set("sidebar-primary", hex(s.accent))
+            .set("sidebar-primary-foreground", hex(s.on))
+            .set("sidebar-accent", hex(s.tint))
+            .set("sidebar-accent-foreground", hex(s.accent))
+            .set("sidebar-border", hex(s.line))
+            .set("sidebar-ring", hex(s.accent))
+            .set("button-default-hover", hex(accent_hover))
+            .set("radius", "10px")
+            .set("spacing", "4px")
+            .set("control-height", "36px")
+            .set("text-control", "13.5px")
+            .set("duration", 150)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

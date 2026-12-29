@@ -22,7 +22,7 @@ use crate::state::{
     reminder_is_done,
 };
 use crate::ui::controls::icon_button;
-use crate::ui::icons::{IconKind, icon, icon_with_tick, project_icon};
+use crate::ui::icons::{IconKind, IconPackContext, icon, icon_with_tick, project_icon};
 use crate::ui::theme::{radius, rgb_alpha};
 
 /// Minimum right-side title-bar padding reserved on Windows for native caption controls (`-`, `□`, `×`).
@@ -33,6 +33,14 @@ const WINDOWS_CAPTION_MIN_RIGHT_PX: f32 = 142.0;
 pub(crate) fn Shell() -> impl IntoElement {
     let store = AppStore::create();
     let ambient_audio = AmbientAudioHandle::new();
+
+    // Bridge all 10 Ecclesia themes into `nsh-ui` design tokens & appearance polarity,
+    // and provide reactive icon-pack context so Kubai / Classic icons switch live everywhere.
+    let _ui_theme = nsh_ui::provide_theme_scope_with(
+        move || store.theme.get().nsh_ui_scope_tokens(),
+        move || Some(store.theme.get().nsh_ui_appearance()),
+    );
+    provide_context(IconPackContext(store.icon_pack_style));
 
     // Sync native OS window title bar appearance (light/dark) with active v3 theme.
     effect(move || {
@@ -435,15 +443,16 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
             ),
         )
         .child(
-            // Sidebar bottom footer: Settings + Local workspace badge + light/dark toggle
+            // Sidebar bottom footer: Settings + About + Local workspace badge + light/dark toggle
             view()
                 .flex_shrink(0.0)
                 .pt(px(9.0))
                 .pb(px(14.0))
                 .border_t_1()
                 .border_color(move || store.theme.get().palette().line)
-                .gap(px(8.0))
+                .gap(px(4.0))
                 .child(nav_item_row(store, NavSection::Settings))
+                .child(nav_item_row(store, NavSection::About))
                 .child(
                     view()
                         .pl(px(8.0))
@@ -497,15 +506,15 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
     button()
         .accessibility_label(section.label())
         .selected(is_selected)
-        .cursor(Cursor::Pointer)
         .on_press(move || store.go(section))
         .w_full()
-        .min_h(px(38.0))
+        .min_h(px(36.0))
         .px(px(12.0))
         .flex_row()
         .items_center()
-        .gap(px(13.0))
+        .gap(px(12.0))
         .rounded(px(radius::NAV))
+        .border_curve(BorderCurve::Continuous)
         .bg(move || {
             let p = store.theme.get().palette();
             if is_selected() {
@@ -514,12 +523,14 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
                 p.rail.opacity(0.0)
             }
         })
+        .transition_colors()
         .hover(move |s| {
             s.bg(move || {
                 let p = store.theme.get().palette();
                 if is_selected() { p.tint } else { p.soft }
             })
         })
+        .active(|s| s.opacity(0.9))
         .focus_visible(move |s| {
             s.outline(px(2.0))
                 .outline_color(move || store.theme.get().palette().accent)
@@ -569,7 +580,7 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
         ))
         .child(when(
             move || {
-                section == NavSection::Settings
+                matches!(section, NavSection::Settings | NavSection::About)
                     && matches!(
                         store.update_status.get(),
                         crate::updater::AppUpdateStatus::Available(_)
@@ -589,7 +600,6 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
 fn appearance_toggle_button(store: AppStore) -> impl IntoElement {
     button()
         .accessibility_label("Switch appearance")
-        .cursor(Cursor::Pointer)
         .on_press(move || store.toggle_light_dark())
         .w(px(32.0))
         .h(px(32.0))
@@ -597,7 +607,9 @@ fn appearance_toggle_button(store: AppStore) -> impl IntoElement {
         .items_center()
         .justify_center()
         .rounded(px(radius::CHIP))
+        .transition_colors()
         .hover(move |s| s.bg(move || store.theme.get().palette().well))
+        .active(|s| s.scale(0.95))
         .child(dynamic(move || {
             let dark = store.theme.get().is_dark();
             icon(
@@ -701,11 +713,16 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
                 .child(dynamic(move || match store.update_status.get() {
                     crate::updater::AppUpdateStatus::Available(info)
                     | crate::updater::AppUpdateStatus::ReadyToInstall { info } => {
+                        let dismissed = store.settings.with(|s| {
+                            s.dismissed_update_version.as_deref() == Some(info.version.as_str())
+                        });
+                        if dismissed {
+                            return view().into_element();
+                        }
                         let label = format!("Update v{}", info.version);
                         button()
-                            .accessibility_label("Open Software updates in Settings")
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || store.go(NavSection::Settings))
+                            .accessibility_label("Review available software update")
+                            .on_press(move || store.open_dialog(DialogKind::UpdateRelease))
                             .px(px(10.0))
                             .py(px(5.0))
                             .rounded(px(radius::PILL))
@@ -715,6 +732,9 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
+                            .transition_colors()
+                            .hover(move |s| s.bg(move || store.theme.get().palette().well))
+                            .active(|s| s.scale(0.97))
                             .child(icon(IconKind::Download, 13.0, move || {
                                 store.theme.get().palette().accent
                             }))
@@ -906,6 +926,7 @@ fn active_view_router(store: AppStore) -> impl IntoElement {
         NavSection::Reminders => features::reminders::render(store).into_element(),
         NavSection::Reports => features::reports::render(store).into_element(),
         NavSection::Settings => features::settings::render(store).into_element(),
+        NavSection::About => features::about::render(store).into_element(),
     })
 }
 

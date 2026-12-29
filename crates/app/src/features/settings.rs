@@ -18,10 +18,10 @@ use crate::state::{
 };
 use crate::ui::{
     controls::{
-        inline_unit_input, page_header, panel_card, primary_button, segmented_control,
-        subtle_button,
+        inline_unit_input, kbd_badge, page_header, panel_card, primary_button, segmented_control,
+        subtle_button, ui_progress, ui_spinner,
     },
-    icons::{IconKind, TickmarkStyle, icon, tickmark_glyph},
+    icons::{IconKind, IconPackStyle, TickmarkStyle, icon, icon_preview, tickmark_glyph},
     theme::{ThemeId, radius},
 };
 use crate::updater::{
@@ -147,6 +147,115 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
         }
         theme_grid = theme_grid.child(row);
     }
+
+    // 1b. UI Icon Style Picker (Kubai Layered Default + Duotone / Line / Classic Line legacy option)
+    let mut icon_style_row = view().w_full().flex_row().flex_wrap().gap(px(9.0));
+    for pack in IconPackStyle::all() {
+        let is_selected = move || store.icon_pack_style.get() == pack;
+        icon_style_row = icon_style_row.child(
+            button()
+                .accessibility_label(format!("Icon style {}", pack.label()))
+                .selected(is_selected)
+                .on_press(move || store.set_icon_pack_style(pack))
+                .flex_1()
+                .min_w(px(175.0))
+                .p(px(12.0))
+                .gap(px(8.0))
+                .rounded(px(radius::BLOCK))
+                .border_curve(BorderCurve::Continuous)
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.tint } else { p.panel }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.accent } else { p.line }
+                })
+                .transition_colors()
+                .hover(move |s| s.bg(move || theme.get().palette().well))
+                .active(|s| s.scale(0.98))
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            text(pack.label())
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    let p = theme.get().palette();
+                                    if is_selected() { p.accent } else { p.ink }
+                                }),
+                        )
+                        .child(when(is_selected, move || {
+                            icon(IconKind::Check, 14.0, move || theme.get().palette().accent)
+                        })),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .py(px(6.0))
+                        .px(px(8.0))
+                        .rounded(px(radius::CHIP))
+                        .bg(move || theme.get().palette().base)
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(icon_preview(pack, IconKind::Sun, 18.0, move || {
+                            theme.get().palette().accent
+                        }))
+                        .child(icon_preview(
+                            pack,
+                            IconKind::CalendarDays,
+                            18.0,
+                            move || theme.get().palette().ink,
+                        ))
+                        .child(icon_preview(pack, IconKind::Timer, 18.0, move || {
+                            theme.get().palette().green
+                        }))
+                        .child(icon_preview(pack, IconKind::BellRing, 18.0, move || {
+                            theme.get().palette().muted
+                        })),
+                )
+                .child(
+                    text(pack.subtitle())
+                        .text_size(px(11.5))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+    }
+
+    let icon_style_section = view()
+        .w_full()
+        .pt(px(14.0))
+        .gap(px(8.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text("Icon style")
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    text(move || SharedString::from(store.icon_pack_style.get().label()))
+                        .text_size(px(12.0))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        )
+        .child(icon_style_row);
 
     // 2. 6-Style Tickmark Picker
     let mut tick_row = view().w_full().flex_row().gap(px(9.0));
@@ -2333,17 +2442,21 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .justify_between()
                 .gap(px(10.0))
                 .child(
-                    text("Checking GitHub Releases for a newer version...")
-                        .text_size(px(12.5))
-                        .text_color(move || theme.get().palette().text),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(ui_spinner(
+                            nsh_ui::Size::Sm,
+                            "Checking for software updates",
+                        ))
+                        .child(
+                            text("Checking GitHub Releases for a newer version...")
+                                .text_size(px(12.5))
+                                .text_color(move || theme.get().palette().text),
+                        ),
                 )
-                .child(subtle_button(
-                    theme,
-                    Some(IconKind::Download),
-                    "Checking...",
-                    true,
-                    move || {},
-                ))
+                .child(subtle_button(theme, None, "Checking...", true, move || {}))
                 .into_element(),
             AppUpdateStatus::UpToDate { version } => view()
                 .w_full()
@@ -2478,20 +2591,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 store.cancel_update_download();
                             })),
                     )
-                    .child(
-                        view()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded(px(radius::PILL))
-                            .bg(move || theme.get().palette().line)
-                            .child(
-                                view()
-                                    .h(px(6.0))
-                                    .w(percentage(ratio))
-                                    .rounded(px(radius::PILL))
-                                    .bg(move || theme.get().palette().accent),
-                            ),
-                    )
+                    .child(ui_progress(ratio, "Software update download progress"))
                     .into_element()
             }
             AppUpdateStatus::ReadyToInstall { info } => {
@@ -2610,24 +2710,8 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     );
     for (idx, (key_label, desc)) in shortcuts.iter().enumerate() {
         let last = idx + 1 == shortcuts.len();
-        keyboard_section = keyboard_section.child(pref_row(
-            theme,
-            desc,
-            last,
-            view()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .bg(move || theme.get().palette().well)
-                .border_1()
-                .border_color(move || theme.get().palette().line)
-                .child(
-                    text(*key_label)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme.get().palette().text),
-                ),
-        ));
+        keyboard_section =
+            keyboard_section.child(pref_row(theme, desc, last, kbd_badge(key_label)));
     }
 
     let settings_card = panel_card(theme)
@@ -2643,6 +2727,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .text_color(move || theme.get().palette().ink),
         )
         .child(theme_grid)
+        .child(icon_style_section)
         .child(tickmark_section)
         .child(icon_picker_col)
         .child(scenes_section)

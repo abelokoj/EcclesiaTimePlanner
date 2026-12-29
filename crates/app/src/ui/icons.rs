@@ -1,9 +1,17 @@
-//! Exact v3 Lucide vector icons, 6-style tickmark library, solid project
-//! silhouettes, and the Ecclesia clock brand emblem rendered natively via NSH `Canvas`.
+//! Vector icon system for Ecclesia Time Planner v3:
+//! Kubai Icons (`kubai-icons-nsh`, default with hover motion across Layered,
+//! Duotone, and Line variants) plus the original Classic Line Lucide vector set
+//! preserved as a selectable option in Settings, along with 6-style tickmarks
+//! and solid project silhouettes.
 
 use std::f32::consts::TAU;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use kubai_icons_nsh::{
+    DuotoneSource, LayeredSource, LayeredVariant, LineSource, LineVariant, duotone, duotone_icon,
+    layered, layered_icon, line, line_icon,
+};
 use nsh_core::{
     canvas::{FillRule, LineCap, LineJoin, svg_path},
     element::Hsla,
@@ -13,6 +21,90 @@ use nsh_core::{
 use serde::{Deserialize, Serialize};
 
 use super::theme::ProjectTone;
+
+/// Selectable UI icon pack style (persisted in workspace Settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum IconPackStyle {
+    /// Kubai Icons Layered dynamic vector icons with hover motion (default).
+    #[default]
+    KubaiLayered,
+    /// Kubai Icons Duotone vector icons with hover motion.
+    KubaiDuotone,
+    /// Kubai Icons crisp Line vector icons with hover motion.
+    KubaiLine,
+    /// Original Ecclesia v3 Classic Line icons (legacy option).
+    ClassicLine,
+}
+
+impl IconPackStyle {
+    /// Returns all four selectable icon pack styles in Settings picker order.
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 4] {
+        [
+            Self::KubaiLayered,
+            Self::KubaiDuotone,
+            Self::KubaiLine,
+            Self::ClassicLine,
+        ]
+    }
+
+    /// Human-readable name shown in Settings and About diagnostics.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::KubaiLayered => "Kubai Layered",
+            Self::KubaiDuotone => "Kubai Duotone",
+            Self::KubaiLine => "Kubai Line",
+            Self::ClassicLine => "Classic Line",
+        }
+    }
+
+    /// Short description shown under each Settings picker card.
+    #[must_use]
+    pub(crate) const fn subtitle(self) -> &'static str {
+        match self {
+            Self::KubaiLayered => "Default | Layered vector & motion",
+            Self::KubaiDuotone => "Two-tone Kubai vector & motion",
+            Self::KubaiLine => "Minimal Kubai outline & motion",
+            Self::ClassicLine => "Original v3 stroke icon style",
+        }
+    }
+
+    const fn to_u8(self) -> u8 {
+        match self {
+            Self::KubaiLayered => 0,
+            Self::KubaiDuotone => 1,
+            Self::KubaiLine => 2,
+            Self::ClassicLine => 3,
+        }
+    }
+
+    const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::KubaiDuotone,
+            2 => Self::KubaiLine,
+            3 => Self::ClassicLine,
+            _ => Self::KubaiLayered,
+        }
+    }
+}
+
+/// Reactive context provided by `Shell` so switching icon pack updates every icon live.
+#[derive(Clone, Copy)]
+pub(crate) struct IconPackContext(pub(crate) Signal<IconPackStyle>);
+
+static CURRENT_ICON_PACK: AtomicU8 = AtomicU8::new(0);
+
+/// Returns the active fallback [`IconPackStyle`] when no reactive context is mounted.
+#[must_use]
+pub(crate) fn current_icon_pack() -> IconPackStyle {
+    IconPackStyle::from_u8(CURRENT_ICON_PACK.load(Ordering::Relaxed))
+}
+
+/// Updates the active global fallback [`IconPackStyle`].
+pub(crate) fn set_current_icon_pack(style: IconPackStyle) {
+    CURRENT_ICON_PACK.store(style.to_u8(), Ordering::Relaxed);
+}
 
 /// Six selectable vector checkmark styles (`0-original`..`5-chisel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -234,6 +326,11 @@ pub(crate) enum IconKind {
     Footprints,
     AudioLines,
     CircleAlert,
+    Copy,
+    ExternalLink,
+    GitBranch,
+    Sparkles,
+    ShieldCheck,
 }
 
 impl IconKind {
@@ -263,28 +360,337 @@ impl IconKind {
     }
 }
 
-/// Renders a crisp `size_px x size_px` v3 Lucide icon (honoring the active [`TickmarkStyle`]
-/// for `Check`, `CircleCheck`, `SquareCheck`, `CalendarCheck`, and `ListChecks`).
-pub(crate) fn icon(kind: IconKind, size_px: f32, color: impl Fn() -> Hsla + 'static) -> CanvasView {
+/// Renders a crisp `size_px x size_px` UI icon honoring the active [`IconPackStyle`]
+/// (Kubai Layered by default, or Duotone / Line / Classic Line selected in Settings)
+/// and the active [`TickmarkStyle`] for tick-bearing glyphs.
+pub(crate) fn icon(kind: IconKind, size_px: f32, color: impl Fn() -> Hsla + 'static) -> AnyElement {
     icon_with_tick(kind, size_px, color, current_tickmark_style)
 }
 
-/// Renders a v3 icon using an explicit reactive [`TickmarkStyle`] closure so changes
-/// to the tickmark setting re-render check-bearing icons reactively.
+/// Renders an icon using an explicit reactive [`TickmarkStyle`] closure and the active [`IconPackStyle`].
 pub(crate) fn icon_with_tick(
     kind: IconKind,
     size_px: f32,
     color: impl Fn() -> Hsla + 'static,
     tick_style: impl Fn() -> TickmarkStyle + 'static,
-) -> CanvasView {
-    canvas(move || {
-        let col = color();
-        let tick = tick_style();
-        draw_icon(kind, size_px, col, tick, false)
+) -> AnyElement {
+    let pack_ctx = use_context::<IconPackContext>();
+    let color = Rc::new(color);
+    let tick_style = Rc::new(tick_style);
+    view()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .child(dynamic(move || {
+            let pack = pack_ctx.map_or_else(current_icon_pack, |ctx| ctx.0.get());
+            render_icon_in_pack(pack, kind, size_px, color.clone(), tick_style.clone())
+        }))
+        .into_element()
+}
+
+/// Renders a static preview of `kind` in a specific [`IconPackStyle`] (used by Settings picker cards).
+pub(crate) fn icon_preview(
+    pack: IconPackStyle,
+    kind: IconKind,
+    size_px: f32,
+    color: impl Fn() -> Hsla + 'static,
+) -> AnyElement {
+    let color = Rc::new(color);
+    let tick = Rc::new(current_tickmark_style);
+    view()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .child(render_icon_in_pack(pack, kind, size_px, color, tick))
+        .into_element()
+}
+
+fn render_icon_in_pack(
+    pack: IconPackStyle,
+    kind: IconKind,
+    size_px: f32,
+    color: Rc<dyn Fn() -> Hsla>,
+    tick_style: Rc<dyn Fn() -> TickmarkStyle>,
+) -> AnyElement {
+    // Keep custom tickmark styles authoritative for `Check` so the user's 6-style tickmark setting stays honored.
+    if pack == IconPackStyle::ClassicLine || matches!(kind, IconKind::Check) {
+        return canvas(move || {
+            let col = color();
+            let tick = tick_style();
+            draw_icon(kind, size_px, col, tick, false)
+        })
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .into_element();
+    }
+
+    match pack {
+        IconPackStyle::KubaiLayered => {
+            if let Some(src) = kubai_layered_source(kind) {
+                let c = color.clone();
+                layered_icon()
+                    .icon(src)
+                    .size(size_px)
+                    .variant(LayeredVariant::Soft)
+                    .color(move || Some(c()))
+                    .into_element()
+            } else {
+                let c = color.clone();
+                line_icon()
+                    .icon(kubai_line_source(kind))
+                    .size(size_px)
+                    .stroke_width(1.9)
+                    .color(move || Some(c()))
+                    .into_element()
+            }
+        }
+        IconPackStyle::KubaiDuotone => {
+            if let Some(src) = kubai_duotone_source(kind) {
+                let c = color.clone();
+                duotone_icon()
+                    .icon(src)
+                    .size(size_px)
+                    .color(move || Some(c()))
+                    .into_element()
+            } else {
+                let c = color.clone();
+                line_icon()
+                    .icon(kubai_line_source(kind))
+                    .size(size_px)
+                    .stroke_width(1.9)
+                    .variant(LineVariant::LineDuo)
+                    .color(move || Some(c()))
+                    .into_element()
+            }
+        }
+        IconPackStyle::KubaiLine => {
+            let c = color.clone();
+            line_icon()
+                .icon(kubai_line_source(kind))
+                .size(size_px)
+                .stroke_width(1.85)
+                .color(move || Some(c()))
+                .into_element()
+        }
+        IconPackStyle::ClassicLine => unreachable!(),
+    }
+}
+
+fn kubai_layered_source(kind: IconKind) -> Option<LayeredSource> {
+    Some(match kind {
+        IconKind::Sun => layered::sun().into(),
+        IconKind::ListChecks => layered::list_checks().into(),
+        IconKind::CalendarDays => layered::calendar_days().into(),
+        IconKind::Sprout => layered::sprout().into(),
+        IconKind::Scan => layered::scan().into(),
+        IconKind::ChartNoAxesGantt => layered::chart_gantt().into(),
+        IconKind::Timer => layered::timer().into(),
+        IconKind::Globe2 => layered::globe().into(),
+        IconKind::BellRing => layered::bell_ring().into(),
+        IconKind::ChartColumn => layered::chart_bar().into(),
+        IconKind::Settings2 => layered::settings().into(),
+        IconKind::Search => layered::search().into(),
+        IconKind::PanelLeft => layered::sidebar().into(),
+        IconKind::CircleCheck => layered::circle_check().into(),
+        IconKind::SquareCheck => layered::checkbox().into(),
+        IconKind::Circle => layered::circle().into(),
+        IconKind::Play => layered::play().into(),
+        IconKind::Pause => layered::pause().into(),
+        IconKind::Square => layered::square().into(),
+        IconKind::RotateCcw => layered::rotate_ccw().into(),
+        IconKind::Maximize2 => layered::maximize().into(),
+        IconKind::Minimize2 => layered::minimize().into(),
+        IconKind::ArrowUpRight => layered::arrow_up_right().into(),
+        IconKind::ChevronLeft => layered::chevron_left().into(),
+        IconKind::ChevronRight => layered::chevron_right().into(),
+        IconKind::ChevronDown => layered::chevron_down().into(),
+        IconKind::ChevronUp => layered::chevron_up().into(),
+        IconKind::Clock3 => layered::clock().into(),
+        IconKind::Bell => layered::bell().into(),
+        IconKind::AlarmClock => layered::alarm_clock().into(),
+        IconKind::AlarmClockPlus => layered::alarm_clock_plus().into(),
+        IconKind::Cake => layered::cake().into(),
+        IconKind::Heart => layered::heart().into(),
+        IconKind::ListTodo => layered::list_checks().into(),
+        IconKind::Info => layered::info().into(),
+        IconKind::Trash2 => layered::trash().into(),
+        IconKind::Pencil => layered::pencil().into(),
+        IconKind::Volume2 => layered::volume().into(),
+        IconKind::VolumeX => layered::volume_off().into(),
+        IconKind::SunMoon => layered::moon_star().into(),
+        IconKind::MapPin => layered::map_pin().into(),
+        IconKind::Download => layered::download().into(),
+        IconKind::LockKeyhole => layered::lock_keyhole().into(),
+        IconKind::FolderOpen => layered::folder_open().into(),
+        IconKind::CalendarPlus => layered::calendar_plus().into(),
+        IconKind::CalendarClock => layered::calendar_clock().into(),
+        IconKind::CalendarCheck => layered::calendar_check().into(),
+        IconKind::SkipForward => layered::skip_forward().into(),
+        IconKind::Moon => layered::moon().into(),
+        IconKind::FlaskConical => layered::flask().into(),
+        IconKind::BriefcaseBusiness => layered::briefcase().into(),
+        IconKind::PenLine => layered::pen().into(),
+        IconKind::Leaf => layered::leaf().into(),
+        IconKind::Folder => layered::folder().into(),
+        IconKind::Coffee => layered::coffee().into(),
+        IconKind::BookOpen => layered::book_open().into(),
+        IconKind::Video => layered::video().into(),
+        IconKind::Utensils => layered::utensils().into(),
+        IconKind::ChartSpline => layered::chart_line().into(),
+        IconKind::Footprints => layered::footprints().into(),
+        IconKind::AudioLines => layered::audio_lines().into(),
+        IconKind::CircleAlert => layered::circle_alert().into(),
+        IconKind::Copy => layered::copy().into(),
+        IconKind::ExternalLink => layered::external_link().into(),
+        IconKind::GitBranch => layered::git_branch().into(),
+        IconKind::Sparkles => layered::sparkles().into(),
+        IconKind::ShieldCheck => layered::shield().into(),
+        IconKind::Plus | IconKind::Minus | IconKind::Check | IconKind::X => return None,
     })
-    .w(px(size_px))
-    .h(px(size_px))
-    .flex_shrink(0.0)
+}
+
+fn kubai_duotone_source(kind: IconKind) -> Option<DuotoneSource> {
+    Some(match kind {
+        IconKind::Sun => duotone::sun().into(),
+        IconKind::ListChecks => duotone::list_checks().into(),
+        IconKind::CalendarDays => duotone::calendar_days().into(),
+        IconKind::Sprout => duotone::sprout().into(),
+        IconKind::ChartNoAxesGantt => duotone::chart_gantt().into(),
+        IconKind::Timer => duotone::timer().into(),
+        IconKind::Globe2 => duotone::globe().into(),
+        IconKind::BellRing => duotone::bell_ring().into(),
+        IconKind::ChartColumn => duotone::chart_bar().into(),
+        IconKind::Settings2 => duotone::settings().into(),
+        IconKind::Search => duotone::search().into(),
+        IconKind::PanelLeft => duotone::sidebar().into(),
+        IconKind::CircleCheck => duotone::circle_check().into(),
+        IconKind::SquareCheck => duotone::checkbox().into(),
+        IconKind::Play => duotone::play().into(),
+        IconKind::Pause => duotone::pause().into(),
+        IconKind::RotateCcw => duotone::rotate_ccw().into(),
+        IconKind::Maximize2 => duotone::maximize().into(),
+        IconKind::Minimize2 => duotone::minimize().into(),
+        IconKind::Clock3 => duotone::clock().into(),
+        IconKind::Bell => duotone::bell().into(),
+        IconKind::AlarmClock | IconKind::AlarmClockPlus => duotone::alarm_clock().into(),
+        IconKind::Cake => duotone::cake().into(),
+        IconKind::Heart => duotone::heart().into(),
+        IconKind::ListTodo => duotone::list_checks().into(),
+        IconKind::Info => duotone::info().into(),
+        IconKind::Trash2 => duotone::trash().into(),
+        IconKind::Pencil => duotone::pencil().into(),
+        IconKind::Volume2 => duotone::volume().into(),
+        IconKind::VolumeX => duotone::volume_x().into(),
+        IconKind::SunMoon => duotone::moon_star().into(),
+        IconKind::MapPin => duotone::map_pin().into(),
+        IconKind::Download => duotone::download().into(),
+        IconKind::LockKeyhole => duotone::lock_keyhole().into(),
+        IconKind::FolderOpen => duotone::folder_open().into(),
+        IconKind::CalendarPlus => duotone::calendar_plus().into(),
+        IconKind::CalendarClock => duotone::calendar_clock().into(),
+        IconKind::CalendarCheck => duotone::calendar_check().into(),
+        IconKind::SkipForward => duotone::skip_forward().into(),
+        IconKind::Moon => duotone::moon().into(),
+        IconKind::FlaskConical => duotone::flask().into(),
+        IconKind::BriefcaseBusiness => duotone::briefcase().into(),
+        IconKind::PenLine => duotone::pen().into(),
+        IconKind::Leaf => duotone::leaf().into(),
+        IconKind::Folder => duotone::folder().into(),
+        IconKind::Coffee => duotone::coffee().into(),
+        IconKind::BookOpen => duotone::book_open().into(),
+        IconKind::Video => duotone::video().into(),
+        IconKind::Utensils => duotone::utensils().into(),
+        IconKind::ChartSpline => duotone::chart_line().into(),
+        IconKind::AudioLines => duotone::audio_lines().into(),
+        IconKind::CircleAlert => duotone::circle_alert().into(),
+        IconKind::Copy => duotone::copy().into(),
+        IconKind::ExternalLink => duotone::external_link().into(),
+        IconKind::GitBranch => duotone::git_branch().into(),
+        IconKind::Sparkles => duotone::sparkles().into(),
+        IconKind::ShieldCheck => duotone::shield().into(),
+        _ => return None,
+    })
+}
+
+fn kubai_line_source(kind: IconKind) -> LineSource {
+    match kind {
+        IconKind::Sun => line::sun().into(),
+        IconKind::ListChecks => line::list_checks().into(),
+        IconKind::CalendarDays => line::calendar_days().into(),
+        IconKind::Sprout => line::sprout().into(),
+        IconKind::Scan => line::scan().into(),
+        IconKind::ChartNoAxesGantt => line::chart_gantt().into(),
+        IconKind::Timer => line::timer().into(),
+        IconKind::Globe2 => line::globe().into(),
+        IconKind::BellRing => line::bell_ring().into(),
+        IconKind::ChartColumn => line::chart_bar().into(),
+        IconKind::Settings2 => line::settings().into(),
+        IconKind::Search => line::search().into(),
+        IconKind::PanelLeft => line::panel_left_close().into(),
+        IconKind::Plus => line::plus().into(),
+        IconKind::Minus => line::minus().into(),
+        IconKind::Check => line::check().into(),
+        IconKind::CircleCheck => line::circle_check().into(),
+        IconKind::SquareCheck => line::checkbox().into(),
+        IconKind::Circle => line::circle().into(),
+        IconKind::Play => line::play().into(),
+        IconKind::Pause => line::pause().into(),
+        IconKind::Square => line::square().into(),
+        IconKind::RotateCcw => line::rotate_ccw().into(),
+        IconKind::Maximize2 => line::maximize().into(),
+        IconKind::Minimize2 => line::minimize().into(),
+        IconKind::ArrowUpRight => line::arrow_up_right().into(),
+        IconKind::ChevronLeft => line::chevron_left().into(),
+        IconKind::ChevronRight => line::chevron_right().into(),
+        IconKind::ChevronDown => line::chevron_down().into(),
+        IconKind::ChevronUp => line::chevron_up().into(),
+        IconKind::Clock3 => line::clock().into(),
+        IconKind::Bell => line::bell().into(),
+        IconKind::AlarmClock => line::alarm_clock().into(),
+        IconKind::AlarmClockPlus => line::alarm_clock_plus().into(),
+        IconKind::Cake => line::cake().into(),
+        IconKind::Heart => line::heart().into(),
+        IconKind::ListTodo => line::list_checks().into(),
+        IconKind::Info => line::info().into(),
+        IconKind::X => line::x().into(),
+        IconKind::Trash2 => line::trash().into(),
+        IconKind::Pencil => line::pencil().into(),
+        IconKind::Volume2 => line::volume_2().into(),
+        IconKind::VolumeX => line::volume_x().into(),
+        IconKind::SunMoon => line::sun_moon().into(),
+        IconKind::MapPin => line::map_pin().into(),
+        IconKind::Download => line::download().into(),
+        IconKind::LockKeyhole => line::lock_keyhole().into(),
+        IconKind::FolderOpen => line::folder_open().into(),
+        IconKind::CalendarPlus => line::calendar_plus().into(),
+        IconKind::CalendarClock => line::calendar_clock().into(),
+        IconKind::CalendarCheck => line::calendar_check().into(),
+        IconKind::SkipForward => line::skip_forward().into(),
+        IconKind::Moon => line::moon().into(),
+        IconKind::FlaskConical => line::flask().into(),
+        IconKind::BriefcaseBusiness => line::briefcase().into(),
+        IconKind::PenLine => line::pen().into(),
+        IconKind::Leaf => line::leaf().into(),
+        IconKind::Folder => line::folder().into(),
+        IconKind::Coffee => line::coffee().into(),
+        IconKind::BookOpen => line::book_open().into(),
+        IconKind::Video => line::video().into(),
+        IconKind::Utensils => line::utensils().into(),
+        IconKind::ChartSpline => line::chart_line().into(),
+        IconKind::Footprints => line::footprints().into(),
+        IconKind::AudioLines => line::audio_lines().into(),
+        IconKind::CircleAlert => line::circle_alert().into(),
+        IconKind::Copy => line::copy().into(),
+        IconKind::ExternalLink => line::external_link().into(),
+        IconKind::GitBranch => line::git_branch().into(),
+        IconKind::Sparkles => line::sparkles().into(),
+        IconKind::ShieldCheck => line::shield().into(),
+    }
 }
 
 /// Renders a solid filled `Play` triangle icon.
@@ -1213,5 +1619,38 @@ fn draw_icon(
             let p = stroke_line(p, 12.0, 8.0, 12.0, 12.0);
             stroke_line(p, 12.0, 16.0, 12.01, 16.0)
         }
+        IconKind::Copy => {
+            let p = stroke_rect(p, 8.0, 8.0, 14.0, 14.0, 2.0);
+            p.stroke_svg("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")
+        }
+        IconKind::ExternalLink => stroke_paths(
+            p,
+            &[
+                "M15 3h6v6",
+                "M10 14 21 3",
+                "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+            ],
+        ),
+        IconKind::GitBranch => {
+            let p = stroke_line(p, 6.0, 3.0, 6.0, 15.0);
+            let p = stroke_circle(p, 18.0, 6.0, 3.0);
+            let p = stroke_circle(p, 6.0, 18.0, 3.0);
+            p.stroke_svg("M18 9a9 9 0 0 1-9 9")
+        }
+        IconKind::Sparkles => stroke_paths(
+            p,
+            &[
+                "M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z",
+                "M20 3v4",
+                "M22 5h-4",
+            ],
+        ),
+        IconKind::ShieldCheck => stroke_paths(
+            p,
+            &[
+                "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+                "m9 12 2 2 4-4",
+            ],
+        ),
     }
 }

@@ -593,7 +593,10 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
     app.wait_for("Source: abelokoj/EcclesiaTimePlanner")?;
     app.press("label:Notify")?;
     app.press("Check for updates")?;
-    app.wait_for("You are up to date (v0.1.0).")?;
+    app.wait_for(&format!(
+        "You are up to date (v{}).",
+        env!("CARGO_PKG_VERSION")
+    ))?;
 
     // 5. Clear sample data and Restore demo workspace cleanly.
     app.press("Clear sample data")?;
@@ -609,5 +612,42 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
     // Verify Today demo data is back.
     app.press("label:Today")?;
     app.wait_for("Literature review")?;
+    Ok(())
+}
+
+#[test]
+fn about_page_kubai_icon_styles_and_update_dialogs() -> Result<(), String> {
+    let mut app = start_desktop();
+    let gone_timeout = Duration::from_secs(2);
+    app.wait_for("Schedule")?;
+
+    // 1. Settings: verify Kubai Layered is default and switching to Duotone / Line / Classic Line works live.
+    app.press("label:Settings")?;
+    app.wait_for("Icon style")?;
+    app.wait_for("Kubai Layered")?;
+    app.press("label:Icon style Kubai Duotone")?;
+    app.press("label:Icon style Kubai Line")?;
+    app.press("label:Icon style Classic Line")?;
+    app.press("label:Icon style Kubai Layered")?;
+
+    // 2. About page: verify Argus-inspired Hero, Diagnostics, Link cards, What's new, and Check for updates.
+    app.press("label:About")?;
+    app.wait_for("Ecclesia Time Planner")?;
+    app.wait_for("Build & Diagnostics")?;
+    app.wait_for("Source Repository")?;
+    app.wait_for("Built With")?;
+
+    // Open What's new dialog and close it cleanly.
+    app.press("What's new")?;
+    app.wait_for("Kubai Icons as Default")?;
+    app.press("Done")?;
+    app.wait_for_gone("Kubai Icons as Default", gone_timeout)?;
+
+    // Check for updates from About reports up-to-date cleanly in ephemeral tests.
+    app.press("Check for updates")?;
+    app.wait_for(&format!(
+        "You are running the latest version (v{}).",
+        env!("CARGO_PKG_VERSION")
+    ))?;
     Ok(())
 }

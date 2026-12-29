@@ -28,7 +28,7 @@ use crate::state::{
 use crate::ui::{
     controls::{
         count_pill, icon_button, inline_unit_input, numeric_input, primary_button,
-        segmented_control, subtle_button, text_input,
+        segmented_control, subtle_button, text_input, ui_progress, ui_spinner,
     },
     icons::{
         IconKind, PROJECT_ICON_CATEGORIES, PROJECT_ICON_CHOICES, TickmarkStyle, icon, project_icon,
@@ -36,6 +36,7 @@ use crate::ui::{
     },
     theme::{ProjectTone, ThemeId, format_hex_color, parse_hex_color, radius},
 };
+use crate::updater::{AppUpdateStatus, CURRENT_VERSION, RELEASES_PAGE_URL, format_bytes};
 
 fn dialog_shell(
     store: AppStore,
@@ -4729,6 +4730,374 @@ fn render_import_encrypted_dialog(store: AppStore) -> AnyElement {
     dialog_shell(store, "Open encrypted copy", body).into_element()
 }
 
+fn render_update_release_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let body = view().w_full().gap(px(14.0)).child(dynamic(move || {
+        match store.update_status.get() {
+            AppUpdateStatus::Checking => view()
+                .w_full()
+                .py(px(12.0))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(ui_spinner(
+                    nsh_ui::Size::Md,
+                    "Checking for software updates",
+                ))
+                .child(
+                    text("Checking GitHub Releases for a newer version...")
+                        .text_size(px(13.5))
+                        .text_color(move || theme.get().palette().text),
+                )
+                .into_element(),
+            AppUpdateStatus::Available(info) => {
+                let ver = info.version.clone();
+                let ver_skip = ver.clone();
+                let notes = info.notes.clone().unwrap_or_else(|| {
+                    "Includes desktop stability, performance, and UI improvements.".to_owned()
+                });
+                let size_meta = info
+                    .size
+                    .map(|b| format!(" | {}", format_bytes(b)))
+                    .unwrap_or_default();
+                let can_install = info.can_install;
+                let info_dl = info.clone();
+                let release_url = info.url.clone();
+                view()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(
+                        text(format!("v{CURRENT_VERSION} -> v{ver}{size_meta}"))
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().accent),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .max_h(px(180.0))
+                            .p(px(12.0))
+                            .rounded(px(radius::CONTROL))
+                            .bg(move || theme.get().palette().base)
+                            .border_1()
+                            .border_color(move || theme.get().palette().line)
+                            .child(
+                                scroll().w_full().max_h(px(156.0)).scrollbar(true).child(
+                                    text(notes)
+                                        .text_size(px(13.0))
+                                        .text_color(move || theme.get().palette().text),
+                                ),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .pt(px(4.0))
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(subtle_button(
+                                theme,
+                                None,
+                                "Skip this version",
+                                true,
+                                move || store.dismiss_update_version(ver_skip.clone()),
+                            ))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(subtle_button(
+                                        theme,
+                                        Some(IconKind::ExternalLink),
+                                        "Release page",
+                                        true,
+                                        move || {
+                                            store.open_update_release_page(Some(RELEASES_PAGE_URL))
+                                        },
+                                    ))
+                                    .child(if can_install {
+                                        primary_button(
+                                            theme,
+                                            Some(IconKind::Download),
+                                            "Download update",
+                                            move || {
+                                                store.download_available_update(info_dl.clone())
+                                            },
+                                        )
+                                        .into_element()
+                                    } else {
+                                        let url_open = release_url.clone();
+                                        primary_button(
+                                            theme,
+                                            Some(IconKind::Download),
+                                            "Download from GitHub",
+                                            move || store.open_update_release_page(Some(&url_open)),
+                                        )
+                                        .into_element()
+                                    }),
+                            ),
+                    )
+                    .into_element()
+            }
+            AppUpdateStatus::Downloading {
+                info,
+                received,
+                total,
+            } => {
+                let ratio = total
+                    .filter(|&t| t > 0)
+                    .map_or(0.0, |t| ((received as f32) / (t as f32)).clamp(0.0, 1.0));
+                let progress_label = match total {
+                    Some(t) if t > 0 => format!(
+                        "Downloading v{}: {} of {} ({:.0}%)",
+                        info.version,
+                        format_bytes(received),
+                        format_bytes(t),
+                        ratio * 100.0
+                    ),
+                    _ => format!("Downloading v{}: {}", info.version, format_bytes(received)),
+                };
+                view()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(
+                        text(progress_label)
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .tabular_nums()
+                            .text_color(move || theme.get().palette().ink),
+                    )
+                    .child(ui_progress(ratio, "Software update download progress"))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .justify_end()
+                            .child(subtle_button(theme, None, "Cancel download", true, move || {
+                                store.cancel_update_download();
+                            })),
+                    )
+                    .into_element()
+            }
+            AppUpdateStatus::ReadyToInstall { info } => {
+                let ver = info.version.clone();
+                let ver_quit = ver.clone();
+                view()
+                    .w_full()
+                    .gap(px(12.0))
+                    .child(
+                        text(format!(
+                            "Update v{ver} is verified (SHA-256) and ready to install."
+                        ))
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().green),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(subtle_button(theme, None, "Install on quit", true, move || {
+                                store.install_update_on_quit(ver_quit.clone());
+                                store.close_dialog();
+                            }))
+                            .child(primary_button(
+                                theme,
+                                Some(IconKind::Check),
+                                "Install & relaunch",
+                                move || store.install_update_and_relaunch(),
+                            )),
+                    )
+                    .into_element()
+            }
+            AppUpdateStatus::UpToDate { version } => view()
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    text(format!("You are up to date (v{version})."))
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme.get().palette().green),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .child(subtle_button(theme, None, "Close", true, move || {
+                            store.close_dialog();
+                        })),
+                )
+                .into_element(),
+            AppUpdateStatus::ScheduledOnQuit { version } => view()
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    text(format!(
+                        "Update v{version} is staged and will finish when you close the app."
+                    ))
+                    .text_size(px(13.5))
+                    .text_color(move || theme.get().palette().text),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(subtle_button(theme, None, "Close", true, move || {
+                            store.close_dialog();
+                        }))
+                        .child(primary_button(
+                            theme,
+                            Some(IconKind::Check),
+                            "Install & relaunch now",
+                            move || store.install_update_and_relaunch(),
+                        )),
+                )
+                .into_element(),
+            AppUpdateStatus::Error(msg) => view()
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    text(msg)
+                        .text_size(px(13.0))
+                        .text_color(move || theme.get().palette().accent),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(subtle_button(
+                            theme,
+                            Some(IconKind::ExternalLink),
+                            "GitHub Releases",
+                            true,
+                            move || store.open_update_release_page(Some(RELEASES_PAGE_URL)),
+                        ))
+                        .child(primary_button(
+                            theme,
+                            Some(IconKind::Download),
+                            "Try again",
+                            move || store.check_for_updates(),
+                        )),
+                )
+                .into_element(),
+            AppUpdateStatus::Idle => view()
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    text("Check GitHub Releases for a newer desktop version of Ecclesia Time Planner.")
+                        .text_size(px(13.5))
+                        .text_color(move || theme.get().palette().text),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .child(primary_button(
+                            theme,
+                            Some(IconKind::Download),
+                            "Check for updates",
+                            move || store.check_for_updates(),
+                        )),
+                )
+                .into_element(),
+        }
+    }));
+
+    dialog_shell(store, "Software update", body).into_element()
+}
+
+fn render_whats_new_dialog(store: AppStore) -> AnyElement {
+    let theme = store.theme;
+    let highlights = [
+        (
+            "Native Shell 0.11.1 & nsh-ui Polish",
+            "Unified semantic tokens, concentric corners, tactile press states, progress bars, spinners, and keyboard caps across all 10 themes.",
+        ),
+        (
+            "Kubai Icons as Default",
+            "Layered, Duotone, and Line vector icons with hover motion are now default, with the original Classic Line icon style preserved in Settings.",
+        ),
+        (
+            "Dedicated About Page & In-App Updater",
+            "Check GitHub Releases directly from About or Settings, skip releases per version, inspect sanitized diagnostics, and update in place.",
+        ),
+        (
+            "Offline-First Encrypted Vault",
+            "All tasks, habits, reminders, focus logs, and world clock pins stay encrypted locally with Argon2id + XChaCha20-Poly1305.",
+        ),
+    ];
+
+    let mut list = view().w_full().gap(px(10.0));
+    for (title, detail) in highlights {
+        list = list.child(
+            view()
+                .w_full()
+                .p(px(12.0))
+                .rounded(px(radius::CONTROL))
+                .bg(move || theme.get().palette().base)
+                .border_1()
+                .border_color(move || theme.get().palette().line)
+                .gap(px(3.0))
+                .child(
+                    text(title)
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme.get().palette().ink),
+                )
+                .child(
+                    text(detail)
+                        .text_size(px(12.5))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+    }
+
+    let body = view()
+        .w_full()
+        .gap(px(14.0))
+        .child(
+            text(format!("Highlights in v{CURRENT_VERSION}"))
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme.get().palette().muted),
+        )
+        .child(list)
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .gap(px(8.0))
+                .child(subtle_button(
+                    theme,
+                    Some(IconKind::ExternalLink),
+                    "Full changelog",
+                    true,
+                    move || store.open_update_release_page(Some(RELEASES_PAGE_URL)),
+                ))
+                .child(primary_button(theme, None, "Done", move || {
+                    store.close_dialog();
+                })),
+        );
+
+    dialog_shell(store, "What's new", body).into_element()
+}
+
 /// Renders the active modal dialog content inside the shell's centered modal host.
 pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
     let Some(kind) = store.dialog.get() else {
@@ -4793,5 +5162,7 @@ pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
         ),
         DialogKind::ExportEncrypted => render_export_encrypted_dialog(store),
         DialogKind::ImportEncrypted => render_import_encrypted_dialog(store),
+        DialogKind::UpdateRelease => render_update_release_dialog(store),
+        DialogKind::WhatsNew => render_whats_new_dialog(store),
     }
 }

@@ -27,6 +27,20 @@ pub(crate) const UPDATE_GITHUB_REPO: &str = "abelokoj/EcclesiaTimePlanner";
 pub(crate) const RELEASES_PAGE_URL: &str =
     "https://github.com/abelokoj/EcclesiaTimePlanner/releases/latest";
 
+/// Canonical GitHub repository URL shown on the About page.
+pub(crate) const REPOSITORY_URL: &str = "https://github.com/abelokoj/EcclesiaTimePlanner";
+
+/// GitHub Issues URL shown on the About page.
+pub(crate) const ISSUES_URL: &str = "https://github.com/abelokoj/EcclesiaTimePlanner/issues";
+
+/// GitHub Discussions URL shown on the About page.
+pub(crate) const DISCUSSIONS_URL: &str =
+    "https://github.com/abelokoj/EcclesiaTimePlanner/discussions";
+
+/// GitHub API endpoint used as a fallback if a published release lacks `latest.json`.
+const GITHUB_LATEST_API_URL: &str =
+    "https://api.github.com/repos/abelokoj/EcclesiaTimePlanner/releases/latest";
+
 /// Optional Ed25519 public key (base64, from `nsh keygen`) that locks manifests to signed releases.
 pub(crate) const UPDATE_PUBLIC_KEY: Option<&str> = None;
 
@@ -249,34 +263,154 @@ pub(crate) fn spawn_check_for_update(quiet: bool) {
     });
 }
 
+/// Returns `true` when `candidate` is strictly newer than `current` (semver `major.minor.patch`).
+#[must_use]
+pub(crate) fn is_newer_version(current: &str, candidate: &str) -> bool {
+    let parse = |raw: &str| -> Option<(u64, u64, u64)> {
+        let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+        let core = trimmed.split(['-', '+']).next()?;
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().unwrap_or("0").parse().ok()?;
+        let patch = parts.next().unwrap_or("0").parse().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(current), parse(candidate)) {
+        (Some(cur), Some(cand)) => cand > cur,
+        _ => false,
+    }
+}
+
+/// Argus-inspired once-per-version update announcement filter.
+///
+/// Returns `Some(version)` when an available or ready update has not yet been
+/// announced in this session and was not dismissed by the user.
+#[must_use]
+pub(crate) fn should_announce_update(
+    status: &AppUpdateStatus,
+    announced_version: Option<&str>,
+    dismissed_version: Option<&str>,
+) -> Option<String> {
+    let version = match status {
+        AppUpdateStatus::Available(info) | AppUpdateStatus::ReadyToInstall { info } => {
+            info.version.as_str()
+        }
+        _ => return None,
+    };
+    if version.is_empty()
+        || announced_version == Some(version)
+        || dismissed_version == Some(version)
+    {
+        return None;
+    }
+    Some(version.to_owned())
+}
+
 fn check_for_update_blocking() -> Result<Option<UpdateInfo>, String> {
     let cfg = updater_config();
     cfg.validate()
         .map_err(|e| format!("Updater configuration invalid: {e}"))?;
     let agent = http_agent();
     let manifest_url = cfg.manifest_url();
-    let manifest_bytes = fetch_bytes(&agent, &manifest_url)?;
-    let sig_bytes = match cfg.signature_url() {
-        Some(sig_url) => Some(fetch_bytes(&agent, &sig_url)?),
-        None => None,
-    };
-    let platform = nsh_updater::platform();
-    let available = cfg
-        .check(&manifest_bytes, sig_bytes.as_deref(), &platform)
-        .map_err(|e| format!("Update verification failed: {e}"))?;
-    let Some(avail) = available else {
+    match fetch_bytes(&agent, &manifest_url) {
+        Ok(manifest_bytes) => {
+            let sig_bytes = match cfg.signature_url() {
+                Some(sig_url) => Some(fetch_bytes(&agent, &sig_url)?),
+                None => None,
+            };
+            let platform = nsh_updater::platform();
+            let available = cfg
+                .check(&manifest_bytes, sig_bytes.as_deref(), &platform)
+                .map_err(|e| format!("Update verification failed: {e}"))?;
+            let Some(avail) = available else {
+                return Ok(None);
+            };
+            let can_install = avail.sha256.is_some()
+                && current_installation().is_some_and(|inst| inst.can_install());
+            Ok(Some(UpdateInfo {
+                version: avail.version,
+                notes: avail.notes,
+                url: avail.url,
+                sha256: avail.sha256,
+                size: avail.size,
+                can_install,
+            }))
+        }
+        Err(manifest_err) => {
+            // Fallback to GitHub Releases API when `latest.json` is not yet uploaded on the release.
+            match check_github_releases_api_fallback(&agent) {
+                Ok(found) => Ok(found),
+                Err(_) => Err(manifest_err),
+            }
+        }
+    }
+}
+
+fn check_github_releases_api_fallback(agent: &ureq::Agent) -> Result<Option<UpdateInfo>, String> {
+    let bytes = fetch_bytes(agent, GITHUB_LATEST_API_URL)?;
+    parse_github_release_json(&bytes, CURRENT_VERSION)
+}
+
+fn parse_github_release_json(
+    bytes: &[u8],
+    current_version: &str,
+) -> Result<Option<UpdateInfo>, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let version = tag.trim_start_matches(['v', 'V']);
+    if version.is_empty() || !is_newer_version(current_version, version) {
         return Ok(None);
-    };
-    let can_install =
-        avail.sha256.is_some() && current_installation().is_some_and(|inst| inst.can_install());
+    }
+    let notes = value
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let html_url = value
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(RELEASES_PAGE_URL)
+        .to_owned();
+    let (asset_url, asset_size) = select_platform_asset(&value).unwrap_or((html_url, None));
     Ok(Some(UpdateInfo {
-        version: avail.version,
-        notes: avail.notes,
-        url: avail.url,
-        sha256: avail.sha256,
-        size: avail.size,
-        can_install,
+        version: version.to_owned(),
+        notes,
+        url: asset_url,
+        sha256: None,
+        size: asset_size,
+        can_install: false,
     }))
+}
+
+fn select_platform_asset(release: &serde_json::Value) -> Option<(String, Option<u64>)> {
+    let assets = release.get("assets")?.as_array()?;
+    let preferred_ext = if cfg!(target_os = "windows") {
+        ".msi"
+    } else if cfg!(target_os = "macos") {
+        ".dmg"
+    } else {
+        ".deb"
+    };
+    for asset in assets {
+        let name = asset
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if name.to_ascii_lowercase().ends_with(preferred_ext)
+            && let Some(url) = asset
+                .get("browser_download_url")
+                .and_then(serde_json::Value::as_str)
+        {
+            let size = asset.get("size").and_then(serde_json::Value::as_u64);
+            return Some((url.to_owned(), size));
+        }
+    }
+    None
 }
 
 /// Cancels an in-progress update download, if one is running.
@@ -514,5 +648,54 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(64_000), "64 KB");
         assert_eq!(format_bytes(19_250_000), "19.2 MB");
+    }
+
+    #[test]
+    fn semver_and_once_per_version_announcement_rules() {
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(!is_newer_version("0.1.0", "0.1.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+
+        let info = UpdateInfo {
+            version: "0.2.0".to_owned(),
+            notes: Some("Polish and fixes".to_owned()),
+            url: RELEASES_PAGE_URL.to_owned(),
+            sha256: None,
+            size: None,
+            can_install: false,
+        };
+        let status = AppUpdateStatus::Available(info);
+        assert_eq!(
+            should_announce_update(&status, None, None),
+            Some("0.2.0".to_owned())
+        );
+        assert_eq!(should_announce_update(&status, Some("0.2.0"), None), None);
+        assert_eq!(should_announce_update(&status, None, Some("0.2.0")), None);
+        assert_eq!(
+            should_announce_update(&status, Some("0.1.5"), Some("0.1.5")),
+            Some("0.2.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn github_release_api_fallback_detects_newer_version() {
+        let payload = br#"{
+            "tag_name": "v0.2.0",
+            "body": "Added nsh-ui polish and About page.",
+            "html_url": "https://github.com/abelokoj/EcclesiaTimePlanner/releases/tag/v0.2.0",
+            "assets": []
+        }"#;
+        let found = parse_github_release_json(payload, "0.1.0")
+            .expect("json parses")
+            .expect("newer version found");
+        assert_eq!(found.version, "0.2.0");
+        assert_eq!(
+            found.notes.as_deref(),
+            Some("Added nsh-ui polish and About page.")
+        );
+
+        let same = parse_github_release_json(payload, "0.2.0").expect("json parses");
+        assert!(same.is_none());
     }
 }

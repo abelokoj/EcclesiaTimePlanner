@@ -28,16 +28,18 @@ use crate::persistence::{
     V3_SCHEMA_VERSION, V3WorkspaceSnapshot, clear_workspace_snapshot, is_ephemeral_test_process,
     load_workspace_snapshot, save_workspace_snapshot,
 };
-use crate::ui::icons::{IconKind, TickmarkStyle, set_current_tickmark_style};
+use crate::ui::icons::{
+    IconKind, IconPackStyle, TickmarkStyle, set_current_icon_pack, set_current_tickmark_style,
+};
 use crate::ui::theme::{ProjectTone, ThemeId};
 use crate::updater::{
     AppUpdateStatus, RELEASES_PAGE_URL, UpdateInfo, apply_install_and_relaunch,
     cancel_download as cancel_updater_download, cleanup_leftovers_on_startup,
-    poll_status as poll_updater_status, schedule_install_on_quit, spawn_check_for_update,
-    spawn_download_update,
+    poll_status as poll_updater_status, schedule_install_on_quit, should_announce_update,
+    spawn_check_for_update, spawn_download_update,
 };
 
-/// All 11 top-level navigation sections in the application sidebar.
+/// All 12 top-level navigation sections in the application sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum NavSection {
     #[default]
@@ -52,12 +54,13 @@ pub(crate) enum NavSection {
     Reminders,
     Reports,
     Settings,
+    About,
 }
 
 impl NavSection {
-    /// Returns all 11 navigation sections in sidebar order.
+    /// Returns all 12 navigation sections in sidebar order.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 11] {
+    pub(crate) const fn all() -> [Self; 12] {
         [
             Self::Today,
             Self::Tasks,
@@ -70,6 +73,7 @@ impl NavSection {
             Self::Reminders,
             Self::Reports,
             Self::Settings,
+            Self::About,
         ]
     }
 
@@ -107,6 +111,7 @@ impl NavSection {
             Self::Reminders => "Reminders",
             Self::Reports => "Reports",
             Self::Settings => "Settings",
+            Self::About => "About",
         }
     }
 
@@ -125,6 +130,7 @@ impl NavSection {
             Self::Reminders => IconKind::BellRing,
             Self::Reports => IconKind::ChartColumn,
             Self::Settings => IconKind::Settings2,
+            Self::About => IconKind::Info,
         }
     }
 }
@@ -1148,6 +1154,10 @@ pub(crate) struct Settings {
     pub(crate) microsecond_digits: u8,
     #[serde(default)]
     pub(crate) auto_check_updates: bool,
+    #[serde(default)]
+    pub(crate) icon_pack_style: IconPackStyle,
+    #[serde(default)]
+    pub(crate) dismissed_update_version: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -1193,6 +1203,8 @@ impl Default for Settings {
             show_dial_hands: false,
             microsecond_digits: 2,
             auto_check_updates: false,
+            icon_pack_style: IconPackStyle::default(),
+            dismissed_update_version: None,
         }
     }
 }
@@ -1304,6 +1316,8 @@ pub(crate) enum DialogKind {
     },
     ExportEncrypted,
     ImportEncrypted,
+    UpdateRelease,
+    WhatsNew,
 }
 
 /// Bottom floating snackbar notification state.
@@ -1359,6 +1373,7 @@ pub(crate) struct AppStore {
     pub(crate) settings: Signal<Settings>,
     pub(crate) theme: Signal<ThemeId>,
     pub(crate) tickmark_style: Signal<TickmarkStyle>,
+    pub(crate) icon_pack_style: Signal<IconPackStyle>,
     pub(crate) active_scene: Signal<FocusSceneId>,
     pub(crate) scene_last_swap_ms: Signal<i64>,
     pub(crate) dialog: Signal<Option<DialogKind>>,
@@ -1369,6 +1384,8 @@ pub(crate) struct AppStore {
     pub(crate) app_icon_status: Signal<Option<String>>,
     pub(crate) extended_atlas: Signal<ExtendedAtlasStatus>,
     pub(crate) update_status: Signal<AppUpdateStatus>,
+    pub(crate) announced_update_version: Signal<Option<String>>,
+    pub(crate) manual_update_check_pending: Signal<bool>,
 }
 
 static ATLAS_DOWNLOAD_PROGRESS: Mutex<Option<ExtendedAtlasStatus>> = Mutex::new(None);
@@ -1399,10 +1416,12 @@ impl AppStore {
             }
         }
         set_current_tickmark_style(snap.settings.tickmark_style);
+        set_current_icon_pack(snap.settings.icon_pack_style);
 
         let month_anchor = format!("{}-01", &today[..7]);
         let theme = snap.settings.theme;
         let tick = snap.settings.tickmark_style;
+        let icon_pack = snap.settings.icon_pack_style;
         let initial_scene = snap.settings.focus_scene;
 
         let initial_atlas = if !is_ephemeral_test_process() && is_part1_loaded() {
@@ -1447,6 +1466,7 @@ impl AppStore {
             settings: signal(snap.settings),
             theme: signal(theme),
             tickmark_style: signal(tick),
+            icon_pack_style: signal(icon_pack),
             active_scene: signal(initial_scene),
             scene_last_swap_ms: signal(now),
             dialog: signal(None),
@@ -1457,6 +1477,8 @@ impl AppStore {
             app_icon_status: signal(None),
             extended_atlas: signal(initial_atlas),
             update_status: signal(AppUpdateStatus::Idle),
+            announced_update_version: signal(None),
+            manual_update_check_pending: signal(false),
         }
     }
 
@@ -1495,8 +1517,10 @@ impl AppStore {
     /// Replaces workspace state with `snap` (used by Undo, Restore Demo, and Import Encrypted Copy).
     pub(crate) fn restore_snapshot(&self, snap: V3WorkspaceSnapshot) {
         set_current_tickmark_style(snap.settings.tickmark_style);
+        set_current_icon_pack(snap.settings.icon_pack_style);
         self.theme.set(snap.settings.theme);
         self.tickmark_style.set(snap.settings.tickmark_style);
+        self.icon_pack_style.set(snap.settings.icon_pack_style);
         self.active_scene.set(snap.settings.focus_scene);
         self.scene_last_swap_ms.set(self.now_ms.get_untracked());
         self.settings.set(snap.settings);
@@ -1758,20 +1782,53 @@ impl AppStore {
         self.save_workspace();
     }
 
+    /// Switches the active UI icon pack (`KubaiLayered` default, `KubaiDuotone`, `KubaiLine`, or `ClassicLine`).
+    pub(crate) fn set_icon_pack_style(&self, style: IconPackStyle) {
+        set_current_icon_pack(style);
+        self.icon_pack_style.set(style);
+        self.settings.update(|s| s.icon_pack_style = style);
+        self.save_workspace();
+    }
+
     /// Toggles whether the app checks GitHub Releases for updates automatically on startup.
     pub(crate) fn set_auto_check_updates(&self, enabled: bool) {
         self.settings.update(|s| s.auto_check_updates = enabled);
         self.save_workspace();
     }
 
+    /// Dismisses update banner reminders for `version` until a newer release arrives.
+    pub(crate) fn dismiss_update_version(&self, version: String) {
+        self.settings
+            .update(|s| s.dismissed_update_version = Some(version.clone()));
+        self.announced_update_version.set(Some(version));
+        self.close_dialog();
+        self.save_workspace();
+        self.notify("Update reminder dismissed for this version", false);
+    }
+
     /// Manually checks GitHub Releases for a newer desktop version.
+    /// If a release is already offered or ready, opens the dedicated Update dialog immediately.
     pub(crate) fn check_for_updates(&self) {
+        if matches!(
+            self.update_status.get_untracked(),
+            AppUpdateStatus::Available(_)
+                | AppUpdateStatus::Downloading { .. }
+                | AppUpdateStatus::ReadyToInstall { .. }
+        ) {
+            self.open_dialog(DialogKind::UpdateRelease);
+            return;
+        }
         if is_ephemeral_test_process() {
             self.update_status.set(AppUpdateStatus::UpToDate {
                 version: crate::updater::CURRENT_VERSION.to_owned(),
             });
+            self.notify(
+                format!("You are up to date (v{})", crate::updater::CURRENT_VERSION),
+                false,
+            );
             return;
         }
+        self.manual_update_check_pending.set(true);
         spawn_check_for_update(false);
     }
 
@@ -3132,11 +3189,30 @@ impl AppStore {
 
         // Sync background software update check / download progress onto the reactive UI thread
         if let Some(status) = poll_updater_status() {
+            let manual_pending = self.manual_update_check_pending.get_untracked();
+            let announced = self.announced_update_version.get_untracked();
+            let dismissed = self
+                .settings
+                .with_untracked(|s| s.dismissed_update_version.clone());
+
             match &status {
                 AppUpdateStatus::Available(info) => {
-                    self.notify(format!("Update v{} available", info.version), false);
+                    if manual_pending {
+                        self.manual_update_check_pending.set(false);
+                        self.announced_update_version
+                            .set(Some(info.version.clone()));
+                        self.open_dialog(DialogKind::UpdateRelease);
+                    } else if let Some(ver) =
+                        should_announce_update(&status, announced.as_deref(), dismissed.as_deref())
+                    {
+                        self.announced_update_version.set(Some(ver.clone()));
+                        self.notify(format!("Update v{ver} is available"), false);
+                    }
                 }
                 AppUpdateStatus::ReadyToInstall { info } => {
+                    self.manual_update_check_pending.set(false);
+                    self.announced_update_version
+                        .set(Some(info.version.clone()));
                     self.notify(
                         format!("Update v{} downloaded and ready to install", info.version),
                         false,
@@ -3148,7 +3224,14 @@ impl AppStore {
                         false,
                     );
                 }
+                AppUpdateStatus::UpToDate { version } if manual_pending => {
+                    self.manual_update_check_pending.set(false);
+                    self.notify(format!("You are up to date (v{version})"), false);
+                }
                 AppUpdateStatus::Error(msg) => {
+                    if manual_pending {
+                        self.manual_update_check_pending.set(false);
+                    }
                     self.notify(msg.clone(), false);
                 }
                 _ => {}

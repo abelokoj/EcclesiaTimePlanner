@@ -1,5 +1,6 @@
 //! Feature workspaces and modal dialogs for Ecclesia Time Planner v3.
 
+pub(crate) mod about;
 pub(crate) mod calendar;
 pub(crate) mod command_palette;
 pub(crate) mod dialogs;
