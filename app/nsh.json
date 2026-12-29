@@ -15,6 +15,13 @@
     "audio": true,
     "clipboard": true,
     "notifications": true,
-    "windows": { "kinds": ["normal"] }
+    "windows": {
+      "kinds": [
+        "normal"
+      ]
+    }
+  },
+  "dependencies": {
+    "nsh-ui": "^0.2.0"
   }
 }

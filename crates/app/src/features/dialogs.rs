@@ -13,11 +13,7 @@ use nsh_base::{
     ColorChannel, ColorFormat, ColorPickerEvent, ColorSpace, PopoverEvent, SelectEntry, SelectItem,
     button, color_area, color_picker, color_slider, input, popover, select, tooltip,
 };
-use nsh_core::{
-    Color,
-    file_dialog::{FileFilter, OpenDialog, SaveDialog},
-    prelude::*,
-};
+use nsh_core::{Color, file_dialog::FileFilter, prelude::*};
 
 use crate::features::command_palette;
 use crate::persistence::{export_encrypted_copy, import_encrypted_copy};
@@ -4614,11 +4610,13 @@ fn render_export_encrypted_dialog(store: AppStore) -> AnyElement {
         let snap = store.snapshot();
         let default_name = format!("Ecclesia-{}.ecclesia", store.today.get_untracked());
         spawn(async move {
-            let dialog = SaveDialog::new()
+            match file_dialog()
                 .title("Save encrypted workspace copy")
                 .file_name(default_name)
-                .filter(FileFilter::new("Ecclesia Backup", ["ecclesia"]));
-            match pick_save_path(dialog).await {
+                .filter(FileFilter::new("Ecclesia Backup", ["ecclesia"]))
+                .save_file()
+                .await
+            {
                 Ok(Some(path)) => match export_encrypted_copy(&path, &pass, &snap) {
                     Ok(()) => {
                         store.close_dialog();
@@ -4684,27 +4682,23 @@ fn render_import_encrypted_dialog(store: AppStore) -> AnyElement {
         busy_sig.set(true);
         err_sig.set(String::new());
         spawn(async move {
-            let dialog = OpenDialog::files()
+            match file_dialog()
                 .title("Open encrypted workspace copy")
-                .filter(FileFilter::new("Ecclesia Backup", ["ecclesia"]));
-            match pick_paths(dialog).await {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.first() {
-                        match import_encrypted_copy(path, &pass) {
-                            Ok(snap) => {
-                                store.restore_snapshot(snap);
-                                store.close_dialog();
-                                store.notify("Workspace opened", false);
-                            }
-                            Err(msg) => {
-                                busy_sig.set(false);
-                                err_sig.set(msg);
-                            }
-                        }
-                    } else {
-                        busy_sig.set(false);
+                .filter(FileFilter::new("Ecclesia Backup", ["ecclesia"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => match import_encrypted_copy(&path, &pass) {
+                    Ok(snap) => {
+                        store.restore_snapshot(snap);
+                        store.close_dialog();
+                        store.notify("Workspace opened", false);
                     }
-                }
+                    Err(msg) => {
+                        busy_sig.set(false);
+                        err_sig.set(msg);
+                    }
+                },
                 Ok(None) => {
                     busy_sig.set(false);
                 }

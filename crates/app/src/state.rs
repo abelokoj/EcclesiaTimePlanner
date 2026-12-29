@@ -14,7 +14,7 @@ use ecclesia_time_platform::{
     AppIconId, WorldClockDateStyle, apply_app_icon_for_date, load_saved_app_icon,
     load_saved_world_clock_date_style, save_app_icon_choice, save_world_clock_date_style,
 };
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::FileFilter;
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -2822,32 +2822,30 @@ impl AppStore {
     pub(crate) fn import_part1_atlas_from_dialog(&self) {
         let store = *self;
         spawn(async move {
-            let dialog = OpenDialog::files()
+            match file_dialog()
                 .title("Select Ecclesia Extended World Atlas (.ecatlas)")
-                .filter(FileFilter::new("Ecclesia World Atlas", ["ecatlas"]));
-            match pick_paths(dialog).await {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.first() {
-                        match install_part1_from_file(path) {
-                            Ok(dest) => {
-                                let places = available_place_count();
-                                store
-                                    .extended_atlas
-                                    .set(ExtendedAtlasStatus::Installed { path: dest, places });
-                                store.notify(
-                                    format!("Extended atlas loaded ({places} places offline)"),
-                                    false,
-                                );
-                            }
-                            Err(msg) => {
-                                store
-                                    .extended_atlas
-                                    .set(ExtendedAtlasStatus::Error(msg.clone()));
-                                store.notify(msg, false);
-                            }
-                        }
+                .filter(FileFilter::new("Ecclesia World Atlas", ["ecatlas"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => match install_part1_from_file(&path) {
+                    Ok(dest) => {
+                        let places = available_place_count();
+                        store
+                            .extended_atlas
+                            .set(ExtendedAtlasStatus::Installed { path: dest, places });
+                        store.notify(
+                            format!("Extended atlas loaded ({places} places offline)"),
+                            false,
+                        );
                     }
-                }
+                    Err(msg) => {
+                        store
+                            .extended_atlas
+                            .set(ExtendedAtlasStatus::Error(msg.clone()));
+                        store.notify(msg, false);
+                    }
+                },
                 Ok(None) => {}
                 Err(msg) => {
                     store.notify(msg, false);
