@@ -1,8 +1,8 @@
 {
   "name": "Ecclesia Time Planner",
   "id": "org.ecclesiasoftlabs.timeplanner",
-  "version": "0.2.0",
-  "build": 2,
+  "version": "0.2.1",
+  "build": 3,
   "icon": "assets/icons/master/world-clock-numbered.png",
   "appearance": "system",
   "rust": "../crates/app",

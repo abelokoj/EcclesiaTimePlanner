@@ -5024,6 +5024,10 @@ fn render_whats_new_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
     let highlights = [
         (
+            "Smarter Windows Installer (v0.2.1)",
+            "Installation Scope now detects existing Current User and All Users installations with their folder paths, and uses crisp UTF-8 wide-angle navigation chevrons.",
+        ),
+        (
             "Native Shell 0.11.1 & nsh-ui Polish",
             "Unified semantic tokens, concentric corners, tactile press states, progress bars, spinners, and keyboard caps across all 10 themes.",
         ),
