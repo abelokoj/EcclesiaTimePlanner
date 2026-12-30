@@ -368,7 +368,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist-all
-          sed 's/^          //' <<'PY' | python3 -
+          python3 - <<'PY'
           import hashlib, json, os, glob
 
           tag = os.environ["TAG"]
