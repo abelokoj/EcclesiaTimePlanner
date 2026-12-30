@@ -991,7 +991,7 @@ fn tracking_mode_picker(
                     if is_selected() {
                         p.green_fill
                     } else {
-                        p.line_strong
+                        p.box_border
                     }
                 })
                 .child(tickmark_glyph(
@@ -1019,7 +1019,7 @@ fn tracking_mode_picker(
                     if is_selected() {
                         p.accent
                     } else {
-                        p.line_strong
+                        p.box_border
                     }
                 })
                 .child(play_icon_filled(8.5, move || {
@@ -1097,7 +1097,7 @@ fn tracking_mode_picker(
                         if is_selected() {
                             p.accent
                         } else {
-                            p.line_strong
+                            p.box_border
                         }
                     })
                 })
@@ -2770,7 +2770,7 @@ fn render_log_task_time_dialog(store: AppStore, task_id: String) -> AnyElement {
                     if mark_done_sig.get() {
                         p.green_fill
                     } else {
-                        p.line_strong
+                        p.box_border
                     }
                 })
                 .bg(move || {
