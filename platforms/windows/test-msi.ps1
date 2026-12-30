@@ -155,6 +155,30 @@ try {
         foreach ($r in (Read-Table 'CustomAction' @('Action', 'Type'))) { $customActions[$r.Action] = [int]$r.Type }
         Assert-True ($customActions['StopRunningApp'] -eq 98) "StopRunningApp must be Type 98"
         Assert-True ($customActions['LaunchApp'] -eq 226) "LaunchApp must be Type 226"
+        Assert-True ($customActions['AdoptExistingUserDir'] -eq 51) "AdoptExistingUserDir must be Type 51"
+        Assert-True ($customActions['AdoptExistingMachineDir'] -eq 51) "AdoptExistingMachineDir must be Type 51"
+        Assert-True ($customActions['DetectScopeMachine'] -eq 51) "DetectScopeMachine must be Type 51"
+
+        $appSearches = @{}
+        foreach ($r in (Read-Table 'AppSearch' @('Property', 'Signature_'))) { $appSearches[$r.Property] = $r.Signature_ }
+        Assert-True ($appSearches['EXISTINGUSERDIR'] -eq 'RegUserInstallDir') "AppSearch missing EXISTINGUSERDIR -> RegUserInstallDir"
+        Assert-True ($appSearches['EXISTINGMACHINEDIR'] -eq 'RegMachineInstallDir') "AppSearch missing EXISTINGMACHINEDIR -> RegMachineInstallDir"
+
+        $regLocators = @{}
+        foreach ($r in (Read-Table 'RegLocator' @('Signature_', 'Root', 'Key', 'Name', 'Type'))) { $regLocators[$r.Signature_] = $r }
+        Assert-True ($regLocators.ContainsKey('RegUserInstallDir') -and [int]$regLocators['RegUserInstallDir'].Root -eq 1 -and [int]$regLocators['RegUserInstallDir'].Type -eq 18) "RegUserInstallDir must read 64-bit HKCU raw InstallDir"
+        Assert-True ($regLocators.ContainsKey('RegMachineInstallDir') -and [int]$regLocators['RegMachineInstallDir'].Root -eq 2 -and [int]$regLocators['RegMachineInstallDir'].Type -eq 18) "RegMachineInstallDir must read 64-bit HKLM raw InstallDir"
+
+        $controls = Read-Table 'Control' @('Dialog_', 'Control', 'Type', 'Text')
+        $scopeGroupBox = $controls | Where-Object { $_.Dialog_ -eq 'ScopeDialog' -and $_.Control -eq 'ExistingGroup' -and $_.Type -eq 'GroupBox' } | Select-Object -First 1
+        Assert-True ($null -ne $scopeGroupBox) "ScopeDialog missing ExistingGroup GroupBox"
+        foreach ($c in $controls) {
+            if ($c.Type -eq 'PushButton' -and $c.Control -eq 'Back') {
+                Assert-True ($c.Text -eq ('{\NavBtnFont}' + ([char]0x276E) + '  &Back')) "PushButton '$($c.Dialog_).Back' should use 10pt heavy left chevron label, got '$($c.Text)'"
+            } elseif ($c.Type -eq 'PushButton' -and $c.Control -eq 'Next') {
+                Assert-True ($c.Text -eq ('{\NavBtnFont}&Next  ' + ([char]0x276F))) "PushButton '$($c.Dialog_).Next' should use 10pt heavy right chevron label, got '$($c.Text)'"
+            }
+        }
 
         Write-Host "MSI table & schema validation complete ($($dialogs.Count) dialogs, $($filesTbl.Count) files)."
     }

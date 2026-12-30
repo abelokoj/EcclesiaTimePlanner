@@ -559,6 +559,12 @@ try {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $db = Invoke-Com $installer 'OpenDatabase' @($msi, 3) # msiOpenDatabaseModeCreate
 
+    # Switch the MSI database string pool to UTF-8 (code page 65001) so crisp Unicode glyphs
+    # like wide-angle chevrons render cleanly across Windows 10/11 while SummaryInformation stays ASCII/1252.
+    $codepageIdt = Join-Path $work '_ForceCodepage.idt'
+    [IO.File]::WriteAllText($codepageIdt, "`r`n`r`n65001`t_ForceCodepage`r`n", [Text.Encoding]::ASCII)
+    [void] (Invoke-Com $db 'Import' @($work, '_ForceCodepage.idt'))
+
     function Invoke-Sql([string] $sql, $record = $null) {
         $view = Invoke-Com $db 'OpenView' @($sql)
         if ($null -eq $record) { [void] (Invoke-Com $view 'Execute') } else { [void] (Invoke-Com $view 'Execute' @($record)) }
@@ -578,6 +584,8 @@ try {
         Shortcut               = '`Shortcut` CHAR(72) NOT NULL, `Directory_` CHAR(72) NOT NULL, `Name` CHAR(128) NOT NULL LOCALIZABLE, `Component_` CHAR(72) NOT NULL, `Target` CHAR(72) NOT NULL, `Arguments` CHAR(255), `Description` CHAR(255) LOCALIZABLE, `Hotkey` SHORT, `Icon_` CHAR(72), `IconIndex` SHORT, `ShowCmd` SHORT, `WkDir` CHAR(72) PRIMARY KEY `Shortcut`'
         MsiShortcutProperty    = '`MsiShortcutProperty` CHAR(72) NOT NULL, `Shortcut_` CHAR(72) NOT NULL, `PropertyKey` CHAR(255) NOT NULL, `PropVariantValue` CHAR(255) NOT NULL PRIMARY KEY `MsiShortcutProperty`'
         Upgrade                = '`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL PRIMARY KEY `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`'
+        AppSearch              = '`Property` CHAR(72) NOT NULL, `Signature_` CHAR(72) NOT NULL PRIMARY KEY `Property`, `Signature_`'
+        RegLocator             = '`Signature_` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL, `Name` CHAR(255), `Type` SHORT PRIMARY KEY `Signature_`'
         LaunchCondition        = '`Condition` CHAR(255) NOT NULL, `Description` CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY `Condition`'
         CustomAction           = '`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`'
         InstallExecuteSequence = '`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`'
@@ -647,7 +655,7 @@ try {
         ARPPRODUCTICON         = 'AppIcon.ico'
         DefaultUIFont          = 'DlgFont8'
         ErrorDialog            = 'ErrorDialog'
-        SecureCustomProperties = 'OLDERFOUND;NEWERFOUND;INSTALLDIR;ALLUSERS;MSIINSTALLPERUSER;INSTALLSCOPE;LAUNCHAPP;REGISTERFILETYPES;AUTOCHECKUPDATES;OPENDEFAULTAPPS;MACHINEINSTALLDIR;USERINSTALLDIR;USERCUSTOMDIR;MAINTMODE'
+        SecureCustomProperties = 'OLDERFOUND;NEWERFOUND;INSTALLDIR;ALLUSERS;MSIINSTALLPERUSER;INSTALLSCOPE;LAUNCHAPP;REGISTERFILETYPES;AUTOCHECKUPDATES;OPENDEFAULTAPPS;MACHINEINSTALLDIR;USERINSTALLDIR;USERCUSTOMDIR;MAINTMODE;EXISTINGUSERDIR;EXISTINGMACHINEDIR'
     }
     foreach ($key in $properties.Keys) { Add-Row Property @($key, $properties[$key]) }
 
@@ -725,6 +733,13 @@ try {
         $null, 'Private local-first time, schedule, focus, clock, alarm, and habit planner', $null, $null, $null, $null, 'INSTALLDIR')
     Add-Row MsiShortcutProperty @('StartMenuAppUserModelID', 'StartMenu', 'System.AppUserModel.ID', $aumid)
 
+    # --- Existing Installation Detection (AppSearch + 64-bit RegLocator, zero UAC needed) ---
+    # Root 1 = HKCU (Current User), Root 2 = HKLM (All Users); Type 18 = RawValue (2) + 64-bit view (16).
+    Add-Row AppSearch  @('EXISTINGUSERDIR',    'RegUserInstallDir')
+    Add-Row AppSearch  @('EXISTINGMACHINEDIR', 'RegMachineInstallDir')
+    Add-Row RegLocator @('RegUserInstallDir',    1, $regKey, 'InstallDir', 18)
+    Add-Row RegLocator @('RegMachineInstallDir', 2, $regKey, 'InstallDir', 18)
+
     # --- Upgrades & Launch Conditions ---
     Add-Row Upgrade @($UpgradeCode, $null, $version, $null, 512, $null, 'OLDERFOUND')
     Add-Row Upgrade @($UpgradeCode, $version, $null, $null, 2, $null, 'NEWERFOUND')
@@ -735,6 +750,9 @@ try {
     Add-Row CustomAction @('InitUserDir', 51, 'USERINSTALLDIR', '[LocalAppDataFolder]Programs\EcclesiaTimePlanner\')
     Add-Row CustomAction @('InitMachineDir', 51, 'MACHINEINSTALLDIR', '[%ProgramW6432]\EcclesiaTimePlanner\')
     Add-Row CustomAction @('InitMachineDirFallback', 51, 'MACHINEINSTALLDIR', '[ProgramFiles64Folder]EcclesiaTimePlanner\')
+    Add-Row CustomAction @('AdoptExistingUserDir', 51, 'USERINSTALLDIR', '[EXISTINGUSERDIR]')
+    Add-Row CustomAction @('AdoptExistingMachineDir', 51, 'MACHINEINSTALLDIR', '[EXISTINGMACHINEDIR]')
+    Add-Row CustomAction @('DetectScopeMachine', 51, 'INSTALLSCOPE', 'PerMachine')
     Add-Row CustomAction @('SyncScopeMachine', 51, 'INSTALLSCOPE', 'PerMachine')
     Add-Row CustomAction @('SetScopeSummaryUser', 51, 'SCOPESUMMARY', 'Current user only (no administrator privileges required)')
     Add-Row CustomAction @('SetScopeSummaryMachine', 51, 'SCOPESUMMARY', 'All users on this computer (requires administrator privileges)')
@@ -746,10 +764,16 @@ try {
 
     # --- Text Styles ---
     $cobaltBgr = (65536 * 219) + (256 * 91) + 59 # Royal Cobalt (#3B5BDB)
+    $amberBgr  = (65536 * 9) + (256 * 83) + 180  # Warm Amber (#B45309)
+    $mutedBgr  = (65536 * 85) + (256 * 85) + 85  # Muted Slate (#555555)
     Add-Row TextStyle @('DlgFont8', 'Segoe UI', 9, $null, 0)
     Add-Row TextStyle @('DlgFontBold8', 'Segoe UI', 9, $null, 1)
+    Add-Row TextStyle @('NavBtnFont', 'Segoe UI', 10, $null, 0)
     Add-Row TextStyle @('DlgTitleFont', 'Segoe UI', 13, $cobaltBgr, 1)
     Add-Row TextStyle @('BannerTitleFont', 'Segoe UI', 10, $cobaltBgr, 1)
+    Add-Row TextStyle @('DetectInfoFont', 'Segoe UI', 9, $cobaltBgr, 1)
+    Add-Row TextStyle @('DetectWarnFont', 'Segoe UI', 9, $amberBgr, 1)
+    Add-Row TextStyle @('DetectNoneFont', 'Segoe UI', 9, $mutedBgr, 1)
 
     # --- Control Attribute Constants ---
     $ATTR_VISIBLE       = 1
@@ -788,6 +812,8 @@ try {
     $DLG_ERROR          = 65539
 
     $dlgTitle = '[ProductName] Setup'
+    $backBtnLabel = '{\NavBtnFont}' + ([char]0x276E) + '  &Back'
+    $nextBtnLabel = '{\NavBtnFont}&Next  ' + ([char]0x276F)
 
     function Add-InteriorChrome([string] $dialog, [string] $titleText, [string] $subtitleText) {
         Add-Row Control @($dialog, 'BannerBitmap', 'Bitmap', 0, 0, 370, 44, $ATTR_VISIBLE, $null, 'TopBanner', $null, $null)
@@ -807,9 +833,9 @@ try {
     Add-InteriorChrome 'PrepareDialog' 'Preparing to Install' 'Please wait while Windows prepares Ecclesia Time Planner Setup.'
     Add-Row Control @('PrepareDialog', 'WaitText', 'Text', 22, 84, 326, 36, $CTL_TEXT, $null,
         'Windows Installer is computing space requirements and preparing the installation wizard...', $null, $null)
-    Add-Row Control @('PrepareDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN_DISABLED, $null, '< &Back', $null, $null)
-    Add-Row Control @('PrepareDialog', 'Next', 'PushButton', 236, 243, 56, 17, $CTL_BTN_DISABLED, $null, '&Next >', $null, $null)
-    Add-Row Control @('PrepareDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'Cancel', $null)
+    Add-Row Control @('PrepareDialog', 'Back', 'PushButton', 207, 243, 46, 17, $CTL_BTN_DISABLED, $null, $backBtnLabel, $null, $null)
+    Add-Row Control @('PrepareDialog', 'Next', 'PushButton', 259, 243, 46, 17, $CTL_BTN_DISABLED, $null, $nextBtnLabel, $null, $null)
+    Add-Row Control @('PrepareDialog', 'Cancel', 'PushButton', 311, 243, 46, 17, $CTL_BTN, $null, 'Cancel', 'Cancel', $null)
     Add-Row ControlEvent @('PrepareDialog', 'Cancel', 'SpawnDialog', 'CancelDialog', '1', 1)
 
     # 2. WelcomeDialog
@@ -823,27 +849,69 @@ try {
         'Install just for your account (no administrator rights needed) or for all users on this computer, and pick any destination folder.', $null, $null)
     Add-Row Control @('WelcomeDialog', 'Prompt', 'Text', 124, 176, 232, 28, $CTL_TEXT, $null,
         'Click Next to continue, or Cancel to exit Setup.', $null, $null)
-    Add-Row Control @('WelcomeDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN_DISABLED, $null, '< &Back', $null, $null)
-    Add-Row Control @('WelcomeDialog', 'Next', 'PushButton', 236, 243, 56, 17, $CTL_BTN, $null, '&Next >', 'Cancel', $null)
-    Add-Row Control @('WelcomeDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'Next', $null)
+    Add-Row Control @('WelcomeDialog', 'Back', 'PushButton', 207, 243, 46, 17, $CTL_BTN_DISABLED, $null, $backBtnLabel, $null, $null)
+    Add-Row Control @('WelcomeDialog', 'Next', 'PushButton', 259, 243, 46, 17, $CTL_BTN, $null, $nextBtnLabel, 'Cancel', $null)
+    Add-Row Control @('WelcomeDialog', 'Cancel', 'PushButton', 311, 243, 46, 17, $CTL_BTN, $null, 'Cancel', 'Next', $null)
     Add-Row ControlEvent @('WelcomeDialog', 'Next', 'NewDialog', 'ScopeDialog', '1', 1)
     Add-Row ControlEvent @('WelcomeDialog', 'Cancel', 'SpawnDialog', 'CancelDialog', '1', 1)
 
     # 3. ScopeDialog
     Add-Row Dialog @('ScopeDialog', 50, 50, 370, 270, $DLG_WIZARD, $dlgTitle, 'ScopeGroup', 'Next', 'Cancel')
     Add-InteriorChrome 'ScopeDialog' 'Installation Scope' 'Choose who should be able to use Ecclesia Time Planner on this computer.'
-    Add-Row Control @('ScopeDialog', 'ScopePrompt', 'Text', 22, 56, 326, 14, $CTL_TEXT, $null,
+    Add-Row Control @('ScopeDialog', 'ScopePrompt', 'Text', 22, 52, 326, 12, $CTL_TEXT, $null,
         'Select how you want to install Ecclesia Time Planner:', $null, $null)
-    Add-Row Control @('ScopeDialog', 'ScopeGroup', 'RadioButtonGroup', 22, 74, 326, 114, $CTL_BTN, 'INSTALLSCOPE', $null, 'Back', $null)
-    Add-Row RadioButton @('INSTALLSCOPE', 1, 'PerUser', 4, 4, 318, 46,
-        '{\DlgFontBold8}Install just for me (Current User) - installs in your user profile. No administrator permission required.', $null)
-    Add-Row RadioButton @('INSTALLSCOPE', 2, 'PerMachine', 4, 58, 318, 46,
-        '{\DlgFontBold8}Install for all users on this computer (Administrator) - installs in Program Files. Requires administrator permission (UAC).', $null)
-    Add-Row Control @('ScopeDialog', 'ScopeHint', 'Text', 22, 196, 326, 24, $CTL_TEXT, $null,
+    Add-Row Control @('ScopeDialog', 'ScopeGroup', 'RadioButtonGroup', 22, 66, 326, 76, $CTL_BTN, 'INSTALLSCOPE', $null, 'Back', $null)
+    Add-Row RadioButton @('INSTALLSCOPE', 1, 'PerUser', 4, 2, 318, 34,
+        '{\DlgFontBold8}Install just for me (Current User): This installs in your user profile. No administrator permission required.', $null)
+    Add-Row RadioButton @('INSTALLSCOPE', 2, 'PerMachine', 4, 38, 318, 34,
+        '{\DlgFontBold8}Install for all users on this computer (Administrator): This installs in Program Files. Requires administrator permission (UAC).', $null)
+
+    # Native GroupBox displaying detected existing installation scope & directory
+    Add-Row Control @('ScopeDialog', 'ExistingGroup', 'GroupBox', 22, 148, 326, 60, $ATTR_VISIBLE, $null,
+        'Current installation on this computer', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingStatusUser', 'Text', 32, 161, 306, 14, $CTL_TEXT, $null,
+        '{\DetectInfoFont}Detected: Installed for Current User only', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingStatusMachine', 'Text', 32, 161, 306, 14, $CTL_TEXT, $null,
+        '{\DetectInfoFont}Detected: Installed for All Users (Administrator)', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingStatusBoth', 'Text', 32, 161, 306, 14, $CTL_TEXT, $null,
+        '{\DetectWarnFont}Detected: Both Current User and All Users installations exist', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingStatusNone', 'Text', 32, 161, 306, 14, $CTL_TEXT, $null,
+        '{\DetectNoneFont}No existing installation detected', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingPathUserOnly', 'Text', 32, 176, 306, 28, $CTL_TEXT_PATH, $null,
+        'Folder: [EXISTINGUSERDIR]', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingPathMachineOnly', 'Text', 32, 176, 306, 28, $CTL_TEXT_PATH, $null,
+        'Folder: [EXISTINGMACHINEDIR]', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingPathNone', 'Text', 32, 176, 306, 28, $CTL_TEXT, $null,
+        'This will perform a fresh installation of Ecclesia Time Planner.', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingPathBothUser', 'Text', 32, 176, 306, 14, $CTL_TEXT_PATH, $null,
+        'Current User: [EXISTINGUSERDIR]', $null, $null)
+    Add-Row Control @('ScopeDialog', 'ExistingPathBothMachine', 'Text', 32, 191, 306, 14, $CTL_TEXT_PATH, $null,
+        'All Users: [EXISTINGMACHINEDIR]', $null, $null)
+
+    Add-Row Control @('ScopeDialog', 'ScopeHint', 'Text', 22, 214, 326, 14, $CTL_TEXT, $null,
         'You will be able to review or change the installation folder on the next screen.', $null, $null)
-    Add-Row Control @('ScopeDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN, $null, '< &Back', 'Next', $null)
-    Add-Row Control @('ScopeDialog', 'Next', 'PushButton', 236, 243, 56, 17, $CTL_BTN, $null, '&Next >', 'Cancel', $null)
-    Add-Row Control @('ScopeDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'ScopeGroup', $null)
+    Add-Row Control @('ScopeDialog', 'Back', 'PushButton', 207, 243, 46, 17, $CTL_BTN, $null, $backBtnLabel, 'Next', $null)
+    Add-Row Control @('ScopeDialog', 'Next', 'PushButton', 259, 243, 46, 17, $CTL_BTN, $null, $nextBtnLabel, 'Cancel', $null)
+    Add-Row Control @('ScopeDialog', 'Cancel', 'PushButton', 311, 243, 46, 17, $CTL_BTN, $null, 'Cancel', 'ScopeGroup', $null)
+
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusUser',      'Show', 'EXISTINGUSERDIR AND NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusUser',      'Hide', 'NOT EXISTINGUSERDIR OR EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathUserOnly',    'Show', 'EXISTINGUSERDIR AND NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathUserOnly',    'Hide', 'NOT EXISTINGUSERDIR OR EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusMachine',   'Show', 'EXISTINGMACHINEDIR AND NOT EXISTINGUSERDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusMachine',   'Hide', 'NOT EXISTINGMACHINEDIR OR EXISTINGUSERDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathMachineOnly', 'Show', 'EXISTINGMACHINEDIR AND NOT EXISTINGUSERDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathMachineOnly', 'Hide', 'NOT EXISTINGMACHINEDIR OR EXISTINGUSERDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusBoth',      'Show', 'EXISTINGUSERDIR AND EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusBoth',      'Hide', 'NOT EXISTINGUSERDIR OR NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathBothUser',    'Show', 'EXISTINGUSERDIR AND EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathBothUser',    'Hide', 'NOT EXISTINGUSERDIR OR NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathBothMachine', 'Show', 'EXISTINGUSERDIR AND EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathBothMachine', 'Hide', 'NOT EXISTINGUSERDIR OR NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusNone',      'Show', 'NOT EXISTINGUSERDIR AND NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingStatusNone',      'Hide', 'EXISTINGUSERDIR OR EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathNone',        'Show', 'NOT EXISTINGUSERDIR AND NOT EXISTINGMACHINEDIR')
+    Add-Row ControlCondition @('ScopeDialog', 'ExistingPathNone',        'Hide', 'EXISTINGUSERDIR OR EXISTINGMACHINEDIR')
 
     Add-Row ControlEvent @('ScopeDialog', 'Back', 'NewDialog', 'WelcomeDialog', '1', 1)
     Add-Row ControlEvent @('ScopeDialog', 'Next', '[ALLUSERS]', '2', 'INSTALLSCOPE = "PerUser"', 1)
@@ -878,9 +946,9 @@ try {
     Add-Row Control @('FolderDialog', 'UpdateNotifyCheckBox', 'CheckBox', 22, 198, 326, 28, $CTL_BTN, 'AUTOCHECKUPDATES',
         '&Notify me when new software updates are available on GitHub (off by default)', 'Back', $null)
     Add-Row CheckBox @('AUTOCHECKUPDATES', '1')
-    Add-Row Control @('FolderDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN, $null, '< &Back', 'Next', $null)
-    Add-Row Control @('FolderDialog', 'Next', 'PushButton', 236, 243, 56, 17, $CTL_BTN, $null, '&Next >', 'Cancel', $null)
-    Add-Row Control @('FolderDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'FolderEdit', $null)
+    Add-Row Control @('FolderDialog', 'Back', 'PushButton', 207, 243, 46, 17, $CTL_BTN, $null, $backBtnLabel, 'Next', $null)
+    Add-Row Control @('FolderDialog', 'Next', 'PushButton', 259, 243, 46, 17, $CTL_BTN, $null, $nextBtnLabel, 'Cancel', $null)
+    Add-Row Control @('FolderDialog', 'Cancel', 'PushButton', 311, 243, 46, 17, $CTL_BTN, $null, 'Cancel', 'FolderEdit', $null)
 
     Add-Row ControlEvent @('FolderDialog', 'Browse', '[_BrowseProperty]', 'INSTALLDIR', '1', 1)
     Add-Row ControlEvent @('FolderDialog', 'Browse', 'SpawnDialog', 'BrowseDialog', '1', 2)
@@ -929,10 +997,10 @@ try {
         'Windows will prompt for administrator permission (UAC) when you click Install.', $null, $null)
     Add-Row Control @('VerifyReadyDialog', 'ReadyPrompt', 'Text', 22, 211, 326, 22, $CTL_TEXT, $null,
         'Click Install to begin the installation, Back to change any settings, or Cancel to exit.', $null, $null)
-    Add-Row Control @('VerifyReadyDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN, $null, '< &Back', 'InstallPerUser', $null)
-    Add-Row Control @('VerifyReadyDialog', 'InstallPerUser', 'PushButton', 236, 243, 56, 17, $CTL_BTN, $null, '&Install', 'InstallPerMachine', $null)
-    Add-Row Control @('VerifyReadyDialog', 'InstallPerMachine', 'PushButton', 236, 243, 56, 17, $CTL_BTN_ELEVATED, $null, '&Install', 'Cancel', $null)
-    Add-Row Control @('VerifyReadyDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'Back', $null)
+    Add-Row Control @('VerifyReadyDialog', 'Back', 'PushButton', 197, 243, 46, 17, $CTL_BTN, $null, $backBtnLabel, 'InstallPerUser', $null)
+    Add-Row Control @('VerifyReadyDialog', 'InstallPerUser', 'PushButton', 249, 243, 56, 17, $CTL_BTN, $null, '&Install', 'InstallPerMachine', $null)
+    Add-Row Control @('VerifyReadyDialog', 'InstallPerMachine', 'PushButton', 249, 243, 56, 17, $CTL_BTN_ELEVATED, $null, '&Install', 'Cancel', $null)
+    Add-Row Control @('VerifyReadyDialog', 'Cancel', 'PushButton', 311, 243, 46, 17, $CTL_BTN, $null, 'Cancel', 'Back', $null)
 
     Add-Row ControlCondition @('VerifyReadyDialog', 'ElevationNote', 'Show', 'INSTALLSCOPE = "PerMachine"')
     Add-Row ControlCondition @('VerifyReadyDialog', 'ElevationNote', 'Hide', 'INSTALLSCOPE <> "PerMachine"')
@@ -998,9 +1066,9 @@ try {
     Add-Row Control @('ProgressDialog', 'ActionData', 'Text', 68, 110, 280, 16, $CTL_TEXT_PATH, $null, $null, $null, $null)
     Add-Row Control @('ProgressDialog', 'ProgressBar', 'ProgressBar', 22, 134, 326, 12, $CTL_PROGRESS, $null, 'Progress done', $null, $null)
     Add-Row Control @('ProgressDialog', 'BottomLine', 'Line', 0, 234, 370, 0, $ATTR_VISIBLE, $null, $null, $null, $null)
-    Add-Row Control @('ProgressDialog', 'Back', 'PushButton', 172, 243, 56, 17, $CTL_BTN_DISABLED, $null, '< &Back', $null, $null)
-    Add-Row Control @('ProgressDialog', 'Next', 'PushButton', 236, 243, 56, 17, $CTL_BTN_DISABLED, $null, '&Next >', $null, $null)
-    Add-Row Control @('ProgressDialog', 'Cancel', 'PushButton', 301, 243, 56, 17, $CTL_BTN, $null, 'Cancel', 'Cancel', $null)
+    Add-Row Control @('ProgressDialog', 'Back', 'PushButton', 207, 243, 46, 17, $CTL_BTN_DISABLED, $null, $backBtnLabel, $null, $null)
+    Add-Row Control @('ProgressDialog', 'Next', 'PushButton', 259, 243, 46, 17, $CTL_BTN_DISABLED, $null, $nextBtnLabel, $null, $null)
+    Add-Row Control @('ProgressDialog', 'Cancel', 'PushButton', 311, 243, 46, 17, $CTL_BTN, $null, 'Cancel', 'Cancel', $null)
 
     Add-Row ControlCondition @('ProgressDialog', 'TitleInstall', 'Show', 'NOT Installed')
     Add-Row ControlCondition @('ProgressDialog', 'TitleInstall', 'Hide', 'Installed')
@@ -1171,6 +1239,7 @@ try {
     # --- Sequences ---
     Add-Row InstallExecuteSequence @('FindRelatedProducts',    $null, 25)
     Add-Row InstallExecuteSequence @('MarkCustomDir',          'INSTALLDIR', 50)
+    Add-Row InstallExecuteSequence @('AppSearch',              $null, 55)
     Add-Row InstallExecuteSequence @('LaunchConditions',       $null, 100)
     Add-Row InstallExecuteSequence @('ValidateProductID',      $null, 700)
     Add-Row InstallExecuteSequence @('CostInitialize',         $null, 800)
@@ -1203,6 +1272,7 @@ try {
     Add-Row InstallUISequence @('ExitDialog',             $null, -1)
     Add-Row InstallUISequence @('FindRelatedProducts',    $null, 25)
     Add-Row InstallUISequence @('MarkCustomDir',          'INSTALLDIR', 50)
+    Add-Row InstallUISequence @('AppSearch',              $null, 55)
     Add-Row InstallUISequence @('LaunchConditions',       $null, 100)
     Add-Row InstallUISequence @('PrepareDialog',          $null, 140)
     Add-Row InstallUISequence @('ValidateProductID',      $null, 700)
@@ -1212,6 +1282,9 @@ try {
     Add-Row InstallUISequence @('InitUserDir',            'NOT USERINSTALLDIR', 1010)
     Add-Row InstallUISequence @('InitMachineDir',         'NOT MACHINEINSTALLDIR AND %ProgramW6432', 1011)
     Add-Row InstallUISequence @('InitMachineDirFallback', 'NOT MACHINEINSTALLDIR', 1012)
+    Add-Row InstallUISequence @('AdoptExistingUserDir',   'NOT Installed AND EXISTINGUSERDIR', 1015)
+    Add-Row InstallUISequence @('AdoptExistingMachineDir','NOT Installed AND EXISTINGMACHINEDIR', 1016)
+    Add-Row InstallUISequence @('DetectScopeMachine',     'NOT Installed AND EXISTINGMACHINEDIR AND NOT EXISTINGUSERDIR', 1018)
     Add-Row InstallUISequence @('SyncScopeMachine',       'NOT Installed AND (ALLUSERS = "1" OR NOT MSIINSTALLPERUSER)', 1020)
     Add-Row InstallUISequence @('SetScopeSummaryUser',    'INSTALLSCOPE <> "PerMachine"', 1021)
     Add-Row InstallUISequence @('SetScopeSummaryMachine', 'INSTALLSCOPE = "PerMachine"', 1022)
