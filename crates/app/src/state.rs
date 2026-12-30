@@ -144,6 +144,40 @@ pub(crate) struct ProjectItem {
     pub(crate) icon: String,
 }
 
+/// Completion and tracking control style for a task or scheduled time block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum TaskTrackingMode {
+    /// Show a tick mark on the card to mark done without live time tracking.
+    CheckOnly,
+    /// Show the live timer Play button on the card (default for legacy/timed blocks).
+    #[default]
+    TrackTime,
+    /// Show both a tick mark and live timer button side by side.
+    Both,
+}
+
+impl TaskTrackingMode {
+    pub(crate) const ALL: [Self; 3] = [Self::CheckOnly, Self::TrackTime, Self::Both];
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::CheckOnly => "Tick mark",
+            Self::TrackTime => "Track time",
+            Self::Both => "Both",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::CheckOnly => "Check off when done, no timer clutter",
+            Self::TrackTime => "Start a live timer from the card",
+            Self::Both => "Tick mark and live timer side by side",
+        }
+    }
+}
+
 /// Single planner task or scheduled time block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TaskItem {
@@ -158,6 +192,8 @@ pub(crate) struct TaskItem {
     pub(crate) icon: String,
     #[serde(default)]
     pub(crate) note: String,
+    #[serde(default)]
+    pub(crate) tracking_mode: TaskTrackingMode,
 }
 
 /// Tracking mode for a daily habit: simple checkmark or numeric daily counter.
@@ -1283,6 +1319,9 @@ pub(crate) enum DialogKind {
     TrackTime {
         preselect_task_id: Option<String>,
     },
+    LogTaskTime {
+        task_id: String,
+    },
     TimeEntry {
         log_id: Option<String>,
         project_id: Option<String>,
@@ -2017,6 +2056,86 @@ impl AppStore {
         );
     }
 
+    /// Switches a task or scheduled block's card action style (`CheckOnly`, `TrackTime`, or `Both`).
+    pub(crate) fn set_task_tracking_mode(&self, task_id: &str, mode: TaskTrackingMode) {
+        let msg = format!("Switched to {}", mode.label());
+        self.mutate(Some(&msg), || {
+            self.tasks.update(|list| {
+                if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
+                    t.tracking_mode = mode;
+                }
+            });
+        });
+    }
+
+    /// Retroactively logs manual time spent on a task or schedule block, optionally marking it done.
+    pub(crate) fn log_task_time(&self, task_id: &str, minutes: u16, note: String, mark_done: bool) {
+        let Some(task) = self.task_by_id(task_id) else {
+            return;
+        };
+        let clamped_mins = minutes.clamp(1, 1440);
+        let duration_ms = i64::from(clamped_mins).saturating_mul(60_000);
+        let start_min = task
+            .start_min
+            .unwrap_or_else(|| min_now_at(self.now_ms.get_untracked()));
+        let new_id = self.alloc_id("log");
+        let dur_label = format_duration_min(u32::from(clamped_mins));
+        let msg = if mark_done {
+            format!("Logged {dur_label} and marked done")
+        } else {
+            format!("Logged {dur_label}")
+        };
+        let trimmed_note = note.trim().to_owned();
+        self.mutate(Some(&msg), || {
+            self.logs.update(|list| {
+                list.insert(
+                    0,
+                    TimeLogItem {
+                        id: new_id,
+                        day: task.day.clone(),
+                        project_id: task.project_id.clone(),
+                        title: task.title.clone(),
+                        task_id: task.id.clone(),
+                        start_min,
+                        duration_ms,
+                    },
+                );
+            });
+            if mark_done || !trimmed_note.is_empty() {
+                self.tasks.update(|list| {
+                    if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
+                        if mark_done {
+                            t.done = true;
+                        }
+                        if !trimmed_note.is_empty() {
+                            if t.note.trim().is_empty() {
+                                t.note = trimmed_note.clone();
+                            } else {
+                                t.note = format!("{}\n{}", t.note.trim_end(), trimmed_note);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// Returns total logged minutes across all time-log entries linked to `task_id`.
+    #[must_use]
+    pub(crate) fn logged_minutes_for_task(&self, task_id: &str) -> u32 {
+        let total_ms: i64 = self.logs.with(|list| {
+            list.iter()
+                .filter(|l| l.task_id == task_id)
+                .map(|l| l.duration_ms.max(0))
+                .sum()
+        });
+        if total_ms <= 0 {
+            0
+        } else {
+            ((total_ms.saturating_add(30_000)) / 60_000).max(1) as u32
+        }
+    }
+
     /// Creates or updates a task.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn upsert_task(
@@ -2028,6 +2147,7 @@ impl AppStore {
         start_min: Option<u16>,
         len_min: u16,
         note: String,
+        tracking_mode: TaskTrackingMode,
     ) {
         let is_edit = task_id.is_some();
         let has_start = start_min.is_some();
@@ -2057,6 +2177,7 @@ impl AppStore {
                     t.start_min = start_min;
                     t.len_min = len_min;
                     t.note = note;
+                    t.tracking_mode = tracking_mode;
                 } else {
                     list.insert(
                         0,
@@ -2070,6 +2191,7 @@ impl AppStore {
                             done: false,
                             icon: String::new(),
                             note,
+                            tracking_mode,
                         },
                     );
                 }
@@ -2127,6 +2249,11 @@ impl AppStore {
                         done: false,
                         icon: String::new(),
                         note: String::new(),
+                        tracking_mode: if parsed.start_min.is_some() {
+                            TaskTrackingMode::TrackTime
+                        } else {
+                            TaskTrackingMode::CheckOnly
+                        },
                     },
                 );
             });
@@ -3535,6 +3662,7 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
             done,
             icon: icon.to_owned(),
             note: String::new(),
+            tracking_mode: TaskTrackingMode::TrackTime,
         });
     };
 
@@ -5081,5 +5209,29 @@ mod tests {
         assert_eq!(next.1, "2027-04-03");
         assert_eq!(today_iso_at(next.0), "2027-03-25");
         assert_eq!(local_hm_at(next.0), "14:30");
+    }
+
+    #[test]
+    fn task_tracking_mode_serde_defaults_for_legacy_items() {
+        let legacy_json = r#"{
+            "id": "task-1",
+            "title": "Meeting with Dr. Sussman",
+            "project_id": "work",
+            "day": "2026-12-30",
+            "start_min": 840,
+            "len_min": 30,
+            "done": false
+        }"#;
+        let parsed: TaskItem =
+            serde_json::from_str(legacy_json).expect("legacy task JSON should deserialize");
+        assert_eq!(parsed.tracking_mode, TaskTrackingMode::TrackTime);
+
+        let check_task = TaskItem {
+            tracking_mode: TaskTrackingMode::CheckOnly,
+            ..parsed
+        };
+        let encoded = serde_json::to_string(&check_task).expect("serialize");
+        let roundtrip: TaskItem = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(roundtrip.tracking_mode, TaskTrackingMode::CheckOnly);
     }
 }

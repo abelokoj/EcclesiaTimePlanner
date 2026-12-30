@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-audio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-calinterop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ecclesia-temporal",
  "ecclesia-time-core",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-clocks"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ecclesia-temporal",
  "serde",
@@ -989,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-crypto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "bip39",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-storage"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ciborium",
  "ecclesia-clocks",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-sync"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-temporal"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "jiff",
  "proptest",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-time-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "ecclesia-audio",
@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-time-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "clap",
  "ecclesia-clocks",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-time-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ecclesia-temporal",
  "serde",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "ecclesia-time-platform"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -5833,7 +5833,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "xxhash-rust"

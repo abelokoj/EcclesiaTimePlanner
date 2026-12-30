@@ -4,12 +4,16 @@
 
 use nsh_base::button;
 use nsh_core::prelude::*;
+use nsh_ui::{
+    MenuItemVariant, context_menu, dropdown_menu_checkbox_item, dropdown_menu_item,
+    dropdown_menu_label, dropdown_menu_separator,
+};
 
 use crate::state::{
-    AppStore, DialogKind, HabitBoxStyle, NavSection, ScheduleRoadmapStyle, TaskItem, add_days_iso,
-    day_of_month, day_project_badges, format_clock_ms, format_duration_min,
-    format_long_date_with_year, format_short_date, format_time_of_day, min_now_at, monday_of_iso,
-    week_days_iso, weekday_long, weekday_short,
+    AppStore, DialogKind, HabitBoxStyle, NavSection, ScheduleRoadmapStyle, TaskItem,
+    TaskTrackingMode, add_days_iso, day_of_month, day_project_badges, format_clock_ms,
+    format_duration_min, format_long_date_with_year, format_short_date, format_time_of_day,
+    min_now_at, monday_of_iso, week_days_iso, weekday_long, weekday_short,
 };
 use crate::ui::{
     controls::{
@@ -463,8 +467,13 @@ fn timeline_slot(
     };
 
     let edit_task = task.clone();
+    let menu_task = task.clone();
     let action_id = task.id.clone();
     let action_title = task.title.clone();
+    let log_id = task.id.clone();
+    let log_title = task.title.clone();
+    let tracking_mode = task.tracking_mode;
+    let logged_mins = store.logged_minutes_for_task(&task.id);
 
     let mut title_el = text(task.title.clone())
         .text_size(px(15.0))
@@ -936,13 +945,13 @@ fn timeline_slot(
     };
 
     let mut card = view()
-        .flex_1()
-        .min_w(px(0.0))
+        .w_full()
         .min_h(px(79.0))
         .flex_row()
         .items_center()
-        .gap(px(13.0))
+        .gap(px(12.0))
         .rounded(px(radius::BLOCK))
+        .border_curve(BorderCurve::Continuous)
         .px(px(16.0))
         .py(px(12.0))
         .bg(move || tone.wash_for(&theme.get().palette()));
@@ -958,32 +967,69 @@ fn timeline_slot(
         card = card.opacity(0.84);
     }
 
-    let action_btn = if is_done {
-        let tid = action_id.clone();
-        button()
-            .accessibility_label(format!("Reopen {action_title}"))
-            .cursor(Cursor::Pointer)
-            .on_press(move || store.toggle_task_done(&tid))
-            .w(px(32.0))
-            .h(px(32.0))
-            .flex_shrink(0.0)
-            .items_center()
-            .justify_center()
-            .rounded(px(radius::PILL))
-            .bg(tone.tone())
-            .focus_visible(move |s| {
-                s.outline(px(2.0))
-                    .outline_color(move || theme.get().palette().accent)
-            })
-            .child(tickmark_glyph(
-                move || store.tickmark_style.get(),
-                15.0,
-                white,
-            ))
-            .into_element()
-    } else {
-        play_focus_button(store, action_id, action_title, Some(tone), 32.0).into_element()
+    let quick_log_btn = log_time_icon_button(store, log_id, log_title, Some(tone), 26.0);
+
+    let action_controls: AnyElement = match tracking_mode {
+        TaskTrackingMode::CheckOnly => {
+            task_tick_button(store, action_id, action_title, is_done, tone, 32.0).into_element()
+        }
+        TaskTrackingMode::TrackTime => {
+            if is_done {
+                task_tick_button(store, action_id, action_title, true, tone, 32.0).into_element()
+            } else {
+                play_focus_button(store, action_id, action_title, Some(tone), 32.0).into_element()
+            }
+        }
+        TaskTrackingMode::Both => {
+            let mut pair = view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .flex_shrink(0.0)
+                .child(task_tick_button(
+                    store,
+                    action_id.clone(),
+                    action_title.clone(),
+                    is_done,
+                    tone,
+                    30.0,
+                ));
+            if !is_done {
+                pair = pair.child(play_focus_button(
+                    store,
+                    action_id,
+                    action_title,
+                    Some(tone),
+                    30.0,
+                ));
+            }
+            pair.into_element()
+        }
     };
+
+    let title_row = view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .min_w(px(0.0))
+        .child(view().min_w(px(0.0)).flex_shrink(1.0).child(title_el))
+        .child((logged_mins > 0).then(|| {
+            view()
+                .flex_shrink(0.0)
+                .px(px(7.0))
+                .py(px(1.5))
+                .rounded(px(radius::PILL))
+                .bg(move || theme.get().palette().green_soft)
+                .border_1()
+                .border_color(move || theme.get().palette().green_fill.opacity(0.35))
+                .child(
+                    text(format!("Logged {}", format_duration_min(logged_mins)))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().green_fill),
+                )
+        }));
 
     card = card
         .child(
@@ -1025,7 +1071,7 @@ fn timeline_slot(
                         .flex_1()
                         .min_w(px(0.0))
                         .gap(px(4.0))
-                        .child(title_el)
+                        .child(title_row)
                         .child(
                             text(range_meta)
                                 .text_size(px(12.0))
@@ -1036,6 +1082,7 @@ fn timeline_slot(
                         ),
                 ),
         )
+        .child(quick_log_btn)
         .child(
             text(dur_label)
                 .text_size(px(12.0))
@@ -1044,7 +1091,7 @@ fn timeline_slot(
                 .flex_shrink(0.0)
                 .text_color(move || tone.deep_for(&theme.get().palette())),
         )
-        .child(action_btn);
+        .child(action_controls);
 
     view()
         .w_full()
@@ -1053,7 +1100,12 @@ fn timeline_slot(
         .pt(px(if pad_top { 12.0 } else { 0.0 }))
         .child(time_col)
         .child(track)
-        .child(card)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(wrap_with_task_context_menu(store, menu_task, card)),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2010,6 +2062,271 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
         }))
 }
 
+/// Circular tick-mark completion button for schedule blocks (`CheckOnly` and `Both` modes).
+fn task_tick_button(
+    store: AppStore,
+    task_id: String,
+    task_title: String,
+    is_done: bool,
+    tone: crate::ui::theme::ProjectTone,
+    size_px: f32,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let label = if is_done {
+        format!("Reopen {task_title}")
+    } else {
+        format!("Mark {task_title} done")
+    };
+    let tick_size = (size_px * 0.46).clamp(12.0, 16.0);
+
+    button()
+        .accessibility_label(label)
+        .selected(is_done)
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.toggle_task_done(&task_id))
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::PILL))
+        .border(px(if is_done { 1.0 } else { 1.75 }))
+        .border_color(move || {
+            let p = theme.get().palette();
+            if is_done {
+                p.green_fill
+            } else {
+                tone.deep_for(&p).opacity(0.45)
+            }
+        })
+        .bg(move || {
+            let p = theme.get().palette();
+            if is_done {
+                p.green_fill
+            } else {
+                p.panel.opacity(0.35)
+            }
+        })
+        .hover(move |s| {
+            s.border_color(move || theme.get().palette().green_fill)
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_done {
+                        p.green_fill.opacity(0.88)
+                    } else {
+                        p.green_soft
+                    }
+                })
+        })
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(tickmark_glyph(
+            move || store.tickmark_style.get(),
+            tick_size,
+            move || {
+                let p = theme.get().palette();
+                if is_done {
+                    p.on_green
+                } else {
+                    tone.deep_for(&p).opacity(0.38)
+                }
+            },
+        ))
+}
+
+/// Compact `+` button to retroactively log time spent on any task or schedule block.
+fn log_time_icon_button(
+    store: AppStore,
+    task_id: String,
+    task_title: String,
+    tone: Option<crate::ui::theme::ProjectTone>,
+    size_px: f32,
+) -> impl IntoElement {
+    let theme = store.theme;
+    button()
+        .accessibility_label(format!("Log time spent for {task_title}"))
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
+            store.open_dialog(DialogKind::LogTaskTime {
+                task_id: task_id.clone(),
+            });
+        })
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::PILL))
+        .border_1()
+        .border_color(move || {
+            let p = theme.get().palette();
+            match tone {
+                Some(t) => t.deep_for(&p).opacity(0.20),
+                None => p.line,
+            }
+        })
+        .bg(move || {
+            let p = theme.get().palette();
+            match tone {
+                Some(_) => p.panel.opacity(0.38),
+                None => p.panel.opacity(0.0),
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                let p = theme.get().palette();
+                match tone {
+                    Some(t) => t.deep_for(&p).opacity(0.14),
+                    None => p.well,
+                }
+            })
+        })
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(icon(IconKind::Plus, 13.0, move || {
+            let p = theme.get().palette();
+            match tone {
+                Some(t) => t.deep_for(&p),
+                None => p.muted,
+            }
+        }))
+}
+
+/// Wraps any schedule card or task row in a native right-click [`nsh_ui::context_menu`].
+fn wrap_with_task_context_menu(
+    store: AppStore,
+    task: TaskItem,
+    trigger_el: impl IntoElement,
+) -> impl IntoElement {
+    let theme = store.theme;
+    let is_done = task.done;
+    let mode = task.tracking_mode;
+    let title = task.title.clone();
+    let tid_done = task.id.clone();
+    let tid_log = task.id.clone();
+    let tid_focus = task.id.clone();
+    let tid_track = task.id.clone();
+    let tid_m1 = task.id.clone();
+    let tid_m2 = task.id.clone();
+    let tid_m3 = task.id.clone();
+    let tid_del = task.id.clone();
+    let edit_task = task;
+
+    context_menu()
+        .trigger(trigger_el)
+        .content_class("w-60")
+        .child(dropdown_menu_label().child(title))
+        .child(
+            dropdown_menu_item()
+                .on_select(move || store.toggle_task_done(&tid_done))
+                .child(icon(
+                    if is_done {
+                        IconKind::RotateCcw
+                    } else {
+                        IconKind::Check
+                    },
+                    14.0,
+                    move || {
+                        let p = theme.get().palette();
+                        if is_done { p.muted } else { p.green_fill }
+                    },
+                ))
+                .child(if is_done {
+                    "Mark as not done"
+                } else {
+                    "Mark as done (no time)"
+                }),
+        )
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    store.open_dialog(DialogKind::LogTaskTime {
+                        task_id: tid_log.clone(),
+                    });
+                })
+                .child(icon(IconKind::Plus, 14.0, move || {
+                    theme.get().palette().accent
+                }))
+                .child("Log time spent..."),
+        )
+        .child(
+            dropdown_menu_item()
+                .on_select(move || store.start_focus_for_task(&tid_focus))
+                .child(icon(IconKind::Play, 14.0, move || {
+                    theme.get().palette().accent
+                }))
+                .child("Start live timer"),
+        )
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    store.open_dialog(DialogKind::TrackTime {
+                        preselect_task_id: Some(tid_track.clone()),
+                    });
+                })
+                .child(icon(IconKind::Timer, 14.0, move || {
+                    theme.get().palette().muted
+                }))
+                .child("Track in Time log..."),
+        )
+        .child(dropdown_menu_separator())
+        .child(dropdown_menu_label().child("Card button style"))
+        .child(
+            dropdown_menu_checkbox_item()
+                .checked(mode == TaskTrackingMode::CheckOnly)
+                .on_change(move |_: &bool| {
+                    store.set_task_tracking_mode(&tid_m1, TaskTrackingMode::CheckOnly);
+                })
+                .child("Tick mark only"),
+        )
+        .child(
+            dropdown_menu_checkbox_item()
+                .checked(mode == TaskTrackingMode::TrackTime)
+                .on_change(move |_: &bool| {
+                    store.set_task_tracking_mode(&tid_m2, TaskTrackingMode::TrackTime);
+                })
+                .child("Track time (live timer)"),
+        )
+        .child(
+            dropdown_menu_checkbox_item()
+                .checked(mode == TaskTrackingMode::Both)
+                .on_change(move |_: &bool| {
+                    store.set_task_tracking_mode(&tid_m3, TaskTrackingMode::Both);
+                })
+                .child("Both (Tick + Timer)"),
+        )
+        .child(dropdown_menu_separator())
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    store.open_dialog(DialogKind::Task {
+                        task_id: Some(edit_task.id.clone()),
+                        day: edit_task.day.clone(),
+                        start_min: edit_task.start_min,
+                        len_min: edit_task.len_min,
+                        schedule_mode: false,
+                    });
+                })
+                .child(icon(IconKind::Pencil, 14.0, move || {
+                    theme.get().palette().muted
+                }))
+                .child("Edit"),
+        )
+        .child(
+            dropdown_menu_item()
+                .variant(MenuItemVariant::Destructive)
+                .on_select(move || store.delete_task(&tid_del))
+                .child(icon(IconKind::Trash2, 14.0, move || {
+                    theme.get().palette().danger
+                }))
+                .child("Delete"),
+        )
+}
+
 /// Shared circular play-focus button used in Today timeline blocks, Pending Tasks, and Tasks rows.
 pub(crate) fn play_focus_button(
     store: AppStore,
@@ -2108,8 +2425,13 @@ pub(crate) fn task_row(
 
     let edit_task = task.clone();
     let sched_task = task.clone();
+    let menu_task = task.clone();
     let play_id = task.id.clone();
     let play_title = task.title.clone();
+    let log_id = task.id.clone();
+    let log_title = task.title.clone();
+    let tracking_mode = task.tracking_mode;
+    let logged_mins = store.logged_minutes_for_task(&task.id);
     let dur_str = format_duration_min(u32::from(task.len_min));
 
     let mut title_el = text(task.title.clone())
@@ -2178,7 +2500,29 @@ pub(crate) fn task_row(
                 .min_w(px(0.0))
                 .items_start()
                 .gap(px(4.0))
-                .child(title_el)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w(px(0.0))
+                        .child(view().min_w(px(0.0)).flex_shrink(1.0).child(title_el))
+                        .child((logged_mins > 0).then(|| {
+                            view()
+                                .flex_shrink(0.0)
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(radius::PILL))
+                                .bg(move || theme.get().palette().green_soft)
+                                .child(
+                                    text(format!("Logged {}", format_duration_min(logged_mins)))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .tabular_nums()
+                                        .text_color(move || theme.get().palette().green_fill),
+                                )
+                        })),
+                )
                 .child(
                     view()
                         .flex_row()
@@ -2199,15 +2543,16 @@ pub(crate) fn task_row(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(9.0))
+                .gap(px(8.0))
                 .flex_shrink(0.0)
+                .child(log_time_icon_button(store, log_id, log_title, None, 26.0))
                 .child(
                     text(dur_str)
                         .text_size(px(12.0))
                         .tabular_nums()
                         .text_color(move || theme.get().palette().muted),
                 )
-                .child(if is_done {
+                .child(if is_done || tracking_mode == TaskTrackingMode::CheckOnly {
                     None
                 } else {
                     Some(play_focus_button(store, play_id, play_title, None, 28.0))
@@ -2236,5 +2581,7 @@ pub(crate) fn task_row(
         ));
     }
 
-    row
+    view()
+        .w_full()
+        .child(wrap_with_task_context_menu(store, menu_task, row))
 }

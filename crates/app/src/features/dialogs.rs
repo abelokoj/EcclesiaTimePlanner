@@ -19,11 +19,12 @@ use crate::features::command_palette;
 use crate::persistence::{export_encrypted_copy, import_encrypted_copy};
 use crate::state::{
     AppStore, ConfirmAction, DialogKind, FocusSound, HabitDraft, HabitKind, NoticeRule, NoticeUnit,
-    ReminderItem, ReminderType, RepeatRule, add_days_iso, day_diff_iso, day_of_month,
-    format_date_clock, format_hm, format_long_date, format_month_year, format_short_date,
-    format_time_of_day, local_hm_at, monday_of_iso, month_days, month_name, notification_defaults,
-    parse_hm, parse_iso_date, reminder_alert_instant_ms, reminder_next_day,
-    resolve_custom_notice_date, time_to_reminder, today_iso_at,
+    ReminderItem, ReminderType, RepeatRule, TaskTrackingMode, add_days_iso, day_diff_iso,
+    day_of_month, format_date_clock, format_duration_min, format_hm, format_long_date,
+    format_month_year, format_short_date, format_time_of_day, local_hm_at, monday_of_iso,
+    month_days, month_name, notification_defaults, parse_hm, parse_iso_date,
+    reminder_alert_instant_ms, reminder_next_day, resolve_custom_notice_date, time_to_reminder,
+    today_iso_at,
 };
 use crate::ui::{
     controls::{
@@ -31,8 +32,8 @@ use crate::ui::{
         segmented_control, subtle_button, text_input, ui_progress, ui_spinner,
     },
     icons::{
-        IconKind, PROJECT_ICON_CATEGORIES, PROJECT_ICON_CHOICES, TickmarkStyle, icon, project_icon,
-        project_icon_choice, project_icon_tinted, tickmark_glyph,
+        IconKind, PROJECT_ICON_CATEGORIES, PROJECT_ICON_CHOICES, TickmarkStyle, icon,
+        play_icon_filled, project_icon, project_icon_choice, project_icon_tinted, tickmark_glyph,
     },
     theme::{ProjectTone, ThemeId, format_hex_color, parse_hex_color, radius},
 };
@@ -965,6 +966,177 @@ fn time_picker_panel(
     )
 }
 
+fn tracking_mode_picker(
+    theme: Signal<ThemeId>,
+    tick_style: Signal<TickmarkStyle>,
+    mode_sig: Signal<TaskTrackingMode>,
+) -> impl IntoElement {
+    let mut row = view().w_full().flex_row().gap(px(8.0));
+    for opt in TaskTrackingMode::ALL {
+        let is_selected = move || mode_sig.get() == opt;
+        let badge_el: AnyElement = match opt {
+            TaskTrackingMode::CheckOnly => view()
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(radius::PILL))
+                .items_center()
+                .justify_center()
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.green_fill } else { p.well }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_selected() {
+                        p.green_fill
+                    } else {
+                        p.line_strong
+                    }
+                })
+                .child(tickmark_glyph(
+                    move || tick_style.get(),
+                    10.5,
+                    move || {
+                        let p = theme.get().palette();
+                        if is_selected() { p.on_green } else { p.muted }
+                    },
+                ))
+                .into_element(),
+            TaskTrackingMode::TrackTime => view()
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(radius::PILL))
+                .items_center()
+                .justify_center()
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.accent } else { p.well }
+                })
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_selected() {
+                        p.accent
+                    } else {
+                        p.line_strong
+                    }
+                })
+                .child(play_icon_filled(8.5, move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.on } else { p.muted }
+                }))
+                .into_element(),
+            TaskTrackingMode::Both => view()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(radius::PILL))
+                        .items_center()
+                        .justify_center()
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_selected() { p.green_fill } else { p.well }
+                        })
+                        .child(tickmark_glyph(
+                            move || tick_style.get(),
+                            9.0,
+                            move || {
+                                let p = theme.get().palette();
+                                if is_selected() { p.on_green } else { p.muted }
+                            },
+                        )),
+                )
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(radius::PILL))
+                        .items_center()
+                        .justify_center()
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_selected() { p.accent } else { p.well }
+                        })
+                        .child(play_icon_filled(7.5, move || {
+                            let p = theme.get().palette();
+                            if is_selected() { p.on } else { p.muted }
+                        })),
+                )
+                .into_element(),
+        };
+
+        row = row.child(
+            button()
+                .accessibility_label(format!("Action mode: {}", opt.label()))
+                .selected(is_selected)
+                .on_press(move || mode_sig.set(opt))
+                .flex_1()
+                .min_w(px(0.0))
+                .p(px(9.0))
+                .gap(px(4.0))
+                .items_start()
+                .rounded(px(radius::CONTROL))
+                .border_curve(BorderCurve::Continuous)
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.accent } else { p.line }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if is_selected() { p.tint } else { p.base }
+                })
+                .hover(move |s| {
+                    s.border_color(move || {
+                        let p = theme.get().palette();
+                        if is_selected() {
+                            p.accent
+                        } else {
+                            p.line_strong
+                        }
+                    })
+                })
+                .focus_visible(move |s| {
+                    s.outline(px(2.0))
+                        .outline_color(move || theme.get().palette().accent)
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(badge_el)
+                        .child(
+                            text(opt.label())
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        ),
+                )
+                .child(
+                    text(opt.description())
+                        .text_size(px(11.0))
+                        .text_color(move || theme.get().palette().muted),
+                ),
+        );
+    }
+
+    view()
+        .w_full()
+        .gap(px(6.0))
+        .child(row)
+        .child(
+            text("Right-click any card (or click +) anytime to log time spent or mark done without tracking.")
+                .text_size(px(11.5))
+                .text_color(move || theme.get().palette().muted),
+        )
+}
+
 fn render_task_dialog(
     store: AppStore,
     task_id: Option<String>,
@@ -1028,6 +1200,16 @@ fn render_task_dialog(
             .as_ref()
             .map_or_else(String::new, |t| t.note.clone()),
     );
+    let tracking_mode_sig = signal(existing.as_ref().map_or_else(
+        || {
+            if resolved_start.is_some() {
+                TaskTrackingMode::TrackTime
+            } else {
+                TaskTrackingMode::CheckOnly
+            }
+        },
+        |t| t.tracking_mode,
+    ));
     let err_sig = signal(String::new());
 
     let tid_submit = task_id.clone();
@@ -1072,6 +1254,7 @@ fn render_task_dialog(
             parsed_start,
             len_val,
             note_sig.get_untracked(),
+            tracking_mode_sig.get_untracked(),
         );
         store.close_dialog();
     };
@@ -1115,6 +1298,7 @@ fn render_task_dialog(
 
     let quick_actions = existing.as_ref().map(|t| {
         let tid_done = t.id.clone();
+        let tid_log = t.id.clone();
         let tid_focus = t.id.clone();
         let tid_track = t.id.clone();
         let done = t.done;
@@ -1134,6 +1318,17 @@ fn render_task_dialog(
                 move || {
                     store.toggle_task_done(&tid_done);
                     store.close_dialog();
+                },
+            ))
+            .child(subtle_button(
+                theme,
+                Some(IconKind::Plus),
+                "Log time",
+                true,
+                move || {
+                    store.open_dialog(DialogKind::LogTaskTime {
+                        task_id: tid_log.clone(),
+                    });
                 },
             ));
         if !done {
@@ -1224,6 +1419,11 @@ fn render_task_dialog(
         )
         .child(time_picker_panel(theme, start_sig, true, time_picker_open))
         .child(preview_text)
+        .child(field_group(
+            theme,
+            "Completion & tracking type",
+            tracking_mode_picker(theme, store.tickmark_style, tracking_mode_sig),
+        ))
         .child(field_group(
             theme,
             "Notes",
@@ -2463,6 +2663,184 @@ fn render_track_time_dialog(store: AppStore, preselect_task_id: Option<String>) 
         .child(action_footer(store, None, "Start counter", submit));
 
     dialog_shell(store, "Track time", body).into_element()
+}
+
+fn render_log_task_time_dialog(store: AppStore, task_id: String) -> AnyElement {
+    let theme = store.theme;
+    let Some(task) = store.task_by_id(&task_id) else {
+        store.close_dialog();
+        return view().into_element();
+    };
+    let proj = store.project_by_id(&task.project_id);
+    let planned_min = task.len_min.max(1);
+
+    let hours_sig = signal((planned_min / 60).to_string());
+    let mins_sig = signal((planned_min % 60).to_string());
+    let note_sig = signal(String::new());
+    let mark_done_sig = signal(true);
+    let err_sig = signal(String::new());
+
+    let apply_total = move |total_min: u16| {
+        hours_sig.set((total_min / 60).to_string());
+        mins_sig.set((total_min % 60).to_string());
+        err_sig.set(String::new());
+    };
+
+    let mut presets = view().w_full().flex_row().flex_wrap().gap(px(6.0));
+    for (label, mins) in [
+        ("15m", 15_u16),
+        ("30m", 30_u16),
+        ("45m", 45_u16),
+        ("1h", 60_u16),
+        ("1h 30m", 90_u16),
+    ] {
+        presets = presets.child(subtle_button(theme, None, label, true, move || {
+            apply_total(mins);
+        }));
+    }
+    let planned_label = format!(
+        "Use planned ({})",
+        format_duration_min(u32::from(planned_min))
+    );
+    presets = presets.child(subtle_button(theme, None, planned_label, true, move || {
+        apply_total(planned_min)
+    }));
+
+    let tid_submit = task.id.clone();
+    let submit = move || {
+        let h_raw = hours_sig.get_untracked();
+        let m_raw = mins_sig.get_untracked();
+        let h = if h_raw.trim().is_empty() {
+            0_u32
+        } else if let Ok(v) = h_raw.trim().parse::<u32>() {
+            v
+        } else {
+            err_sig.set("Enter whole hours (0 to 24).".to_owned());
+            return;
+        };
+        let m = if m_raw.trim().is_empty() {
+            0_u32
+        } else if let Ok(v) = m_raw.trim().parse::<u32>() {
+            v
+        } else {
+            err_sig.set("Enter whole minutes (0 to 1440).".to_owned());
+            return;
+        };
+        let total = h.saturating_mul(60).saturating_add(m);
+        if !(1..=1440).contains(&total) {
+            err_sig.set("Enter a duration between 1 minute and 24 hours.".to_owned());
+            return;
+        }
+        store.log_task_time(
+            &tid_submit,
+            total as u16,
+            note_sig.get_untracked(),
+            mark_done_sig.get_untracked(),
+        );
+        store.close_dialog();
+    };
+
+    let mark_done_toggle = button()
+        .accessibility_label("Also mark this item as done")
+        .selected(move || mark_done_sig.get())
+        .on_press(move || mark_done_sig.update(|v| *v = !*v))
+        .w_full()
+        .py(px(6.0))
+        .px(px(2.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .rounded(px(radius::CHIP))
+        .hover(move |s| s.bg(move || theme.get().palette().well))
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(move || theme.get().palette().accent)
+        })
+        .child(
+            view()
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(6.0))
+                .border_curve(BorderCurve::Continuous)
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(move || {
+                    let p = theme.get().palette();
+                    if mark_done_sig.get() {
+                        p.green_fill
+                    } else {
+                        p.line_strong
+                    }
+                })
+                .bg(move || {
+                    let p = theme.get().palette();
+                    if mark_done_sig.get() {
+                        p.green_fill
+                    } else {
+                        p.base
+                    }
+                })
+                .child(when(
+                    move || mark_done_sig.get(),
+                    move || {
+                        tickmark_glyph(
+                            move || store.tickmark_style.get(),
+                            12.0,
+                            move || theme.get().palette().on_green,
+                        )
+                    },
+                )),
+        )
+        .child(
+            text("Also mark this item as done")
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme.get().palette().ink),
+        );
+
+    let subtitle = format!(
+        "{} | {} | planned {}",
+        task.title,
+        proj.title,
+        format_duration_min(u32::from(planned_min))
+    );
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(
+            text(subtitle)
+                .text_size(px(12.5))
+                .text_color(move || theme.get().palette().muted),
+        )
+        .child(field_group(theme, "Quick duration", presets))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(12.0))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Hours",
+                    text_input(theme, "0", hours_sig, |_| {}),
+                )))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Minutes",
+                    text_input(theme, "30", mins_sig, |_| {}),
+                ))),
+        )
+        .child(field_group(
+            theme,
+            "Note (optional)",
+            text_input(theme, "What did you accomplish?", note_sig, |_| {}),
+        ))
+        .child(mark_done_toggle)
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, None, "Save to Time Log", submit));
+
+    dialog_shell(store, "Log time spent", body).into_element()
 }
 
 fn render_time_entry_dialog(
@@ -5024,6 +5402,10 @@ fn render_whats_new_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
     let highlights = [
         (
+            "Task & Schedule Action Modes + Right-Click Menu (v0.2.2)",
+            "Choose Tick mark, Track time, or Both when creating or editing tasks and schedule blocks. Right-click any card or click + to log time spent retroactively or mark done without tracking.",
+        ),
+        (
             "Smarter Windows Installer (v0.2.1)",
             "Installation Scope now detects existing Current User and All Users installations with their folder paths, and uses crisp UTF-8 wide-angle navigation chevrons.",
         ),
@@ -5121,6 +5503,7 @@ pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
         DialogKind::TrackTime { preselect_task_id } => {
             render_track_time_dialog(store, preselect_task_id)
         }
+        DialogKind::LogTaskTime { task_id } => render_log_task_time_dialog(store, task_id),
         DialogKind::TimeEntry {
             log_id,
             project_id,
