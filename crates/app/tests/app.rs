@@ -39,9 +39,10 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     let mut app = start_desktop();
     let gone_timeout = Duration::from_secs(2);
 
-    // 1. Default Today view: Schedule, Day Vessels V2 weekly rotation strip, Focus Scene Card, pending tasks, mini habits.
+    // 1. Default Today view: Schedule, Sunday-to-Saturday Day Vessels strip, Focus Scene Card, pending tasks, mini habits.
     app.wait_for("Schedule")?;
-    app.wait_for("text:/Weekly rotation \\|/")?;
+    app.wait_for("SUN")?;
+    app.wait_for("SAT")?;
     app.wait_for("Focus timer")?;
     app.wait_for("25:00")?;
     app.wait_for("Illustrated | Mountain Valley")?;
@@ -505,6 +506,7 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
     app.wait_for("Appearance")?;
     app.wait_for("Tickmark style")?;
     app.wait_for("Day vessels (Today week strip)")?;
+    app.wait_for("text:/Weekly rotation \\|/")?;
     app.wait_for("Sidebar project folders")?;
     app.wait_for("Incomplete task circles")?;
     app.wait_for("Completed task circles")?;

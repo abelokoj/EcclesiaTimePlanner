@@ -17,7 +17,7 @@ use crate::state::{
     AppStore, ConfirmAction, DayVesselColorMode, DayVesselPreference, DayVesselStyle,
     DayVesselUnits, DialTrailStyle, DialogKind, FocusDialVariant, HabitBoxShape, HabitBoxStyle,
     ProjectFolderStyle, ScheduleRoadmapStyle, TICKMARK_SIZE_PRESETS, format_micros_suffix,
-    monday_of_iso,
+    sunday_of_iso,
 };
 use crate::ui::{
     controls::{
@@ -1074,8 +1074,8 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
             };
             let is_weekly_active = move || {
                 store.settings.with(|s| s.day_vessel_pref) == DayVesselPreference::AutoWeekly && {
-                    let mon = monday_of_iso(&store.today.get());
-                    DayVesselStyle::for_week_monday(&mon) == bottle
+                    let week_start = sunday_of_iso(&store.today.get());
+                    DayVesselStyle::for_week_monday(&week_start) == bottle
                 }
             };
             let thumb = canvas(move || {
@@ -1179,15 +1179,36 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .gap(px(8.0))
                 .child(
                     view()
-                        .gap(px(2.0))
+                        .gap(px(4.0))
                         .child(
-                            text("Day vessels (Today week strip)")
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme.get().palette().ink),
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    text("Day vessels (Today week strip)")
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(dynamic(move || {
+                                    if store.settings.with(|s| s.day_vessel_pref)
+                                        == DayVesselPreference::AutoWeekly
+                                    {
+                                        let week_start = sunday_of_iso(&store.today.get());
+                                        let active = DayVesselStyle::for_week_monday(&week_start);
+                                        badge()
+                                            .variant(BadgeVariant::Secondary)
+                                            .child(format!("Weekly rotation | {}", active.label()))
+                                            .into_element()
+                                    } else {
+                                        view().into_element()
+                                    }
+                                })),
                         )
                         .child(
-                            text("Rotates cyclically through all 8 vessels each week by default, or pin your favorite below.")
+                            text("Cycles through all 8 vessels weekly by default, or pin your favorite below.")
                                 .text_size(px(12.0))
                                 .text_color(move || theme.get().palette().muted),
                         ),
@@ -1212,10 +1233,12 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                     "classic" => store
                                         .set_day_vessel_pref(DayVesselPreference::ClassicCards),
                                     "pinned" => {
-                                        let mon = monday_of_iso(&store.today.get_untracked());
+                                        let week_start = sunday_of_iso(&store.today.get_untracked());
                                         let cur = store
                                             .settings
-                                            .with_untracked(|s| s.day_vessel_pref.resolve(&mon))
+                                            .with_untracked(|s| {
+                                                s.day_vessel_pref.resolve(&week_start)
+                                            })
                                             .unwrap_or(DayVesselStyle::Crystal);
                                         store.set_day_vessel_pref(DayVesselPreference::Style(cur));
                                     }

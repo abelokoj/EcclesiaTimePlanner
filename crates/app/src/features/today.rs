@@ -5,17 +5,15 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 use nsh_ui::{
-    BadgeVariant, MenuItemVariant, SelectItem, SelectValue, Size, badge, context_menu,
-    dropdown_menu_checkbox_item, dropdown_menu_item, dropdown_menu_label, dropdown_menu_separator,
-    select,
+    MenuItemVariant, context_menu, dropdown_menu_checkbox_item, dropdown_menu_item,
+    dropdown_menu_label, dropdown_menu_separator,
 };
 
 use crate::state::{
-    AppStore, DayVesselPreference, DayVesselUnits, DialogKind, HabitBoxStyle, NavSection,
-    ScheduleRoadmapStyle, TaskItem, TaskTrackingMode, add_days_iso, day_of_month,
-    day_project_badges, format_clock_ms, format_duration_min, format_long_date_with_year,
-    format_short_date, format_time_of_day, min_now_at, monday_of_iso, week_days_iso, weekday_long,
-    weekday_short,
+    AppStore, DayVesselUnits, DialogKind, HabitBoxStyle, NavSection, ScheduleRoadmapStyle,
+    TaskItem, TaskTrackingMode, add_days_iso, day_of_month, day_project_badges, format_clock_ms,
+    format_duration_min, format_long_date_with_year, format_short_date, format_time_of_day,
+    min_now_at, sunday_of_iso, week_days_iso, weekday_long, weekday_short,
 };
 use crate::ui::{
     controls::{
@@ -124,41 +122,10 @@ fn agenda_panel(store: AppStore) -> impl IntoElement {
         )
         .into_element();
 
-    let vessel_items = vec![
-        SelectItem::new("auto-weekly", "Auto (Weekly)").group("Mode"),
-        SelectItem::new("crystal", "Crystal Tubes").group("Glassware"),
-        SelectItem::new("walnut", "Walnut Rack").group("Glassware"),
-        SelectItem::new("metal", "Metal Dock").group("Glassware"),
-        SelectItem::new("vial", "Cork Vials").group("Glassware"),
-        SelectItem::new("beaker", "Graduated Beaker").group("Glassware"),
-        SelectItem::new("cone", "Conical Flask").group("Glassware"),
-        SelectItem::new("round", "Round Flask").group("Glassware"),
-        SelectItem::new("measure", "Cylinder").group("Glassware"),
-        SelectItem::new("classic", "Classic cards").group("Layout"),
-    ];
-
-    let vessel_picker = view().w(px(154.0)).flex_shrink(0.0).child(
-        select()
-            .items(vessel_items)
-            .value(move || {
-                SelectValue::Controlled(Some(SharedString::from(
-                    store.settings.with(|s| s.day_vessel_pref.as_value()),
-                )))
-            })
-            .on_change(move |value: &Option<SharedString>| {
-                if let Some(raw) = value {
-                    store.set_day_vessel_pref(DayVesselPreference::from_value(raw.as_ref()));
-                }
-            })
-            .size(Size::Sm)
-            .accessibility_label("Day vessel style"),
-    );
-
     let week_steps = view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .child(vessel_picker)
+        .gap(px(4.0))
         .child(icon_button(
             theme,
             IconKind::ChevronLeft,
@@ -200,13 +167,13 @@ fn agenda_panel(store: AppStore) -> impl IntoElement {
 
 fn week_strip(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
-    let stage_size = signal((640.0_f32, 178.0_f32));
+    let stage_size = signal((640.0_f32, 186.0_f32));
 
     dynamic(move || {
         let selected = store.selected_day.get();
         let today = store.today.get();
-        let mon = monday_of_iso(&selected);
-        let dates = week_days_iso(&mon);
+        let week_start = sunday_of_iso(&selected);
+        let dates = week_days_iso(&week_start);
         let (pref, color_mode, units, animated) = store.settings.with(|s| {
             (
                 s.day_vessel_pref,
@@ -218,7 +185,7 @@ fn week_strip(store: AppStore) -> impl IntoElement {
         // Track task mutations so completion fill levels and project dots stay live.
         store.tasks.with(|_| {});
 
-        if let Some(style) = pref.resolve(&mon) {
+        if let Some(style) = pref.resolve(&week_start) {
             let mut stats: Vec<(usize, usize)> = Vec::with_capacity(dates.len());
             let mut vessel_items: Vec<DayVesselData> = Vec::with_capacity(dates.len());
             for d in &dates {
@@ -262,19 +229,22 @@ fn week_strip(store: AppStore) -> impl IntoElement {
             .w_full()
             .h_full();
 
+            let mut top_dates_row = view().w_full().flex_row().items_center().gap(px(4.0));
             let mut hit_overlay = view().absolute().inset_0().flex_row().items_stretch();
-            let mut caption_row = view().w_full().flex_row().items_start().gap(px(4.0));
+            let mut bottom_readout_row = view().w_full().flex_row().items_start().gap(px(4.0));
 
             for (idx, d) in dates.iter().enumerate() {
                 let is_chosen = d == &selected;
                 let is_today = d == &today;
                 let (done, total) = stats[idx];
                 let badges = day_project_badges(store, d);
+                let wd_upper = weekday_short(d).to_ascii_uppercase();
                 let dom = day_of_month(d).to_string();
                 let date_aria = format_long_date_with_year(d);
+                let is_complete = total > 0 && done >= total;
                 let readout = if total == 0 {
-                    "Open".to_owned()
-                } else if done >= total {
+                    "0/0".to_owned()
+                } else if is_complete {
                     "Done".to_owned()
                 } else {
                     match units {
@@ -285,10 +255,91 @@ fn week_strip(store: AppStore) -> impl IntoElement {
                         }
                     }
                 };
-                let is_complete = total > 0 && done >= total;
+                let top_day = d.clone();
                 let hit_day = d.clone();
-                let cap_day = d.clone();
+                let bot_day = d.clone();
 
+                // Top weekday + date pill above each vessel (Sun..Sat)
+                top_dates_row = top_dates_row.child(
+                    view().flex_1().min_w(px(0.0)).items_center().child(
+                        button()
+                            .accessibility_label(format!("Select {date_aria}"))
+                            .selected(is_chosen)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || store.selected_day.set(top_day.clone()))
+                            .min_w(px(62.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .items_center()
+                            .justify_center()
+                            .gap(px(1.5))
+                            .rounded(px(14.0))
+                            .border(px(2.0))
+                            .border_color(move || {
+                                let p = theme.get().palette();
+                                if is_chosen {
+                                    p.accent
+                                } else {
+                                    p.panel.opacity(0.0)
+                                }
+                            })
+                            .bg(move || {
+                                let p = theme.get().palette();
+                                if is_chosen {
+                                    if p.is_dark { p.panel } else { p.ink }
+                                } else {
+                                    p.panel.opacity(0.0)
+                                }
+                            })
+                            .hover(move |s| {
+                                s.bg(move || {
+                                    let p = theme.get().palette();
+                                    if is_chosen {
+                                        if p.is_dark { p.panel } else { p.ink }
+                                    } else {
+                                        p.soft
+                                    }
+                                })
+                            })
+                            .focus_visible(move |s| {
+                                s.outline(px(2.0))
+                                    .outline_color(move || theme.get().palette().accent)
+                            })
+                            .child(
+                                text(wd_upper)
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        if is_chosen {
+                                            if p.is_dark { p.accent } else { p.base }
+                                        } else if is_today {
+                                            p.accent
+                                        } else {
+                                            p.muted
+                                        }
+                                    }),
+                            )
+                            .child(
+                                text(dom)
+                                    .text_size(px(18.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        let p = theme.get().palette();
+                                        if is_chosen {
+                                            if p.is_dark { p.ink } else { p.base }
+                                        } else if is_today {
+                                            p.accent
+                                        } else {
+                                            p.ink
+                                        }
+                                    }),
+                            ),
+                    ),
+                );
+
+                // Transparent click target directly over the glass vessel
                 hit_overlay = hit_overlay.child(
                     button()
                         .accessibility_label(format!("{date_aria}, {readout}"))
@@ -301,7 +352,7 @@ fn week_strip(store: AppStore) -> impl IntoElement {
                         .hover(move |s| {
                             s.bg(move || {
                                 let p = theme.get().palette();
-                                p.accent.opacity(if p.is_dark { 0.08 } else { 0.05 })
+                                p.accent.opacity(if p.is_dark { 0.08 } else { 0.04 })
                             })
                         })
                         .focus_visible(move |s| {
@@ -324,67 +375,46 @@ fn week_strip(store: AppStore) -> impl IntoElement {
                     ));
                 }
 
-                caption_row = caption_row.child(
+                // Bottom completion readout + selected underline bracket beneath each vessel
+                bottom_readout_row = bottom_readout_row.child(
                     button()
-                        .accessibility_label(format!("Select {date_aria}"))
+                        .accessibility_label(format!("{date_aria} progress {readout}"))
                         .selected(is_chosen)
                         .cursor(Cursor::Pointer)
-                        .on_press(move || store.selected_day.set(cap_day.clone()))
+                        .on_press(move || store.selected_day.set(bot_day.clone()))
                         .flex_1()
                         .min_w(px(0.0))
-                        .py(px(5.0))
-                        .px(px(2.0))
+                        .py(px(2.0))
                         .items_center()
                         .justify_center()
-                        .gap(px(2.5))
-                        .rounded(px(radius::CONTROL))
-                        .bg(move || {
-                            let p = theme.get().palette();
-                            if is_chosen {
-                                p.tint
-                            } else {
-                                p.panel.opacity(0.0)
-                            }
-                        })
-                        .border_1()
-                        .border_color(move || {
-                            let p = theme.get().palette();
-                            if is_chosen {
-                                p.accent.opacity(0.55)
-                            } else {
-                                p.panel.opacity(0.0)
-                            }
-                        })
-                        .hover(move |s| {
-                            s.bg(move || {
+                        .gap(px(4.0))
+                        .rounded(px(radius::CHIP))
+                        .hover(move |s| s.bg(move || theme.get().palette().soft))
+                        .child(view().w(px(42.0)).h(px(3.0)).rounded(px(radius::PILL)).bg(
+                            move || {
                                 let p = theme.get().palette();
-                                if is_chosen { p.tint } else { p.well }
-                            })
-                        })
+                                if is_chosen {
+                                    p.accent
+                                } else {
+                                    p.panel.opacity(0.0)
+                                }
+                            },
+                        ))
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(4.0))
-                                .child(
-                                    text(dom)
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .tabular_nums()
-                                        .text_color(move || {
-                                            let p = theme.get().palette();
-                                            if is_chosen || is_today {
-                                                p.accent
-                                            } else {
-                                                p.ink
-                                            }
-                                        }),
-                                )
+                                .gap(px(3.0))
+                                .child(is_complete.then(|| {
+                                    icon(IconKind::Check, 14.0, move || {
+                                        theme.get().palette().green_fill
+                                    })
+                                }))
                                 .child(
                                     text(readout)
-                                        .text_size(px(11.0))
-                                        .font_weight(if is_complete {
+                                        .text_size(px(13.5))
+                                        .font_weight(if is_complete || is_chosen {
                                             FontWeight::SEMIBOLD
                                         } else {
                                             FontWeight::MEDIUM
@@ -406,43 +436,17 @@ fn week_strip(store: AppStore) -> impl IntoElement {
                 );
             }
 
-            let mut wrapper = view()
+            return view()
                 .w_full()
-                .pt(px(12.0))
-                .pb(px(14.0))
-                .mb(px(18.0))
-                .gap(px(6.0))
+                .pt(px(14.0))
+                .pb(px(18.0))
+                .mb(px(20.0))
                 .border_b_1()
-                .border_color(move || theme.get().palette().line);
-
-            if pref == DayVesselPreference::AutoWeekly {
-                wrapper = wrapper.child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            badge()
-                                .variant(BadgeVariant::Secondary)
-                                .child(format!("Weekly rotation | {}", style.label())),
-                        )
-                        .child(
-                            text("Cycles through all 8 vessels weekly")
-                                .text_size(px(11.5))
-                                .text_color(move || theme.get().palette().muted),
-                        ),
-                );
-            }
-
-            return wrapper
+                .border_color(move || theme.get().palette().line)
                 .child(
                     view()
                         .w_full()
-                        .h(px(178.0))
-                        .relative()
-                        .rounded(px(radius::BLOCK))
+                        .rounded(px(radius::PANEL))
                         .bg(move || {
                             let p = theme.get().palette();
                             if p.is_dark {
@@ -453,20 +457,29 @@ fn week_strip(store: AppStore) -> impl IntoElement {
                         })
                         .border_1()
                         .border_color(move || theme.get().palette().line)
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .on_layout(move |bounds: &Bounds<Points>| {
-                            let w = (bounds.size.width.0 - 12.0).max(200.0);
-                            let h = (bounds.size.height.0 - 8.0).max(110.0);
-                            let (cur_w, cur_h) = stage_size.get_untracked();
-                            if (cur_w - w).abs() > 1.0 || (cur_h - h).abs() > 1.0 {
-                                stage_size.set((w, h));
-                            }
-                        })
-                        .child(vessels_canvas)
-                        .child(hit_overlay),
+                        .px(px(10.0))
+                        .pt(px(12.0))
+                        .pb(px(10.0))
+                        .gap(px(4.0))
+                        .child(top_dates_row)
+                        .child(
+                            view()
+                                .w_full()
+                                .h(px(186.0))
+                                .relative()
+                                .on_layout(move |bounds: &Bounds<Points>| {
+                                    let w = bounds.size.width.0.max(200.0);
+                                    let h = bounds.size.height.0.max(110.0);
+                                    let (cur_w, cur_h) = stage_size.get_untracked();
+                                    if (cur_w - w).abs() > 1.0 || (cur_h - h).abs() > 1.0 {
+                                        stage_size.set((w, h));
+                                    }
+                                })
+                                .child(vessels_canvas)
+                                .child(hit_overlay),
+                        )
+                        .child(bottom_readout_row),
                 )
-                .child(caption_row)
                 .into_element();
         }
 

@@ -1206,25 +1206,11 @@ impl DayVesselStyle {
         }
     }
 
+    /// Deterministically picks the vessel for the week containing `week_date_iso`,
+    /// rotating cyclically through all 8 bottles every Sunday.
     #[must_use]
-    pub(crate) const fn as_value(self) -> &'static str {
-        match self {
-            Self::Crystal => "crystal",
-            Self::Walnut => "walnut",
-            Self::Metal => "metal",
-            Self::Vial => "vial",
-            Self::Beaker => "beaker",
-            Self::Cone => "cone",
-            Self::Round => "round",
-            Self::Measure => "measure",
-        }
-    }
-
-    /// Deterministically picks the vessel for the week starting on `monday_iso`,
-    /// rotating cyclically through all 8 bottles every week.
-    #[must_use]
-    pub(crate) fn for_week_monday(monday_iso: &str) -> Self {
-        let days = day_diff_iso("2026-01-05", monday_iso);
+    pub(crate) fn for_week_monday(week_date_iso: &str) -> Self {
+        let days = day_diff_iso("2026-01-04", week_date_iso);
         let idx = days.div_euclid(7).rem_euclid(Self::ALL.len() as i64) as usize;
         Self::ALL[idx]
     }
@@ -1250,32 +1236,6 @@ impl DayVesselPreference {
             Self::AutoWeekly => Some(DayVesselStyle::for_week_monday(monday_iso)),
             Self::Style(s) => Some(s),
             Self::ClassicCards => None,
-        }
-    }
-
-    #[must_use]
-    pub(crate) const fn as_value(self) -> &'static str {
-        match self {
-            Self::AutoWeekly => "auto-weekly",
-            Self::Style(s) => s.as_value(),
-            Self::ClassicCards => "classic",
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn from_value(raw: &str) -> Self {
-        match raw {
-            "auto-weekly" => Self::AutoWeekly,
-            "crystal" => Self::Style(DayVesselStyle::Crystal),
-            "walnut" => Self::Style(DayVesselStyle::Walnut),
-            "metal" => Self::Style(DayVesselStyle::Metal),
-            "vial" => Self::Style(DayVesselStyle::Vial),
-            "beaker" => Self::Style(DayVesselStyle::Beaker),
-            "cone" => Self::Style(DayVesselStyle::Cone),
-            "round" => Self::Style(DayVesselStyle::Round),
-            "measure" => Self::Style(DayVesselStyle::Measure),
-            "classic" => Self::ClassicCards,
-            _ => Self::AutoWeekly,
         }
     }
 }
@@ -4625,6 +4585,16 @@ pub(crate) fn monday_of_iso(iso: &str) -> String {
     format_iso_date(d.add_days(-back))
 }
 
+/// Returns the Sunday starting the Sunday-through-Saturday week containing `iso`.
+#[must_use]
+pub(crate) fn sunday_of_iso(iso: &str) -> String {
+    let Some(d) = parse_iso_date(iso) else {
+        return iso.to_owned();
+    };
+    let back = i64::from(d.weekday().iso_number() % 7);
+    format_iso_date(d.add_days(-back))
+}
+
 /// Returns 7 consecutive ISO dates starting from `start_iso`.
 #[must_use]
 pub(crate) fn week_days_iso(start_iso: &str) -> Vec<String> {
@@ -5711,5 +5681,8 @@ mod tests {
         assert!(!parsed.task_circle_solid_done);
         assert_eq!(parsed.day_vessel_pref, DayVesselPreference::AutoWeekly);
         assert!(parsed.day_vessel_animated);
+        assert_eq!(sunday_of_iso("2026-12-30"), "2026-12-27");
+        assert_eq!(sunday_of_iso("2026-12-27"), "2026-12-27");
+        assert_eq!(sunday_of_iso("2027-01-02"), "2026-12-27");
     }
 }
