@@ -163,7 +163,7 @@ pub(crate) fn icon_button(
         } else {
             ButtonVariant::Ghost
         })
-        .size(Size::Sm)
+        .size(if icon_px >= 22.0 { Size::Md } else { Size::Sm })
         .icon_only(true)
         .accessibility_label(Some(label))
         .on_press(move |_: &nsh_ui::PressEvent| on_press())

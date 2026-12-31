@@ -206,26 +206,26 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .child(
                     view()
                         .w_full()
-                        .py(px(6.0))
+                        .py(px(8.0))
                         .px(px(8.0))
                         .rounded(px(radius::CHIP))
                         .bg(move || theme.get().palette().base)
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .child(icon_preview(pack, IconKind::Sun, 18.0, move || {
+                        .child(icon_preview(pack, IconKind::Sun, 25.0, move || {
                             theme.get().palette().accent
                         }))
                         .child(icon_preview(
                             pack,
                             IconKind::CalendarDays,
-                            18.0,
+                            25.0,
                             move || theme.get().palette().ink,
                         ))
-                        .child(icon_preview(pack, IconKind::Timer, 18.0, move || {
+                        .child(icon_preview(pack, IconKind::Timer, 25.0, move || {
                             theme.get().palette().green
                         }))
-                        .child(icon_preview(pack, IconKind::BellRing, 18.0, move || {
+                        .child(icon_preview(pack, IconKind::BellRing, 25.0, move || {
                             theme.get().palette().muted
                         })),
                 )

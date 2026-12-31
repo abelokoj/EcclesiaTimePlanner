@@ -293,7 +293,7 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                         .child(icon_button(
                             store.theme,
                             IconKind::PanelLeft,
-                            17.0,
+                            25.0,
                             "Toggle sidebar",
                             false,
                             move || store.sidebar_collapsed.set(true),
@@ -308,8 +308,8 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                 .on_press(move || store.open_dialog(DialogKind::SearchPalette))
                 .mx(px(3.0))
                 .mb(px(16.0))
-                .h(px(37.0))
-                .px(px(12.0))
+                .h(px(40.0))
+                .px(px(10.0))
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
@@ -319,7 +319,7 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                 .border_color(move || store.theme.get().palette().line)
                 .transition_colors()
                 .hover(move |s| s.border_color(move || store.theme.get().palette().muted))
-                .child(icon(IconKind::Search, 16.0, move || {
+                .child(icon(IconKind::Search, 25.0, move || {
                     store.theme.get().palette().muted
                 }))
                 .child(
@@ -499,11 +499,11 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
         .selected(is_selected)
         .on_press(move || store.go(section))
         .w_full()
-        .min_h(px(36.0))
-        .px(px(12.0))
+        .min_h(px(38.0))
+        .px(px(10.0))
         .flex_row()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(11.0))
         .rounded(px(radius::NAV))
         .border_curve(BorderCurve::Continuous)
         .bg(move || {
@@ -528,7 +528,7 @@ fn nav_item_row(store: AppStore, section: NavSection) -> impl IntoElement {
         })
         .child(icon_with_tick(
             section.icon(),
-            19.0,
+            25.0,
             move || {
                 let p = store.theme.get().palette();
                 if is_selected() { p.accent } else { p.muted }
@@ -592,8 +592,8 @@ fn appearance_toggle_button(store: AppStore) -> impl IntoElement {
     button()
         .accessibility_label("Switch appearance")
         .on_press(move || store.toggle_light_dark())
-        .w(px(32.0))
-        .h(px(32.0))
+        .w(px(36.0))
+        .h(px(36.0))
         .flex_shrink(0.0)
         .items_center()
         .justify_center()
@@ -605,7 +605,7 @@ fn appearance_toggle_button(store: AppStore) -> impl IntoElement {
             let dark = store.theme.get().is_dark();
             icon(
                 if dark { IconKind::Sun } else { IconKind::Moon },
-                17.0,
+                25.0,
                 move || store.theme.get().palette().muted,
             )
         }))
@@ -654,7 +654,7 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
     view()
         .test_id("window-title-bar")
         .w_full()
-        .h(px(44.0))
+        .h(px(46.0))
         .flex_shrink(0.0)
         .flex_row()
         .items_center()
@@ -688,7 +688,7 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
                     .child(icon_button(
                         store.theme,
                         IconKind::PanelLeft,
-                        18.0,
+                        25.0,
                         "Toggle sidebar",
                         true,
                         move || store.sidebar_collapsed.set(false),
@@ -841,7 +841,7 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(7.0))
-                .child(icon(IconKind::Clock3, 15.0, move || {
+                .child(icon(IconKind::Clock3, 25.0, move || {
                     store.theme.get().palette().muted
                 }))
                 .child(
@@ -865,13 +865,13 @@ fn inline_status_strip(store: AppStore) -> impl IntoElement {
                     .cursor(Cursor::Pointer)
                     .on_press(move || store.go(NavSection::Reminders))
                     .relative()
-                    .w(px(32.0))
-                    .h(px(32.0))
+                    .w(px(36.0))
+                    .h(px(36.0))
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::CHIP))
                     .hover(move |s| s.bg(move || store.theme.get().palette().well))
-                    .child(icon(IconKind::Bell, 17.0, move || {
+                    .child(icon(IconKind::Bell, 25.0, move || {
                         store.theme.get().palette().muted
                     }))
                     .child(when(
@@ -1164,8 +1164,8 @@ fn render_folder_sculpted_rail(
         .hover(move |s| s.bg(move || store.theme.get().palette().soft))
         .child(
             view()
-                .w(px(30.0))
-                .h(px(30.0))
+                .w(px(36.0))
+                .h(px(36.0))
                 .flex_shrink(0.0)
                 .items_center()
                 .justify_center()
@@ -1173,7 +1173,7 @@ fn render_folder_sculpted_rail(
                 .bg(move || tone.habit_soft(&store.theme.get().palette()))
                 .border(px(1.5))
                 .border_color(move || tone.habit_soft_border(&store.theme.get().palette()))
-                .child(project_icon(&icon_name, tone, 17.0)),
+                .child(project_icon(&icon_name, tone, 25.0)),
         )
         .child(
             text(title)
@@ -1221,7 +1221,7 @@ fn render_folder_sculpted_rail(
 
     if expanded && !children.is_empty() {
         let mut branch_col = view()
-            .ml(px(18.0))
+            .ml(px(21.0))
             .pl(px(11.0))
             .gap(px(3.0))
             .border_l(px(2.0))
@@ -1237,7 +1237,7 @@ fn render_folder_sculpted_rail(
                         view()
                             .absolute()
                             .left(px(-11.0))
-                            .top(px(16.0))
+                            .top(px(19.0))
                             .w(px(8.0))
                             .h(px(1.5))
                             .rounded(px(radius::PILL))
@@ -1295,16 +1295,16 @@ fn render_folder_card(
                 .gap(px(8.0))
                 .child(
                     view()
-                        .w(px(28.0))
-                        .h(px(28.0))
+                        .w(px(36.0))
+                        .h(px(36.0))
                         .flex_shrink(0.0)
                         .items_center()
                         .justify_center()
-                        .rounded(px(9.0))
+                        .rounded(px(10.0))
                         .bg(move || tone.habit_soft(&store.theme.get().palette()))
                         .border_1()
                         .border_color(move || tone.habit_soft_border(&store.theme.get().palette()))
-                        .child(project_icon(&icon_name, tone, 16.0)),
+                        .child(project_icon(&icon_name, tone, 25.0)),
                 )
                 .child(
                     view()
@@ -1420,9 +1420,9 @@ fn sidebar_project_row(
         .on_press(move || store.filter_project(Some(pid_click.clone())))
         .relative()
         .w_full()
-        .min_h(px(33.0))
-        .px(px(7.0))
-        .py(px(4.0))
+        .min_h(px(38.0))
+        .px(px(6.0))
+        .py(px(3.0))
         .flex_row()
         .items_center()
         .gap(px(8.0))
@@ -1477,14 +1477,14 @@ fn sidebar_project_row(
         ))
         .child(
             view()
-                .w(px(24.0))
-                .h(px(24.0))
+                .w(px(32.0))
+                .h(px(32.0))
                 .flex_shrink(0.0)
                 .items_center()
                 .justify_center()
-                .rounded(px(7.0))
+                .rounded(px(8.0))
                 .bg(move || tone.habit_soft(&store.theme.get().palette()))
-                .child(project_icon(&icon_name, tone, 14.0)),
+                .child(project_icon(&icon_name, tone, 25.0)),
         )
         .child(
             text(title.clone())
