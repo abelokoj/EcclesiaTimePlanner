@@ -2262,18 +2262,52 @@ fn project_icon_picker_dropdown(
         })
 }
 
-fn render_project_dialog(store: AppStore) -> AnyElement {
+fn render_project_dialog(
+    store: AppStore,
+    project_id: Option<String>,
+    default_folder_id: Option<String>,
+) -> AnyElement {
     let theme = store.theme;
+    let existing = project_id.as_deref().and_then(|id| {
+        store
+            .projects
+            .with_untracked(|list| list.iter().find(|p| p.id == id).cloned())
+    });
     let default_idx = store.projects.with_untracked(Vec::len) % 6;
-    let title_sig = signal(String::new());
-    let tone_sig = signal(ProjectTone::all()[default_idx]);
-    let icon_sig = signal("Folder".to_owned());
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |p| p.title.clone()),
+    );
+    let tone_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(|| ProjectTone::all()[default_idx], |p| p.tone),
+    );
+    let icon_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(|| "Folder".to_owned(), |p| p.icon.clone()),
+    );
+    let initial_folder = existing
+        .as_ref()
+        .and_then(|p| p.folder_id.clone())
+        .or(default_folder_id);
+    let folder_sig = signal(initial_folder);
     let err_sig = signal(String::new());
 
-    let submit = move || match store.add_project(
+    let mut folder_items = vec![SelectItem::new("__none__", "No folder (Top-level)")];
+    for f in store.project_folders.get_untracked() {
+        folder_items.push(SelectItem::new(f.id, f.title).group("Folders"));
+    }
+
+    let pid_submit = project_id.clone();
+    let submit = move || match store.upsert_project(
+        pid_submit.as_deref(),
         title_sig.get_untracked(),
         tone_sig.get_untracked(),
         icon_sig.get_untracked(),
+        folder_sig.get_untracked(),
     ) {
         Ok(()) => store.close_dialog(),
         Err(msg) => err_sig.set(msg),
@@ -2281,6 +2315,32 @@ fn render_project_dialog(store: AppStore) -> AnyElement {
 
     let tone_picker = color_tone_picker(theme, store.tickmark_style, tone_sig, "", false);
     let icon_picker = project_icon_picker_dropdown(theme, tone_sig, icon_sig);
+    let folder_picker = nsh_ui::select()
+        .items(folder_items)
+        .value(move || {
+            let val = folder_sig.get().unwrap_or_else(|| "__none__".to_owned());
+            nsh_ui::SelectValue::Controlled(Some(SharedString::from(val)))
+        })
+        .on_change(move |value: &Option<SharedString>| {
+            let next = value
+                .as_deref()
+                .filter(|v| *v != "__none__")
+                .map(str::to_owned);
+            folder_sig.set(next);
+        })
+        .size(nsh_ui::Size::Sm)
+        .accessibility_label("Project folder");
+
+    let heading = if existing.is_some() {
+        "Edit project"
+    } else {
+        "New project"
+    };
+    let ok_label = if existing.is_some() {
+        "Save project"
+    } else {
+        "Create project"
+    };
 
     let body = view()
         .w_full()
@@ -2290,12 +2350,92 @@ fn render_project_dialog(store: AppStore) -> AnyElement {
             "Project name",
             text_input(theme, "Project name", title_sig, move |_| submit()),
         ))
+        .child(field_group(theme, "Folder", folder_picker))
         .child(field_group(theme, "Color", tone_picker))
         .child(field_group(theme, "Icon", icon_picker))
         .child(error_banner(theme, err_sig))
-        .child(action_footer(store, None, "Create project", submit));
+        .child(action_footer(store, None, ok_label, submit));
 
-    dialog_shell(store, "New project", body).into_element()
+    dialog_shell(store, heading, body).into_element()
+}
+
+fn render_project_folder_dialog(store: AppStore, folder_id: Option<String>) -> AnyElement {
+    let theme = store.theme;
+    let existing = folder_id.as_deref().and_then(|id| {
+        store
+            .project_folders
+            .with_untracked(|list| list.iter().find(|f| f.id == id).cloned())
+    });
+    let default_idx = store.project_folders.with_untracked(Vec::len) % 6;
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |f| f.title.clone()),
+    );
+    let tone_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(|| ProjectTone::all()[default_idx], |f| f.tone),
+    );
+    let icon_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(|| "Folder".to_owned(), |f| f.icon.clone()),
+    );
+    let err_sig = signal(String::new());
+
+    let fid_submit = folder_id.clone();
+    let submit = move || match store.upsert_project_folder(
+        fid_submit.as_deref(),
+        title_sig.get_untracked(),
+        tone_sig.get_untracked(),
+        icon_sig.get_untracked(),
+    ) {
+        Ok(()) => store.close_dialog(),
+        Err(msg) => err_sig.set(msg),
+    };
+
+    let delete_btn = folder_id.map(|fid| {
+        subtle_button(
+            theme,
+            Some(IconKind::Trash2),
+            "Delete folder",
+            false,
+            move || {
+                store.delete_project_folder(&fid);
+                store.close_dialog();
+            },
+        )
+        .into_element()
+    });
+
+    let tone_picker = color_tone_picker(theme, store.tickmark_style, tone_sig, "", false);
+    let icon_picker = project_icon_picker_dropdown(theme, tone_sig, icon_sig);
+    let heading = if existing.is_some() {
+        "Edit folder"
+    } else {
+        "New folder"
+    };
+    let ok_label = if existing.is_some() {
+        "Save folder"
+    } else {
+        "Create folder"
+    };
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Folder name",
+            text_input(theme, "e.g. Academic", title_sig, move |_| submit()),
+        ))
+        .child(field_group(theme, "Color", tone_picker))
+        .child(field_group(theme, "Icon", icon_picker))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, delete_btn, ok_label, submit));
+
+    dialog_shell(store, heading, body).into_element()
 }
 
 fn render_habit_dialog(store: AppStore, habit_id: Option<String>) -> AnyElement {
@@ -5402,16 +5542,20 @@ fn render_whats_new_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
     let highlights = [
         (
+            "Day Vessels V2 with Weekly Auto-Rotation (v0.3.0)",
+            "Today's week strip now features 8 live GPU-rendered laboratory glassware styles (Crystal, Walnut, Metal, Vial, Beaker, Cone, Round, Measure) that rotate cyclically every week by default, plus a full gallery and color/units controls in Settings.",
+        ),
+        (
+            "Collapsible Project Folders (v0.3.0)",
+            "Organize projects into collapsible sidebar folders with the Sculpted Rail layout (default) or elevated Folder Cards in Settings, complete with right-click move/edit menus.",
+        ),
+        (
+            "Colored Task Circles & Today Completed Tray (v0.3.0)",
+            "Task circles now tint in each project's color (with Tinted + Tick on completion, and optional Solid Fill toggles in Settings), while completed Today tasks drop into a collapsible bottom tray with strikethrough titles.",
+        ),
+        (
             "Task & Schedule Action Modes + Right-Click Menu (v0.2.2)",
             "Choose Tick mark, Track time, or Both when creating or editing tasks and schedule blocks. Right-click any card or click + to log time spent retroactively or mark done without tracking.",
-        ),
-        (
-            "Smarter Windows Installer (v0.2.1)",
-            "Installation Scope now detects existing Current User and All Users installations with their folder paths, and uses crisp UTF-8 wide-angle navigation chevrons.",
-        ),
-        (
-            "Native Shell 0.11.1 & nsh-ui Polish",
-            "Unified semantic tokens, concentric corners, tactile press states, progress bars, spinners, and keyboard caps across all 10 themes.",
         ),
         (
             "Kubai Icons as Default",
@@ -5420,10 +5564,6 @@ fn render_whats_new_dialog(store: AppStore) -> AnyElement {
         (
             "Dedicated About Page & In-App Updater",
             "Check GitHub Releases directly from About or Settings, skip releases per version, inspect sanitized diagnostics, and update in place.",
-        ),
-        (
-            "Offline-First Encrypted Vault",
-            "All tasks, habits, reminders, focus logs, and world clock pins stay encrypted locally with Argon2id + XChaCha20-Poly1305.",
         ),
     ];
 
@@ -5498,7 +5638,11 @@ pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
             len_min,
             schedule_mode,
         } => render_task_dialog(store, task_id, day, start_min, len_min, schedule_mode),
-        DialogKind::Project => render_project_dialog(store),
+        DialogKind::Project {
+            project_id,
+            default_folder_id,
+        } => render_project_dialog(store, project_id, default_folder_id),
+        DialogKind::ProjectFolder { folder_id } => render_project_folder_dialog(store, folder_id),
         DialogKind::Habit { habit_id } => render_habit_dialog(store, habit_id),
         DialogKind::TrackTime { preselect_task_id } => {
             render_track_time_dialog(store, preselect_task_id)

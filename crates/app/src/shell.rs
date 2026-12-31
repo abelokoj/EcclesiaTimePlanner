@@ -13,13 +13,17 @@ use nsh_core::geometry::percentage;
 use nsh_core::keymap::When;
 use nsh_core::platform::Appearance;
 use nsh_core::prelude::*;
+use nsh_ui::{
+    MenuItemVariant, context_menu, dropdown_menu, dropdown_menu_item, dropdown_menu_label,
+    dropdown_menu_separator, dropdown_menu_sub, dropdown_menu_sub_trigger,
+};
 
 use crate::audio_playback::AmbientAudioHandle;
 use crate::features;
 use crate::persistence::is_ephemeral_test_process;
 use crate::state::{
-    AppStore, DialogKind, FocusSound, NavSection, format_clock_ms, format_live_clock,
-    reminder_is_done,
+    AppStore, DayVesselPreference, DialogKind, FocusSound, NavSection, ProjectFolder,
+    ProjectFolderStyle, ProjectItem, format_clock_ms, format_live_clock, reminder_is_done,
 };
 use crate::ui::controls::icon_button;
 use crate::ui::icons::{IconKind, IconPackContext, icon, icon_with_tick, project_icon};
@@ -97,6 +101,10 @@ pub(crate) fn Shell() -> impl IntoElement {
             || (store.nav.get_untracked() == NavSection::Focus
                 && store.settings.with_untracked(|s| {
                     s.dial_variant == crate::state::FocusDialVariant::SweepHand || s.show_dial_hands
+                }))
+            || (store.nav.get_untracked() == NavSection::Today
+                && store.settings.with_untracked(|s| {
+                    s.day_vessel_animated && s.day_vessel_pref != DayVesselPreference::ClassicCards
                 }));
         if needs_fast_tick {
             store.now_ms.set(crate::state::now_ms());
@@ -364,7 +372,7 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                     .child(
                         view()
                             .mt(px(18.0))
-                            .mb(px(6.0))
+                            .mb(px(8.0))
                             .pl(px(12.0))
                             .pr(px(4.0))
                             .flex_row()
@@ -376,70 +384,53 @@ fn sidebar_rail(store: AppStore) -> impl IntoElement {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(move || store.theme.get().palette().muted),
                             )
-                            .child(icon_button(
-                                store.theme,
-                                IconKind::Plus,
-                                15.0,
-                                "New project",
-                                false,
-                                move || store.open_dialog(DialogKind::Project),
-                            )),
+                            .child(
+                                dropdown_menu()
+                                    .content_class("w-48")
+                                    .trigger(
+                                        button()
+                                            .accessibility_label("New project or folder")
+                                            .cursor(Cursor::Pointer)
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(radius::CHIP))
+                                            .hover(move |s| {
+                                                s.bg(move || store.theme.get().palette().soft)
+                                            })
+                                            .child(icon(IconKind::Plus, 15.0, move || {
+                                                store.theme.get().palette().muted
+                                            })),
+                                    )
+                                    .child(
+                                        dropdown_menu_item()
+                                            .on_select(move || {
+                                                store.open_dialog(DialogKind::Project {
+                                                    project_id: None,
+                                                    default_folder_id: None,
+                                                });
+                                            })
+                                            .child(icon(IconKind::Plus, 14.0, move || {
+                                                store.theme.get().palette().accent
+                                            }))
+                                            .child("New project"),
+                                    )
+                                    .child(
+                                        dropdown_menu_item()
+                                            .on_select(move || {
+                                                store.open_dialog(DialogKind::ProjectFolder {
+                                                    folder_id: None,
+                                                });
+                                            })
+                                            .child(icon(IconKind::Folder, 14.0, move || {
+                                                store.theme.get().palette().muted
+                                            }))
+                                            .child("New folder"),
+                                    ),
+                            ),
                     )
-                    .child(each(
-                        move || store.projects.get(),
-                        |p| p.id.clone(),
-                        move |p_sig, _idx| {
-                            let p = p_sig.get_untracked();
-                            let pid = p.id.clone();
-                            let title = p.title.clone();
-                            let is_selected = move || {
-                                p_sig.with(|item| {
-                                    store
-                                        .project_filter
-                                        .with(|f| f.as_deref() == Some(item.id.as_str()))
-                                })
-                            };
-                            button()
-                                .accessibility_label(title.clone())
-                                .selected(is_selected)
-                                .cursor(Cursor::Pointer)
-                                .on_press(move || store.filter_project(Some(pid.clone())))
-                                .w_full()
-                                .min_h(px(33.0))
-                                .px(px(12.0))
-                                .flex_row()
-                                .items_center()
-                                .gap(px(12.0))
-                                .rounded(px(radius::NAV))
-                                .bg(move || {
-                                    let pal = store.theme.get().palette();
-                                    if is_selected() {
-                                        pal.tint
-                                    } else {
-                                        pal.rail.opacity(0.0)
-                                    }
-                                })
-                                .hover(move |s| {
-                                    s.bg(move || {
-                                        let pal = store.theme.get().palette();
-                                        if is_selected() { pal.tint } else { pal.soft }
-                                    })
-                                })
-                                .child(project_icon(&p.icon, p.tone, 18.0))
-                                .child(
-                                    text(title)
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || {
-                                            let pal = store.theme.get().palette();
-                                            if is_selected() { pal.accent } else { pal.text }
-                                        }),
-                                )
-                        },
-                    )),
+                    .child(sidebar_projects_tree(store)),
             ),
         )
         .child(
@@ -991,6 +982,570 @@ fn modal_host(store: AppStore) -> impl IntoElement {
                         ))),
                 ),
         )
+}
+
+fn sidebar_projects_tree(store: AppStore) -> impl IntoElement {
+    dynamic(move || {
+        let folders = store.project_folders.get();
+        let projects = store.projects.get();
+        let style = store.settings.with(|s| s.project_folder_style);
+        // Subscribe to task updates so open-task count badges stay live.
+        store.tasks.with(|_| {});
+
+        let mut col = view()
+            .w_full()
+            .gap(px(if style == ProjectFolderStyle::FolderCards {
+                8.0
+            } else {
+                6.0
+            }));
+
+        for folder in &folders {
+            let children: Vec<ProjectItem> = projects
+                .iter()
+                .filter(|p| p.folder_id.as_deref() == Some(folder.id.as_str()))
+                .cloned()
+                .collect();
+            let folder_open: usize = children
+                .iter()
+                .map(|p| store.open_tasks_count_for_project(&p.id))
+                .sum();
+            match style {
+                ProjectFolderStyle::SculptedRail => {
+                    col = col.child(render_folder_sculpted_rail(
+                        store,
+                        folder.clone(),
+                        children,
+                        folder_open,
+                        folders.clone(),
+                    ));
+                }
+                ProjectFolderStyle::FolderCards => {
+                    col = col.child(render_folder_card(
+                        store,
+                        folder.clone(),
+                        children,
+                        folder_open,
+                        folders.clone(),
+                    ));
+                }
+            }
+        }
+
+        // Projects not attached to any existing folder appear cleanly below.
+        let ungrouped: Vec<ProjectItem> = projects
+            .iter()
+            .filter(|p| {
+                p.folder_id
+                    .as_deref()
+                    .is_none_or(|fid| !folders.iter().any(|f| f.id == fid))
+            })
+            .cloned()
+            .collect();
+        if !ungrouped.is_empty() {
+            let mut loose = view().w_full().gap(px(2.0)).pt(px(2.0));
+            for proj in ungrouped {
+                loose = loose.child(sidebar_project_row(
+                    store,
+                    proj,
+                    folders.clone(),
+                    false,
+                    false,
+                ));
+            }
+            col = col.child(loose);
+        }
+
+        col.into_element()
+    })
+}
+
+fn wrap_folder_context_menu(
+    store: AppStore,
+    folder: ProjectFolder,
+    trigger_el: impl IntoElement,
+) -> impl IntoElement {
+    let fid_add = folder.id.clone();
+    let fid_edit = folder.id.clone();
+    let fid_toggle = folder.id.clone();
+    let fid_del = folder.id.clone();
+    let expanded = folder.expanded;
+
+    context_menu()
+        .trigger(trigger_el)
+        .content_class("w-52")
+        .child(dropdown_menu_label().child(folder.title))
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    store.open_dialog(DialogKind::Project {
+                        project_id: None,
+                        default_folder_id: Some(fid_add.clone()),
+                    });
+                })
+                .child(icon(IconKind::Plus, 14.0, move || {
+                    store.theme.get().palette().accent
+                }))
+                .child("Add project here"),
+        )
+        .child(
+            dropdown_menu_item()
+                .on_select(move || store.toggle_project_folder(&fid_toggle))
+                .child(icon(
+                    if expanded {
+                        IconKind::ChevronRight
+                    } else {
+                        IconKind::ChevronDown
+                    },
+                    14.0,
+                    move || store.theme.get().palette().muted,
+                ))
+                .child(if expanded {
+                    "Collapse folder"
+                } else {
+                    "Expand folder"
+                }),
+        )
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    store.open_dialog(DialogKind::ProjectFolder {
+                        folder_id: Some(fid_edit.clone()),
+                    });
+                })
+                .child(icon(IconKind::Pencil, 14.0, move || {
+                    store.theme.get().palette().muted
+                }))
+                .child("Edit folder"),
+        )
+        .child(dropdown_menu_separator())
+        .child(
+            dropdown_menu_item()
+                .variant(MenuItemVariant::Destructive)
+                .on_select(move || store.delete_project_folder(&fid_del))
+                .child(icon(IconKind::Trash2, 14.0, move || {
+                    store.theme.get().palette().danger
+                }))
+                .child("Delete folder"),
+        )
+}
+
+/// Option 3 (Refined, Default): 30px rounded-square tinted icon medallion, hairline header
+/// divider, count pill, and connected tonal vertical branch rail.
+fn render_folder_sculpted_rail(
+    store: AppStore,
+    folder: ProjectFolder,
+    children: Vec<ProjectItem>,
+    open_count: usize,
+    all_folders: Vec<ProjectFolder>,
+) -> impl IntoElement {
+    let fid = folder.id.clone();
+    let tone = folder.tone;
+    let expanded = folder.expanded;
+    let title = folder.title.clone();
+    let icon_name = folder.icon.clone();
+
+    let header_btn = button()
+        .accessibility_label(format!(
+            "{} folder, {}",
+            title,
+            if expanded { "expanded" } else { "collapsed" }
+        ))
+        .selected(expanded)
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.toggle_project_folder(&fid))
+        .w_full()
+        .px(px(4.0))
+        .py(px(4.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(radius::CONTROL))
+        .hover(move |s| s.bg(move || store.theme.get().palette().soft))
+        .child(
+            view()
+                .w(px(30.0))
+                .h(px(30.0))
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .rounded(px(10.0))
+                .bg(move || tone.habit_soft(&store.theme.get().palette()))
+                .border(px(1.5))
+                .border_color(move || tone.habit_soft_border(&store.theme.get().palette()))
+                .child(project_icon(&icon_name, tone, 17.0)),
+        )
+        .child(
+            text(title)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
+                .text_color(move || store.theme.get().palette().ink),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(6.0))
+                .h(px(1.0))
+                .bg(move || store.theme.get().palette().line),
+        )
+        .child((open_count > 0).then(|| {
+            view()
+                .flex_shrink(0.0)
+                .px(px(6.0))
+                .py(px(1.5))
+                .rounded(px(6.0))
+                .bg(move || tone.habit_soft(&store.theme.get().palette()))
+                .child(
+                    text(open_count.to_string())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || tone.deep_for(&store.theme.get().palette())),
+                )
+        }))
+        .child(icon(
+            if expanded {
+                IconKind::ChevronDown
+            } else {
+                IconKind::ChevronRight
+            },
+            14.0,
+            move || store.theme.get().palette().muted,
+        ));
+
+    let mut group = view()
+        .w_full()
+        .gap(px(4.0))
+        .child(wrap_folder_context_menu(store, folder, header_btn));
+
+    if expanded && !children.is_empty() {
+        let mut branch_col = view()
+            .ml(px(18.0))
+            .pl(px(11.0))
+            .gap(px(3.0))
+            .border_l(px(2.0))
+            .border_color(move || tone.habit_soft_border(&store.theme.get().palette()));
+
+        for proj in children {
+            let row = sidebar_project_row(store, proj, all_folders.clone(), true, false);
+            branch_col = branch_col.child(
+                view()
+                    .w_full()
+                    .relative()
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(-11.0))
+                            .top(px(16.0))
+                            .w(px(8.0))
+                            .h(px(1.5))
+                            .rounded(px(radius::PILL))
+                            .bg(move || tone.habit_soft_border(&store.theme.get().palette())),
+                    )
+                    .child(row),
+            );
+        }
+        group = group.child(branch_col);
+    }
+
+    group
+}
+
+/// Option 1 (Refined, Optional in Settings): elevated rounded card per folder with
+/// tinted header wash, 28px jewel icon badge, collapsed summary, and active accent bar.
+fn render_folder_card(
+    store: AppStore,
+    folder: ProjectFolder,
+    children: Vec<ProjectItem>,
+    open_count: usize,
+    all_folders: Vec<ProjectFolder>,
+) -> impl IntoElement {
+    let fid = folder.id.clone();
+    let tone = folder.tone;
+    let expanded = folder.expanded;
+    let title = folder.title.clone();
+    let icon_name = folder.icon.clone();
+    let child_count = children.len();
+
+    let header_btn = button()
+        .accessibility_label(format!(
+            "{} folder, {}",
+            title,
+            if expanded { "expanded" } else { "collapsed" }
+        ))
+        .selected(expanded)
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.toggle_project_folder(&fid))
+        .w_full()
+        .px(px(10.0))
+        .py(px(8.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .bg(move || tone.wash_for(&store.theme.get().palette()))
+        .hover(move |s| s.opacity(0.95))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .flex_shrink(0.0)
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(9.0))
+                        .bg(move || tone.habit_soft(&store.theme.get().palette()))
+                        .border_1()
+                        .border_color(move || tone.habit_soft_border(&store.theme.get().palette()))
+                        .child(project_icon(&icon_name, tone, 16.0)),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(
+                            text(title)
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .text_color(move || store.theme.get().palette().ink),
+                        )
+                        .child((!expanded).then(|| {
+                            let noun = if child_count == 1 {
+                                "project"
+                            } else {
+                                "projects"
+                            };
+                            text(format!("{child_count} {noun}"))
+                                .text_size(px(11.0))
+                                .text_color(move || store.theme.get().palette().muted)
+                        })),
+                ),
+        )
+        .child(
+            view()
+                .flex_shrink(0.0)
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child((open_count > 0).then(|| {
+                    view()
+                        .px(px(6.5))
+                        .py(px(1.5))
+                        .rounded(px(radius::PILL))
+                        .bg(move || tone.habit_soft(&store.theme.get().palette()))
+                        .child(
+                            text(open_count.to_string())
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(move || tone.deep_for(&store.theme.get().palette())),
+                        )
+                }))
+                .child(icon(
+                    if expanded {
+                        IconKind::ChevronDown
+                    } else {
+                        IconKind::ChevronRight
+                    },
+                    14.0,
+                    move || store.theme.get().palette().muted,
+                )),
+        );
+
+    let mut card = view()
+        .w_full()
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(move || store.theme.get().palette().line)
+        .bg(move || store.theme.get().palette().panel)
+        .overflow_hidden()
+        .child(wrap_folder_context_menu(store, folder, header_btn));
+
+    if expanded && !children.is_empty() {
+        let mut body = view()
+            .w_full()
+            .p(px(5.0))
+            .gap(px(2.0))
+            .border_t_1()
+            .border_color(move || store.theme.get().palette().line);
+        for proj in children {
+            body = body.child(sidebar_project_row(
+                store,
+                proj,
+                all_folders.clone(),
+                false,
+                true,
+            ));
+        }
+        card = card.child(body);
+    }
+
+    card
+}
+
+fn sidebar_project_row(
+    store: AppStore,
+    proj: ProjectItem,
+    all_folders: Vec<ProjectFolder>,
+    rail_elevated_active: bool,
+    card_accent_bar: bool,
+) -> impl IntoElement {
+    let pid_click = proj.id.clone();
+    let pid_sel = proj.id.clone();
+    let pid_edit = proj.id.clone();
+    let pid_move_root = proj.id.clone();
+    let title = proj.title.clone();
+    let icon_name = proj.icon.clone();
+    let tone = proj.tone;
+    let open_count = store.open_tasks_count_for_project(&proj.id);
+
+    let is_selected = move || {
+        store
+            .project_filter
+            .with(|f| f.as_deref() == Some(pid_sel.as_str()))
+    };
+
+    let row_btn = button()
+        .accessibility_label(title.clone())
+        .selected(is_selected)
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.filter_project(Some(pid_click.clone())))
+        .relative()
+        .w_full()
+        .min_h(px(33.0))
+        .px(px(7.0))
+        .py(px(4.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(move || {
+            let pal = store.theme.get().palette();
+            if is_selected() && rail_elevated_active {
+                pal.accent.opacity(0.42)
+            } else {
+                pal.rail.opacity(0.0)
+            }
+        })
+        .bg(move || {
+            let pal = store.theme.get().palette();
+            if is_selected() {
+                if rail_elevated_active {
+                    pal.panel
+                } else {
+                    pal.tint
+                }
+            } else {
+                pal.rail.opacity(0.0)
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                let pal = store.theme.get().palette();
+                if is_selected() {
+                    if rail_elevated_active {
+                        pal.panel
+                    } else {
+                        pal.tint
+                    }
+                } else {
+                    pal.soft
+                }
+            })
+        })
+        .child(when(
+            move || card_accent_bar && is_selected(),
+            move || {
+                view()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(7.0))
+                    .bottom(px(7.0))
+                    .w(px(3.0))
+                    .rounded(px(radius::PILL))
+                    .bg(move || store.theme.get().palette().accent)
+            },
+        ))
+        .child(
+            view()
+                .w(px(24.0))
+                .h(px(24.0))
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .rounded(px(7.0))
+                .bg(move || tone.habit_soft(&store.theme.get().palette()))
+                .child(project_icon(&icon_name, tone, 14.0)),
+        )
+        .child(
+            text(title.clone())
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    let pal = store.theme.get().palette();
+                    if is_selected() { pal.ink } else { pal.text }
+                }),
+        )
+        .child((open_count > 0).then(|| {
+            text(open_count.to_string())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+                .text_color(move || {
+                    let pal = store.theme.get().palette();
+                    if is_selected() { pal.accent } else { pal.muted }
+                })
+        }));
+
+    let mut move_sub = dropdown_menu_sub()
+        .trigger(dropdown_menu_sub_trigger().child("Move to folder"))
+        .child(
+            dropdown_menu_item()
+                .on_select(move || store.move_project_to_folder(&pid_move_root, None))
+                .child("No folder (Top-level)"),
+        );
+
+    for f in all_folders {
+        let pid_m = proj.id.clone();
+        let fid_m = f.id.clone();
+        move_sub = move_sub.child(
+            dropdown_menu_item()
+                .on_select(move || store.move_project_to_folder(&pid_m, Some(fid_m.clone())))
+                .child(project_icon(&f.icon, f.tone, 14.0))
+                .child(f.title),
+        );
+    }
+
+    context_menu()
+        .trigger(row_btn)
+        .content_class("w-52")
+        .child(dropdown_menu_label().child(title))
+        .child(
+            dropdown_menu_item()
+                .on_select(move || {
+                    store.open_dialog(DialogKind::Project {
+                        project_id: Some(pid_edit.clone()),
+                        default_folder_id: None,
+                    });
+                })
+                .child(icon(IconKind::Pencil, 14.0, move || {
+                    store.theme.get().palette().muted
+                }))
+                .child("Edit project"),
+        )
+        .child(move_sub)
 }
 
 fn snackbar_toast(store: AppStore) -> impl IntoElement {

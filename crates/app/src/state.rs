@@ -135,6 +135,22 @@ impl NavSection {
     }
 }
 
+fn default_folder_icon() -> String {
+    "Folder".to_owned()
+}
+
+/// Collapsible project folder (area) grouping related projects in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProjectFolder {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) tone: ProjectTone,
+    #[serde(default = "default_folder_icon")]
+    pub(crate) icon: String,
+    #[serde(default = "default_true")]
+    pub(crate) expanded: bool,
+}
+
 /// Workspace project category shown in the sidebar rail and task badges.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProjectItem {
@@ -142,6 +158,8 @@ pub(crate) struct ProjectItem {
     pub(crate) title: String,
     pub(crate) tone: ProjectTone,
     pub(crate) icon: String,
+    #[serde(default)]
+    pub(crate) folder_id: Option<String>,
 }
 
 /// Completion and tracking control style for a task or scheduled time block.
@@ -1147,6 +1165,169 @@ impl ScheduleRoadmapStyle {
 /// Quick-pick tickmark sizes (px) shown in Settings (`25 px` default).
 pub(crate) const TICKMARK_SIZE_PRESETS: [u8; 6] = [18, 21, 23, 25, 27, 29];
 
+/// One of the 8 laboratory glassware vessel styles for weekly task progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum DayVesselStyle {
+    #[default]
+    Crystal,
+    Walnut,
+    Metal,
+    Vial,
+    Beaker,
+    Cone,
+    Round,
+    Measure,
+}
+
+impl DayVesselStyle {
+    /// All 8 glassware styles in their cyclic weekly rotation order.
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Crystal,
+        Self::Walnut,
+        Self::Metal,
+        Self::Vial,
+        Self::Beaker,
+        Self::Cone,
+        Self::Round,
+        Self::Measure,
+    ];
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Crystal => "Crystal tubes",
+            Self::Walnut => "Walnut rack",
+            Self::Metal => "Titanium",
+            Self::Vial => "Cork vials",
+            Self::Beaker => "Beakers",
+            Self::Cone => "Conical flasks",
+            Self::Round => "Round flasks",
+            Self::Measure => "Cylinders",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn as_value(self) -> &'static str {
+        match self {
+            Self::Crystal => "crystal",
+            Self::Walnut => "walnut",
+            Self::Metal => "metal",
+            Self::Vial => "vial",
+            Self::Beaker => "beaker",
+            Self::Cone => "cone",
+            Self::Round => "round",
+            Self::Measure => "measure",
+        }
+    }
+
+    /// Deterministically picks the vessel for the week starting on `monday_iso`,
+    /// rotating cyclically through all 8 bottles every week.
+    #[must_use]
+    pub(crate) fn for_week_monday(monday_iso: &str) -> Self {
+        let days = day_diff_iso("2026-01-05", monday_iso);
+        let idx = days.div_euclid(7).rem_euclid(Self::ALL.len() as i64) as usize;
+        Self::ALL[idx]
+    }
+}
+
+/// User preference for the Today weekly vessel strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum DayVesselPreference {
+    /// Automatically rotates through all 8 bottles cyclically every week (default).
+    #[default]
+    AutoWeekly,
+    /// Pins a specific bottle style chosen by the user.
+    Style(DayVesselStyle),
+    /// Classic compact numeric day cards without glassware.
+    ClassicCards,
+}
+
+impl DayVesselPreference {
+    /// Resolves the concrete bottle style for `monday_iso`, or `None` for classic cards.
+    #[must_use]
+    pub(crate) fn resolve(self, monday_iso: &str) -> Option<DayVesselStyle> {
+        match self {
+            Self::AutoWeekly => Some(DayVesselStyle::for_week_monday(monday_iso)),
+            Self::Style(s) => Some(s),
+            Self::ClassicCards => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn as_value(self) -> &'static str {
+        match self {
+            Self::AutoWeekly => "auto-weekly",
+            Self::Style(s) => s.as_value(),
+            Self::ClassicCards => "classic",
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_value(raw: &str) -> Self {
+        match raw {
+            "auto-weekly" => Self::AutoWeekly,
+            "crystal" => Self::Style(DayVesselStyle::Crystal),
+            "walnut" => Self::Style(DayVesselStyle::Walnut),
+            "metal" => Self::Style(DayVesselStyle::Metal),
+            "vial" => Self::Style(DayVesselStyle::Vial),
+            "beaker" => Self::Style(DayVesselStyle::Beaker),
+            "cone" => Self::Style(DayVesselStyle::Cone),
+            "round" => Self::Style(DayVesselStyle::Round),
+            "measure" => Self::Style(DayVesselStyle::Measure),
+            "classic" => Self::ClassicCards,
+            _ => Self::AutoWeekly,
+        }
+    }
+}
+
+/// Liquid color palette mode for Day Vessels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum DayVesselColorMode {
+    /// 7-color weekly spectrum (Mint, Blue, Iris, Rose, Orange, Cyan, Indigo).
+    #[default]
+    ByDay,
+    /// Semantic status colors (Emerald Done, Warm Orange Today, Blue Other).
+    ByStatus,
+}
+
+/// Readout format displayed under each Day Vessel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum DayVesselUnits {
+    /// Task count fraction (`2/4`, or `Done` at 100%).
+    #[default]
+    Count,
+    /// Completion percentage (`50%`, or `Done` at 100%).
+    Percent,
+}
+
+/// Visual layout style for collapsible Project Folders in the left sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum ProjectFolderStyle {
+    /// Sculpted Rail (Option 3 Refined, default): 30px rounded-square tinted icon
+    /// medallions, hairline header divider, and connected tonal vertical branch rail.
+    #[default]
+    SculptedRail,
+    /// Folder Cards (Option 1 Refined): elevated rounded cards with tinted header
+    /// washes, jewel icon badges, and nested project rows.
+    FolderCards,
+}
+
+impl ProjectFolderStyle {
+    pub(crate) const fn as_value(self) -> &'static str {
+        match self {
+            Self::SculptedRail => "sculpted-rail",
+            Self::FolderCards => "folder-cards",
+        }
+    }
+
+    pub(crate) fn from_value(raw: &str) -> Self {
+        match raw {
+            "folder-cards" => Self::FolderCards,
+            _ => Self::SculptedRail,
+        }
+    }
+}
+
 /// Workspace preferences persisted inside the encrypted vault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settings {
@@ -1162,6 +1343,20 @@ pub(crate) struct Settings {
     pub(crate) habit_box_shape: HabitBoxShape,
     #[serde(default)]
     pub(crate) schedule_roadmap_style: ScheduleRoadmapStyle,
+    #[serde(default)]
+    pub(crate) day_vessel_pref: DayVesselPreference,
+    #[serde(default)]
+    pub(crate) day_vessel_color_mode: DayVesselColorMode,
+    #[serde(default)]
+    pub(crate) day_vessel_units: DayVesselUnits,
+    #[serde(default = "default_true")]
+    pub(crate) day_vessel_animated: bool,
+    #[serde(default)]
+    pub(crate) project_folder_style: ProjectFolderStyle,
+    #[serde(default)]
+    pub(crate) task_circle_solid_open: bool,
+    #[serde(default)]
+    pub(crate) task_circle_solid_done: bool,
     #[serde(default)]
     pub(crate) app_icon: AppIconId,
     #[serde(default)]
@@ -1225,6 +1420,13 @@ impl Default for Settings {
             habit_box_style: HabitBoxStyle::CleanOutline,
             habit_box_shape: HabitBoxShape::RoundedSquare,
             schedule_roadmap_style: ScheduleRoadmapStyle::MedallionRail,
+            day_vessel_pref: DayVesselPreference::AutoWeekly,
+            day_vessel_color_mode: DayVesselColorMode::ByDay,
+            day_vessel_units: DayVesselUnits::Count,
+            day_vessel_animated: true,
+            project_folder_style: ProjectFolderStyle::SculptedRail,
+            task_circle_solid_open: false,
+            task_circle_solid_done: false,
             app_icon: AppIconId::default(),
             world_clock_date_style: WorldClockDateStyle::default(),
             focus_scene: FocusSceneId::default(),
@@ -1312,7 +1514,13 @@ pub(crate) enum DialogKind {
         len_min: u16,
         schedule_mode: bool,
     },
-    Project,
+    Project {
+        project_id: Option<String>,
+        default_folder_id: Option<String>,
+    },
+    ProjectFolder {
+        folder_id: Option<String>,
+    },
     Habit {
         habit_id: Option<String>,
     },
@@ -1395,6 +1603,7 @@ pub(crate) struct AppStore {
     pub(crate) reminders_type_filter: Signal<Option<ReminderType>>,
     pub(crate) reminders_date_filter: Signal<Option<String>>,
     pub(crate) reminders_cal_month: Signal<String>,
+    pub(crate) project_folders: Signal<Vec<ProjectFolder>>,
     pub(crate) projects: Signal<Vec<ProjectItem>>,
     pub(crate) tasks: Signal<Vec<TaskItem>>,
     pub(crate) logs: Signal<Vec<TimeLogItem>>,
@@ -1435,6 +1644,24 @@ impl AppStore {
     pub(crate) fn create() -> Self {
         let now = now_ms();
         let now_micros = now_us();
+        let mut snap = snap;
+        // One-time upgrade polish for vaults saved before project folders existed:
+        // attach the 4 built-in projects into Academic / Consulting & Life if none are assigned yet.
+        if !snap.project_folders.is_empty() && snap.projects.iter().all(|p| p.folder_id.is_none()) {
+            let has_academic = snap.project_folders.iter().any(|f| f.id == "academic");
+            let has_consulting = snap
+                .project_folders
+                .iter()
+                .any(|f| f.id == "consulting-life");
+            for proj in &mut snap.projects {
+                if has_academic && matches!(proj.id.as_str(), "research" | "writing") {
+                    proj.folder_id = Some("academic".to_owned());
+                } else if has_consulting && matches!(proj.id.as_str(), "work" | "personal") {
+                    proj.folder_id = Some("consulting-life".to_owned());
+                }
+            }
+        }
+
         let today = today_iso_at(now);
         let loaded = load_workspace_snapshot();
         let fresh_workspace = loaded.is_none();
@@ -1488,6 +1715,7 @@ impl AppStore {
             reminders_type_filter: signal(None),
             reminders_date_filter: signal(None),
             reminders_cal_month: signal(month_anchor),
+            project_folders: signal(snap.project_folders),
             projects: signal(snap.projects),
             tasks: signal(snap.tasks),
             logs: signal(snap.logs),
@@ -1538,6 +1766,7 @@ impl AppStore {
         V3WorkspaceSnapshot {
             schema_version: V3_SCHEMA_VERSION,
             recovery_phrase: self.recovery_phrase.get_untracked(),
+            project_folders: self.project_folders.get_untracked(),
             projects: self.projects.get_untracked(),
             tasks: self.tasks.get_untracked(),
             logs: self.logs.get_untracked(),
@@ -1563,6 +1792,7 @@ impl AppStore {
         self.active_scene.set(snap.settings.focus_scene);
         self.scene_last_swap_ms.set(self.now_ms.get_untracked());
         self.settings.set(snap.settings);
+        self.project_folders.set(snap.project_folders);
         self.projects.set(snap.projects);
         self.tasks.set(snap.tasks);
         self.logs.set(snap.logs);
@@ -1915,6 +2145,76 @@ impl AppStore {
         }
     }
 
+    /// Sets the Day Vessel glassware preference (`AutoWeekly`, pinned bottle, or `ClassicCards`).
+    pub(crate) fn set_day_vessel_pref(&self, pref: DayVesselPreference) {
+        self.settings.update(|s| s.day_vessel_pref = pref);
+        self.save_workspace();
+    }
+
+    /// Sets the Day Vessel liquid color mode (`ByDay` or `ByStatus`).
+    pub(crate) fn set_day_vessel_color_mode(&self, mode: DayVesselColorMode) {
+        self.settings.update(|s| s.day_vessel_color_mode = mode);
+        self.save_workspace();
+    }
+
+    /// Sets the Day Vessel bottom readout format (`Count` or `Percent`).
+    pub(crate) fn set_day_vessel_units(&self, units: DayVesselUnits) {
+        self.settings.update(|s| s.day_vessel_units = units);
+        self.save_workspace();
+    }
+
+    /// Toggles animated liquid waves inside Day Vessels.
+    pub(crate) fn set_day_vessel_animated(&self, animated: bool) {
+        self.settings.update(|s| s.day_vessel_animated = animated);
+        self.save_workspace();
+    }
+
+    /// Sets the sidebar collapsible Project Folder visual style (`SculptedRail` or `FolderCards`).
+    pub(crate) fn set_project_folder_style(&self, style: ProjectFolderStyle) {
+        self.settings.update(|s| s.project_folder_style = style);
+        self.save_workspace();
+    }
+
+    /// Toggles whether incomplete task completion circles render with a full solid fill
+    /// (`true`) or the default tinted project fill (`false`).
+    pub(crate) fn set_task_circle_solid_open(&self, solid: bool) {
+        self.settings.update(|s| s.task_circle_solid_open = solid);
+        self.save_workspace();
+    }
+
+    /// Toggles whether completed task circles render with a full solid fill + contrast tick
+    /// (`true`) or the default tinted fill + colored tick (`false`).
+    pub(crate) fn set_task_circle_solid_done(&self, solid: bool) {
+        self.settings.update(|s| s.task_circle_solid_done = solid);
+        self.save_workspace();
+    }
+
+    /// Count of open (incomplete) tasks belonging to `project_id`.
+    #[must_use]
+    pub(crate) fn open_tasks_count_for_project(&self, project_id: &str) -> usize {
+        self.tasks.with(|list| {
+            list.iter()
+                .filter(|t| !t.done && t.project_id == project_id)
+                .count()
+        })
+    }
+
+    /// Returns `(completed_count, total_count)` across all tasks scheduled or dated on `day_iso`.
+    #[must_use]
+    pub(crate) fn day_completion_stats(&self, day_iso: &str) -> (usize, usize) {
+        self.tasks.with(|list| {
+            let mut done = 0_usize;
+            let mut total = 0_usize;
+            for t in list.iter().filter(|t| t.day == day_iso) {
+                total += 1;
+                if t.done {
+                    done += 1;
+                }
+            }
+            (done, total)
+        })
+    }
+
     /// Looks up a project by id, falling back to the first project.
     #[must_use]
     pub(crate) fn project_by_id(&self, id: &str) -> ProjectItem {
@@ -1928,6 +2228,7 @@ impl AppStore {
                     title: "Work".to_owned(),
                     tone: ProjectTone::Sky,
                     icon: "BriefcaseBusiness".to_owned(),
+                    folder_id: None,
                 })
         })
     }
@@ -2261,20 +2562,24 @@ impl AppStore {
         Ok(())
     }
 
-    /// Creates a new project with the chosen color tone and icon, then opens its filtered task list.
-    pub(crate) fn add_project(
+    /// Creates or updates a project with the chosen color tone, icon, and optional folder.
+    pub(crate) fn upsert_project(
         &self,
+        project_id: Option<&str>,
         title: String,
         tone: ProjectTone,
         icon: String,
+        folder_id: Option<String>,
     ) -> Result<(), String> {
         let trimmed = title.trim().to_owned();
         if trimmed.is_empty() {
             return Err("Enter a name.".to_owned());
         }
-        let exists = self
-            .projects
-            .with_untracked(|list| list.iter().any(|p| p.title.eq_ignore_ascii_case(&trimmed)));
+        let exists = self.projects.with_untracked(|list| {
+            list.iter().any(|p| {
+                Some(p.id.as_str()) != project_id && p.title.eq_ignore_ascii_case(&trimmed)
+            })
+        });
         if exists {
             return Err("Use a different project name.".to_owned());
         }
@@ -2286,21 +2591,132 @@ impl AppStore {
                 clean.to_owned()
             }
         };
-        let pid = self.alloc_id("proj");
-        self.mutate(Some("Project created"), || {
-            self.projects.update(|list| {
-                list.push(ProjectItem {
-                    id: pid.clone(),
-                    title: trimmed,
-                    tone,
-                    icon: icon_name,
+        if let Some(existing_id) = project_id {
+            self.mutate(Some("Project updated"), || {
+                self.projects.update(|list| {
+                    if let Some(p) = list.iter_mut().find(|p| p.id == existing_id) {
+                        p.title = trimmed;
+                        p.tone = tone;
+                        p.icon = icon_name;
+                        p.folder_id = folder_id;
+                    }
                 });
             });
-            self.nav.set(NavSection::Tasks);
-            self.project_filter.set(Some(pid));
-            self.task_filter.set(TaskFilter::All);
-        });
+        } else {
+            let pid = self.alloc_id("proj");
+            self.mutate(Some("Project created"), || {
+                self.projects.update(|list| {
+                    list.push(ProjectItem {
+                        id: pid.clone(),
+                        title: trimmed,
+                        tone,
+                        icon: icon_name,
+                        folder_id,
+                    });
+                });
+                self.nav.set(NavSection::Tasks);
+                self.project_filter.set(Some(pid));
+                self.task_filter.set(TaskFilter::All);
+            });
+        }
         Ok(())
+    }
+
+    /// Toggles collapse/expand state for a sidebar project folder.
+    pub(crate) fn toggle_project_folder(&self, folder_id: &str) {
+        self.project_folders.update(|list| {
+            if let Some(f) = list.iter_mut().find(|f| f.id == folder_id) {
+                f.expanded = !f.expanded;
+            }
+        });
+        self.save_workspace();
+    }
+
+    /// Creates or updates a collapsible sidebar project folder.
+    pub(crate) fn upsert_project_folder(
+        &self,
+        folder_id: Option<&str>,
+        title: String,
+        tone: ProjectTone,
+        icon: String,
+    ) -> Result<(), String> {
+        let trimmed = title.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err("Enter a folder name.".to_owned());
+        }
+        let exists = self.project_folders.with_untracked(|list| {
+            list.iter()
+                .any(|f| Some(f.id.as_str()) != folder_id && f.title.eq_ignore_ascii_case(&trimmed))
+        });
+        if exists {
+            return Err("Use a different folder name.".to_owned());
+        }
+        let icon_name = {
+            let clean = icon.trim();
+            if clean.is_empty() {
+                "Folder".to_owned()
+            } else {
+                clean.to_owned()
+            }
+        };
+        if let Some(existing_id) = folder_id {
+            self.mutate(Some("Folder updated"), || {
+                self.project_folders.update(|list| {
+                    if let Some(f) = list.iter_mut().find(|f| f.id == existing_id) {
+                        f.title = trimmed;
+                        f.tone = tone;
+                        f.icon = icon_name;
+                    }
+                });
+            });
+        } else {
+            let fid = self.alloc_id("folder");
+            self.mutate(Some("Folder created"), || {
+                self.project_folders.update(|list| {
+                    list.push(ProjectFolder {
+                        id: fid,
+                        title: trimmed,
+                        tone,
+                        icon: icon_name,
+                        expanded: true,
+                    });
+                });
+            });
+        }
+        Ok(())
+    }
+
+    /// Deletes a project folder while keeping all projects inside it safely ungrouped.
+    pub(crate) fn delete_project_folder(&self, folder_id: &str) {
+        self.mutate(Some("Folder removed"), || {
+            self.project_folders
+                .update(|list| list.retain(|f| f.id != folder_id));
+            self.projects.update(|list| {
+                for p in list.iter_mut() {
+                    if p.folder_id.as_deref() == Some(folder_id) {
+                        p.folder_id = None;
+                    }
+                }
+            });
+        });
+    }
+
+    /// Moves a project into `folder_id` (or ungroups it when `None`).
+    pub(crate) fn move_project_to_folder(&self, project_id: &str, folder_id: Option<String>) {
+        self.mutate(Some("Project moved"), || {
+            self.projects.update(|list| {
+                if let Some(p) = list.iter_mut().find(|p| p.id == project_id) {
+                    p.folder_id = folder_id.clone();
+                }
+            });
+            if let Some(ref fid) = folder_id {
+                self.project_folders.update(|list| {
+                    if let Some(f) = list.iter_mut().find(|f| &f.id == fid) {
+                        f.expanded = true;
+                    }
+                });
+            }
+        });
     }
 
     /// Toggles a checkmark habit or advances a counter habit for `day_iso`
@@ -3540,6 +3956,25 @@ fn generate_recovery_phrase() -> String {
         })
 }
 
+pub(crate) fn default_project_folders() -> Vec<ProjectFolder> {
+    vec![
+        ProjectFolder {
+            id: "academic".to_owned(),
+            title: "Academic".to_owned(),
+            tone: ProjectTone::Iris,
+            icon: "GraduationCap".to_owned(),
+            expanded: true,
+        },
+        ProjectFolder {
+            id: "consulting-life".to_owned(),
+            title: "Consulting & Life".to_owned(),
+            tone: ProjectTone::Sky,
+            icon: "BriefcaseBusiness".to_owned(),
+            expanded: true,
+        },
+    ]
+}
+
 fn default_projects() -> Vec<ProjectItem> {
     vec![
         ProjectItem {
@@ -3547,24 +3982,28 @@ fn default_projects() -> Vec<ProjectItem> {
             title: "Research".to_owned(),
             tone: ProjectTone::Iris,
             icon: "FlaskConical".to_owned(),
+            folder_id: Some("academic".to_owned()),
         },
         ProjectItem {
             id: "work".to_owned(),
             title: "Work".to_owned(),
             tone: ProjectTone::Sky,
             icon: "BriefcaseBusiness".to_owned(),
+            folder_id: Some("consulting-life".to_owned()),
         },
         ProjectItem {
             id: "writing".to_owned(),
             title: "Writing".to_owned(),
             tone: ProjectTone::Clay,
             icon: "PenLine".to_owned(),
+            folder_id: Some("academic".to_owned()),
         },
         ProjectItem {
             id: "personal".to_owned(),
             title: "Personal".to_owned(),
             tone: ProjectTone::Sea,
             icon: "Leaf".to_owned(),
+            folder_id: Some("consulting-life".to_owned()),
         },
     ]
 }
@@ -3611,6 +4050,7 @@ fn empty_snapshot(recovery_phrase: String, settings: Settings) -> V3WorkspaceSna
     V3WorkspaceSnapshot {
         schema_version: V3_SCHEMA_VERSION,
         recovery_phrase,
+        project_folders: default_project_folders(),
         projects: default_projects(),
         tasks: Vec::new(),
         logs: Vec::new(),
@@ -4047,6 +4487,7 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
     V3WorkspaceSnapshot {
         schema_version: V3_SCHEMA_VERSION,
         recovery_phrase: generate_recovery_phrase(),
+        project_folders: default_project_folders(),
         projects: default_projects(),
         tasks,
         logs,
@@ -5233,5 +5674,43 @@ mod tests {
         let encoded = serde_json::to_string(&check_task).expect("serialize");
         let roundtrip: TaskItem = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(roundtrip.tracking_mode, TaskTrackingMode::CheckOnly);
+    }
+
+    #[test]
+    fn day_vessel_weekly_rotation_cycles_through_all_eight_bottles() {
+        let mut seen = Vec::new();
+        for week in 0..8_i64 {
+            let mon = add_days_iso("2026-01-05", week * 7);
+            seen.push(DayVesselStyle::for_week_monday(&mon));
+        }
+        assert_eq!(seen.as_slice(), &DayVesselStyle::ALL);
+        let wrap_mon = add_days_iso("2026-01-05", 8 * 7);
+        assert_eq!(
+            DayVesselStyle::for_week_monday(&wrap_mon),
+            DayVesselStyle::ALL[0]
+        );
+        assert_eq!(
+            DayVesselPreference::AutoWeekly.resolve(&wrap_mon),
+            Some(DayVesselStyle::Crystal)
+        );
+        assert_eq!(
+            DayVesselPreference::Style(DayVesselStyle::Cone).resolve(&wrap_mon),
+            Some(DayVesselStyle::Cone)
+        );
+        assert_eq!(DayVesselPreference::ClassicCards.resolve(&wrap_mon), None);
+    }
+
+    #[test]
+    fn folder_style_and_task_circle_defaults_deserialize_from_legacy_settings() {
+        let parsed: Settings =
+            serde_json::from_str("{}").expect("empty settings JSON should use defaults");
+        assert_eq!(
+            parsed.project_folder_style,
+            ProjectFolderStyle::SculptedRail
+        );
+        assert!(!parsed.task_circle_solid_open);
+        assert!(!parsed.task_circle_solid_done);
+        assert_eq!(parsed.day_vessel_pref, DayVesselPreference::AutoWeekly);
+        assert!(parsed.day_vessel_animated);
     }
 }

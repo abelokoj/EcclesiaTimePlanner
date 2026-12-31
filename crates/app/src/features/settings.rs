@@ -7,14 +7,17 @@ use std::f32::consts::{FRAC_PI_4, PI, TAU};
 use ecclesia_time_platform::{AppIconGroup, AppIconId, WorldClockDateStyle};
 use nsh_base::button;
 use nsh_core::prelude::*;
+use nsh_ui::{BadgeVariant, Size, ToggleVariant, badge, switch, toggle_group, toggle_group_item};
 
 use crate::data::world_cities::{ExtendedAtlasStatus, PART0_PLACE_COUNT, format_place_count};
 use crate::data::{
     FocusSceneId, SCENE_LOOP_INTERVALS, SceneCategory, SceneLoopScope, format_loop_interval,
 };
 use crate::state::{
-    AppStore, ConfirmAction, DialTrailStyle, DialogKind, FocusDialVariant, HabitBoxShape,
-    HabitBoxStyle, ScheduleRoadmapStyle, TICKMARK_SIZE_PRESETS, format_micros_suffix,
+    AppStore, ConfirmAction, DayVesselColorMode, DayVesselPreference, DayVesselStyle,
+    DayVesselUnits, DialTrailStyle, DialogKind, FocusDialVariant, HabitBoxShape, HabitBoxStyle,
+    ProjectFolderStyle, ScheduleRoadmapStyle, TICKMARK_SIZE_PRESETS, format_micros_suffix,
+    monday_of_iso,
 };
 use crate::ui::{
     controls::{
@@ -23,6 +26,7 @@ use crate::ui::{
     },
     icons::{IconKind, IconPackStyle, TickmarkStyle, icon, icon_preview, tickmark_glyph},
     theme::{ThemeId, radius},
+    vessels::{DayVesselData, paint_day_vessels},
 };
 use crate::updater::{
     AppUpdateStatus, CURRENT_VERSION, RELEASES_PAGE_URL, UPDATE_GITHUB_REPO, format_bytes,
@@ -967,7 +971,333 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme.get().palette().ink),
         )
-        .child(roadmap_row);
+        .child(roadmap_row)
+        .child(
+            text("Task circles & sidebar folders")
+                .pt(px(8.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        )
+        .child(pref_row(
+            theme,
+            "Incomplete task circles",
+            false,
+            toggle_group()
+                .variant(ToggleVariant::Outline)
+                .size(Size::Sm)
+                .value(move || {
+                    Some(vec![SharedString::from(
+                        if store.settings.with(|s| s.task_circle_solid_open) {
+                            "solid"
+                        } else {
+                            "tinted"
+                        },
+                    )])
+                })
+                .on_change(move |vals: &Vec<SharedString>| {
+                    if let Some(first) = vals.first() {
+                        store.set_task_circle_solid_open(first.as_ref() == "solid");
+                    }
+                })
+                .accessibility_label("Incomplete task circle style")
+                .child(toggle_group_item().value("tinted").child("Tinted fill"))
+                .child(toggle_group_item().value("solid").child("Solid fill")),
+        ))
+        .child(pref_row(
+            theme,
+            "Completed task circles",
+            false,
+            toggle_group()
+                .variant(ToggleVariant::Outline)
+                .size(Size::Sm)
+                .value(move || {
+                    Some(vec![SharedString::from(
+                        if store.settings.with(|s| s.task_circle_solid_done) {
+                            "solid"
+                        } else {
+                            "tinted"
+                        },
+                    )])
+                })
+                .on_change(move |vals: &Vec<SharedString>| {
+                    if let Some(first) = vals.first() {
+                        store.set_task_circle_solid_done(first.as_ref() == "solid");
+                    }
+                })
+                .accessibility_label("Completed task circle style")
+                .child(toggle_group_item().value("tinted").child("Tinted + tick"))
+                .child(toggle_group_item().value("solid").child("Solid + tick")),
+        ))
+        .child(pref_row(
+            theme,
+            "Sidebar project folders",
+            true,
+            toggle_group()
+                .variant(ToggleVariant::Outline)
+                .size(Size::Sm)
+                .value(move || {
+                    Some(vec![SharedString::from(
+                        store.settings.with(|s| s.project_folder_style.as_value()),
+                    )])
+                })
+                .on_change(move |vals: &Vec<SharedString>| {
+                    if let Some(first) = vals.first() {
+                        store.set_project_folder_style(ProjectFolderStyle::from_value(
+                            first.as_ref(),
+                        ));
+                    }
+                })
+                .accessibility_label("Sidebar project folder style")
+                .child(
+                    toggle_group_item()
+                        .value("sculpted-rail")
+                        .child("Sculpted Rail"),
+                )
+                .child(
+                    toggle_group_item()
+                        .value("folder-cards")
+                        .child("Folder Cards"),
+                ),
+        ));
+
+    // 2b. Day Vessels V2 (Weekly Auto-Rotation + 8-Bottle GPU Gallery + nsh-ui Controls)
+    let mut vessel_gallery = view().w_full().gap(px(8.0));
+    for (row_idx, chunk) in DayVesselStyle::ALL.chunks(4).enumerate() {
+        let mut row = view().w_full().flex_row().gap(px(8.0));
+        for (col_idx, &bottle) in chunk.iter().enumerate() {
+            let color_idx = row_idx * 4 + col_idx;
+            let is_pinned = move || {
+                store
+                    .settings
+                    .with(|s| s.day_vessel_pref == DayVesselPreference::Style(bottle))
+            };
+            let is_weekly_active = move || {
+                store.settings.with(|s| s.day_vessel_pref) == DayVesselPreference::AutoWeekly && {
+                    let mon = monday_of_iso(&store.today.get());
+                    DayVesselStyle::for_week_monday(&mon) == bottle
+                }
+            };
+            let thumb = canvas(move || {
+                let dark = theme.get().is_dark();
+                let sample = [DayVesselData {
+                    weekday: "",
+                    fraction: 0.72,
+                    is_today: true,
+                    is_past: false,
+                }];
+                paint_day_vessels(
+                    bottle,
+                    dark,
+                    DayVesselColorMode::ByDay,
+                    &sample,
+                    0.0,
+                    false,
+                    68.0,
+                    92.0,
+                    true,
+                    color_idx,
+                )
+            })
+            .w(px(68.0))
+            .h(px(92.0))
+            .flex_shrink(0.0);
+
+            row = row.child(
+                button()
+                    .accessibility_label(format!("Day vessel {}", bottle.label()))
+                    .selected(move || is_pinned() || is_weekly_active())
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || {
+                        store.set_day_vessel_pref(DayVesselPreference::Style(bottle));
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .p(px(10.0))
+                    .items_center()
+                    .gap(px(6.0))
+                    .rounded(px(radius::BLOCK))
+                    .border_1()
+                    .border_color(move || {
+                        let p = theme.get().palette();
+                        if is_pinned() {
+                            p.accent
+                        } else if is_weekly_active() {
+                            p.accent.opacity(0.55)
+                        } else {
+                            p.line
+                        }
+                    })
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_pinned() {
+                            p.tint
+                        } else if is_weekly_active() {
+                            p.well
+                        } else {
+                            p.base
+                        }
+                    })
+                    .hover(move |s| s.bg(move || theme.get().palette().well))
+                    .focus_visible(move |s| {
+                        s.outline(px(2.0))
+                            .outline_color(move || theme.get().palette().accent)
+                    })
+                    .child(thumb)
+                    .child(
+                        text(bottle.label())
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .text_color(move || {
+                                let p = theme.get().palette();
+                                if is_pinned() { p.accent } else { p.ink }
+                            }),
+                    )
+                    .child(when(is_weekly_active, move || {
+                        badge().variant(BadgeVariant::Secondary).child("This week")
+                    })),
+            );
+        }
+        vessel_gallery = vessel_gallery.child(row);
+    }
+
+    let day_vessels_section = view()
+        .w_full()
+        .pt(px(16.0))
+        .pb(px(20.0))
+        .border_b_1()
+        .border_color(move || theme.get().palette().line)
+        .gap(px(12.0))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .gap(px(2.0))
+                        .child(
+                            text("Day vessels (Today week strip)")
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text("Rotates cyclically through all 8 vessels each week by default, or pin your favorite below.")
+                                .text_size(px(12.0))
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                )
+                .child(
+                    toggle_group()
+                        .variant(ToggleVariant::Outline)
+                        .size(Size::Sm)
+                        .value(move || {
+                            let mode = match store.settings.with(|s| s.day_vessel_pref) {
+                                DayVesselPreference::AutoWeekly => "auto",
+                                DayVesselPreference::Style(_) => "pinned",
+                                DayVesselPreference::ClassicCards => "classic",
+                            };
+                            Some(vec![SharedString::from(mode)])
+                        })
+                        .on_change(move |vals: &Vec<SharedString>| {
+                            if let Some(first) = vals.first() {
+                                match first.as_ref() {
+                                    "auto" => store
+                                        .set_day_vessel_pref(DayVesselPreference::AutoWeekly),
+                                    "classic" => store
+                                        .set_day_vessel_pref(DayVesselPreference::ClassicCards),
+                                    "pinned" => {
+                                        let mon = monday_of_iso(&store.today.get_untracked());
+                                        let cur = store
+                                            .settings
+                                            .with_untracked(|s| s.day_vessel_pref.resolve(&mon))
+                                            .unwrap_or(DayVesselStyle::Crystal);
+                                        store.set_day_vessel_pref(DayVesselPreference::Style(cur));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        })
+                        .accessibility_label("Day vessel display mode")
+                        .child(toggle_group_item().value("auto").child("Auto weekly"))
+                        .child(toggle_group_item().value("pinned").child("Pinned"))
+                        .child(toggle_group_item().value("classic").child("Classic")),
+                ),
+        )
+        .child(vessel_gallery)
+        .child(pref_row(
+            theme,
+            "Vessel liquid palette",
+            false,
+            toggle_group()
+                .variant(ToggleVariant::Outline)
+                .size(Size::Sm)
+                .value(move || {
+                    Some(vec![SharedString::from(
+                        match store.settings.with(|s| s.day_vessel_color_mode) {
+                            DayVesselColorMode::ByDay => "by-day",
+                            DayVesselColorMode::ByStatus => "by-status",
+                        },
+                    )])
+                })
+                .on_change(move |vals: &Vec<SharedString>| {
+                    if let Some(first) = vals.first() {
+                        let next = if first.as_ref() == "by-status" {
+                            DayVesselColorMode::ByStatus
+                        } else {
+                            DayVesselColorMode::ByDay
+                        };
+                        store.set_day_vessel_color_mode(next);
+                    }
+                })
+                .accessibility_label("Day vessel liquid palette")
+                .child(toggle_group_item().value("by-day").child("By day"))
+                .child(toggle_group_item().value("by-status").child("By status")),
+        ))
+        .child(pref_row(
+            theme,
+            "Vessel progress readout",
+            false,
+            toggle_group()
+                .variant(ToggleVariant::Outline)
+                .size(Size::Sm)
+                .value(move || {
+                    Some(vec![SharedString::from(
+                        match store.settings.with(|s| s.day_vessel_units) {
+                            DayVesselUnits::Count => "count",
+                            DayVesselUnits::Percent => "percent",
+                        },
+                    )])
+                })
+                .on_change(move |vals: &Vec<SharedString>| {
+                    if let Some(first) = vals.first() {
+                        let next = if first.as_ref() == "percent" {
+                            DayVesselUnits::Percent
+                        } else {
+                            DayVesselUnits::Count
+                        };
+                        store.set_day_vessel_units(next);
+                    }
+                })
+                .accessibility_label("Day vessel progress readout")
+                .child(toggle_group_item().value("count").child("Count (3/4)"))
+                .child(toggle_group_item().value("percent").child("Percent (75%)")),
+        ))
+        .child(pref_row(
+            theme,
+            "Animated liquid waves",
+            true,
+            switch()
+                .checked(move || store.settings.with(|s| s.day_vessel_animated))
+                .on_change(move |checked: &bool| store.set_day_vessel_animated(*checked))
+                .size(Size::Sm)
+                .accessibility_label("Animated liquid waves"),
+        ));
 
     // 3. App Icon Picker (all 24 icons grouped cleanly, Ecclesia Editions first)
     let icon_groups = [
@@ -2729,6 +3059,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
         .child(theme_grid)
         .child(icon_style_section)
         .child(tickmark_section)
+        .child(day_vessels_section)
         .child(icon_picker_col)
         .child(scenes_section)
         .child(prefs_section)

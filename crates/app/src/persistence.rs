@@ -16,8 +16,9 @@ use ecclesia_time_platform::local_app_data_dir;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    CountdownTimer, FocusState, HabitItem, ProjectItem, ReminderItem, RunningCounter, Settings,
-    StopwatchState, TaskItem, TimeLogItem, WorldCity,
+    CountdownTimer, FocusState, HabitItem, ProjectFolder, ProjectItem, ReminderItem,
+    RunningCounter, Settings, StopwatchState, TaskItem, TimeLogItem, WorldCity,
+    default_project_folders,
 };
 
 const VAULT_FILE_NAME: &str = "vault.ecbin";
@@ -33,6 +34,8 @@ pub(crate) const V3_SCHEMA_VERSION: u32 = 3;
 pub(crate) struct V3WorkspaceSnapshot {
     pub(crate) schema_version: u32,
     pub(crate) recovery_phrase: String,
+    #[serde(default = "default_project_folders")]
+    pub(crate) project_folders: Vec<ProjectFolder>,
     pub(crate) projects: Vec<ProjectItem>,
     pub(crate) tasks: Vec<TaskItem>,
     pub(crate) logs: Vec<TimeLogItem>,

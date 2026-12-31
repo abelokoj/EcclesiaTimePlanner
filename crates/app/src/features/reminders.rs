@@ -763,6 +763,8 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                         store.tickmark_style,
                         Some(tone),
                         move || is_done,
+                        move || store.settings.with(|s| s.task_circle_solid_open),
+                        move || store.settings.with(|s| s.task_circle_solid_done),
                         if is_done {
                             format!("Reopen {name}")
                         } else {

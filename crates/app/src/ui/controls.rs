@@ -237,11 +237,18 @@ where
 }
 
 /// Two-line-spanning circular completion checkbox (`36x36px`) rendering the active [`TickmarkStyle`].
+///
+/// Defaults to a project-colored tinted fill for incomplete tasks (`!solid_open`) and the same
+/// tinted fill with a crisp project-colored checkmark when completed (`!solid_done`). Users can
+/// independently toggle solid fills for incomplete and completed states in Settings.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn checkbox_circle(
     theme: Signal<ThemeId>,
     tick_style: Signal<TickmarkStyle>,
     tone: Option<ProjectTone>,
     checked: impl Fn() -> bool + Copy + 'static,
+    solid_open: impl Fn() -> bool + Copy + 'static,
+    solid_done: impl Fn() -> bool + Copy + 'static,
     label: impl Into<SharedString>,
     on_toggle: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -256,21 +263,29 @@ pub(crate) fn checkbox_circle(
         .items_center()
         .justify_center()
         .rounded(px(radius::PILL))
-        .border(px(1.5))
+        .border(px(2.0))
         .border_color(move || {
             let p = theme.get().palette();
             if checked() {
-                tone.map_or(p.green_fill, ProjectTone::tone)
+                tone.map_or(p.green_fill, |t| t.habit_fill(p.is_dark))
+            } else if solid_open() {
+                tone.map_or(p.accent, |t| t.habit_fill(p.is_dark))
             } else {
-                p.muted.opacity(0.55)
+                tone.map_or(p.box_border, |t| t.habit_soft_border(&p))
             }
         })
         .bg(move || {
             let p = theme.get().palette();
             if checked() {
-                tone.map_or(p.green_fill, ProjectTone::tone)
+                if solid_done() {
+                    tone.map_or(p.green_fill, |t| t.habit_fill(p.is_dark))
+                } else {
+                    tone.map_or(p.green_soft, |t| t.habit_soft(&p))
+                }
+            } else if solid_open() {
+                tone.map_or(p.accent, |t| t.habit_fill(p.is_dark))
             } else {
-                p.panel.opacity(0.0)
+                tone.map_or(p.well, |t| t.habit_soft(&p))
             }
         })
         .transition_colors()
@@ -278,14 +293,21 @@ pub(crate) fn checkbox_circle(
         .hover(move |s| {
             s.border_color(move || {
                 let p = theme.get().palette();
-                tone.map_or(p.accent, ProjectTone::tone)
+                tone.map_or(p.accent, |t| t.habit_fill(p.is_dark))
             })
         })
         .child(when(checked, move || {
             tickmark_glyph(
                 move || tick_style.get(),
                 21.0,
-                move || theme.get().palette().on_green,
+                move || {
+                    let p = theme.get().palette();
+                    if solid_done() {
+                        tone.map_or(p.on_green, |t| t.habit_on_fill(p.is_dark))
+                    } else {
+                        tone.map_or(p.green_fill, |t| t.deep_for(&p))
+                    }
+                },
             )
         }))
 }

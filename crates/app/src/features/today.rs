@@ -5,15 +5,17 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 use nsh_ui::{
-    MenuItemVariant, context_menu, dropdown_menu_checkbox_item, dropdown_menu_item,
-    dropdown_menu_label, dropdown_menu_separator,
+    BadgeVariant, MenuItemVariant, SelectItem, SelectValue, Size, badge, context_menu,
+    dropdown_menu_checkbox_item, dropdown_menu_item, dropdown_menu_label, dropdown_menu_separator,
+    select,
 };
 
 use crate::state::{
-    AppStore, DialogKind, HabitBoxStyle, NavSection, ScheduleRoadmapStyle, TaskItem,
-    TaskTrackingMode, add_days_iso, day_of_month, day_project_badges, format_clock_ms,
-    format_duration_min, format_long_date_with_year, format_short_date, format_time_of_day,
-    min_now_at, monday_of_iso, week_days_iso, weekday_long, weekday_short,
+    AppStore, DayVesselPreference, DayVesselUnits, DialogKind, HabitBoxStyle, NavSection,
+    ScheduleRoadmapStyle, TaskItem, TaskTrackingMode, add_days_iso, day_of_month,
+    day_project_badges, format_clock_ms, format_duration_min, format_long_date_with_year,
+    format_short_date, format_time_of_day, min_now_at, monday_of_iso, week_days_iso, weekday_long,
+    weekday_short,
 };
 use crate::ui::{
     controls::{
@@ -25,6 +27,7 @@ use crate::ui::{
         tickmark_glyph,
     },
     theme::{radius, rgb_alpha},
+    vessels::{DayVesselData, paint_day_vessels},
 };
 
 /// Renders the primary v3 Today workspace screen.
@@ -121,10 +124,41 @@ fn agenda_panel(store: AppStore) -> impl IntoElement {
         )
         .into_element();
 
+    let vessel_items = vec![
+        SelectItem::new("auto-weekly", "Auto (Weekly)").group("Mode"),
+        SelectItem::new("crystal", "Crystal Tubes").group("Glassware"),
+        SelectItem::new("walnut", "Walnut Rack").group("Glassware"),
+        SelectItem::new("metal", "Metal Dock").group("Glassware"),
+        SelectItem::new("vial", "Cork Vials").group("Glassware"),
+        SelectItem::new("beaker", "Graduated Beaker").group("Glassware"),
+        SelectItem::new("cone", "Conical Flask").group("Glassware"),
+        SelectItem::new("round", "Round Flask").group("Glassware"),
+        SelectItem::new("measure", "Cylinder").group("Glassware"),
+        SelectItem::new("classic", "Classic cards").group("Layout"),
+    ];
+
+    let vessel_picker = view().w(px(154.0)).flex_shrink(0.0).child(
+        select()
+            .items(vessel_items)
+            .value(move || {
+                SelectValue::Controlled(Some(SharedString::from(
+                    store.settings.with(|s| s.day_vessel_pref.as_value()),
+                )))
+            })
+            .on_change(move |value: &Option<SharedString>| {
+                if let Some(raw) = value {
+                    store.set_day_vessel_pref(DayVesselPreference::from_value(raw.as_ref()));
+                }
+            })
+            .size(Size::Sm)
+            .accessibility_label("Day vessel style"),
+    );
+
     let week_steps = view()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(6.0))
+        .child(vessel_picker)
         .child(icon_button(
             theme,
             IconKind::ChevronLeft,
@@ -166,14 +200,275 @@ fn agenda_panel(store: AppStore) -> impl IntoElement {
 
 fn week_strip(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
+    let stage_size = signal((640.0_f32, 178.0_f32));
 
     dynamic(move || {
         let selected = store.selected_day.get();
         let today = store.today.get();
         let mon = monday_of_iso(&selected);
         let dates = week_days_iso(&mon);
-        // Track task mutations so project indicator dots stay live.
+        let (pref, color_mode, units, animated) = store.settings.with(|s| {
+            (
+                s.day_vessel_pref,
+                s.day_vessel_color_mode,
+                s.day_vessel_units,
+                s.day_vessel_animated,
+            )
+        });
+        // Track task mutations so completion fill levels and project dots stay live.
         store.tasks.with(|_| {});
+
+        if let Some(style) = pref.resolve(&mon) {
+            let mut stats: Vec<(usize, usize)> = Vec::with_capacity(dates.len());
+            let mut vessel_items: Vec<DayVesselData> = Vec::with_capacity(dates.len());
+            for d in &dates {
+                let (done, total) = store.day_completion_stats(d);
+                stats.push((done, total));
+                let frac = if total == 0 {
+                    0.0
+                } else {
+                    (done as f32 / total as f32).clamp(0.0, 1.0)
+                };
+                vessel_items.push(DayVesselData {
+                    weekday: weekday_short(d),
+                    fraction: frac,
+                    is_today: d == &today,
+                    is_past: d.as_str() < today.as_str(),
+                });
+            }
+
+            let canvas_items = vessel_items;
+            let vessels_canvas = canvas(move || {
+                let (w, h) = stage_size.get();
+                let dark = theme.get().is_dark();
+                let time_secs = if animated {
+                    ((store.now_ms.get() % 3_600_000) as f32) * 0.001
+                } else {
+                    0.0
+                };
+                paint_day_vessels(
+                    style,
+                    dark,
+                    color_mode,
+                    &canvas_items,
+                    time_secs,
+                    animated,
+                    w,
+                    h,
+                    false,
+                    0,
+                )
+            })
+            .w_full()
+            .h_full();
+
+            let mut hit_overlay = view().absolute().inset_0().flex_row().items_stretch();
+            let mut caption_row = view().w_full().flex_row().items_start().gap(px(4.0));
+
+            for (idx, d) in dates.iter().enumerate() {
+                let is_chosen = d == &selected;
+                let is_today = d == &today;
+                let (done, total) = stats[idx];
+                let badges = day_project_badges(store, d);
+                let dom = day_of_month(d).to_string();
+                let date_aria = format_long_date_with_year(d);
+                let readout = if total == 0 {
+                    "Open".to_owned()
+                } else if done >= total {
+                    "Done".to_owned()
+                } else {
+                    match units {
+                        DayVesselUnits::Count => format!("{done}/{total}"),
+                        DayVesselUnits::Percent => {
+                            let pct = ((done * 100) + (total / 2)) / total;
+                            format!("{pct}%")
+                        }
+                    }
+                };
+                let is_complete = total > 0 && done >= total;
+                let hit_day = d.clone();
+                let cap_day = d.clone();
+
+                hit_overlay = hit_overlay.child(
+                    button()
+                        .accessibility_label(format!("{date_aria}, {readout}"))
+                        .selected(is_chosen)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || store.selected_day.set(hit_day.clone()))
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(radius::BLOCK))
+                        .hover(move |s| {
+                            s.bg(move || {
+                                let p = theme.get().palette();
+                                p.accent.opacity(if p.is_dark { 0.08 } else { 0.05 })
+                            })
+                        })
+                        .focus_visible(move |s| {
+                            s.outline(px(2.0))
+                                .outline_color(move || theme.get().palette().accent)
+                        }),
+                );
+
+                let mut dots_row = view()
+                    .h(px(11.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.0));
+                for (proj_icon_name, tone) in badges {
+                    dots_row = dots_row.child(project_icon_tinted(
+                        &proj_icon_name,
+                        move || tone.tone(),
+                        10.0,
+                    ));
+                }
+
+                caption_row = caption_row.child(
+                    button()
+                        .accessibility_label(format!("Select {date_aria}"))
+                        .selected(is_chosen)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || store.selected_day.set(cap_day.clone()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .py(px(5.0))
+                        .px(px(2.0))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(2.5))
+                        .rounded(px(radius::CONTROL))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if is_chosen {
+                                p.tint
+                            } else {
+                                p.panel.opacity(0.0)
+                            }
+                        })
+                        .border_1()
+                        .border_color(move || {
+                            let p = theme.get().palette();
+                            if is_chosen {
+                                p.accent.opacity(0.55)
+                            } else {
+                                p.panel.opacity(0.0)
+                            }
+                        })
+                        .hover(move |s| {
+                            s.bg(move || {
+                                let p = theme.get().palette();
+                                if is_chosen { p.tint } else { p.well }
+                            })
+                        })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.0))
+                                .child(
+                                    text(dom)
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .tabular_nums()
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_chosen || is_today {
+                                                p.accent
+                                            } else {
+                                                p.ink
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    text(readout)
+                                        .text_size(px(11.0))
+                                        .font_weight(if is_complete {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .tabular_nums()
+                                        .text_color(move || {
+                                            let p = theme.get().palette();
+                                            if is_complete {
+                                                p.green_fill
+                                            } else if is_chosen {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(dots_row),
+                );
+            }
+
+            let mut wrapper = view()
+                .w_full()
+                .pt(px(12.0))
+                .pb(px(14.0))
+                .mb(px(18.0))
+                .gap(px(6.0))
+                .border_b_1()
+                .border_color(move || theme.get().palette().line);
+
+            if pref == DayVesselPreference::AutoWeekly {
+                wrapper = wrapper.child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            badge()
+                                .variant(BadgeVariant::Secondary)
+                                .child(format!("Weekly rotation | {}", style.label())),
+                        )
+                        .child(
+                            text("Cycles through all 8 vessels weekly")
+                                .text_size(px(11.5))
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                );
+            }
+
+            return wrapper
+                .child(
+                    view()
+                        .w_full()
+                        .h(px(178.0))
+                        .relative()
+                        .rounded(px(radius::BLOCK))
+                        .bg(move || {
+                            let p = theme.get().palette();
+                            if p.is_dark {
+                                p.base.opacity(0.65)
+                            } else {
+                                p.well.opacity(0.55)
+                            }
+                        })
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            let w = (bounds.size.width.0 - 12.0).max(200.0);
+                            let h = (bounds.size.height.0 - 8.0).max(110.0);
+                            let (cur_w, cur_h) = stage_size.get_untracked();
+                            if (cur_w - w).abs() > 1.0 || (cur_h - h).abs() > 1.0 {
+                                stage_size.set((w, h));
+                            }
+                        })
+                        .child(vessels_canvas)
+                        .child(hit_overlay),
+                )
+                .child(caption_row)
+                .into_element();
+        }
 
         let mut row = view()
             .w_full()
@@ -280,7 +575,7 @@ fn week_strip(store: AppStore) -> impl IntoElement {
                     .child(dots_row),
             );
         }
-        row
+        row.into_element()
     })
 }
 
@@ -1809,8 +2104,30 @@ fn pending_tasks_panel(store: AppStore) -> impl IntoElement {
                     "",
                 ));
             } else {
-                for (idx, task) in items.into_iter().enumerate() {
+                let open_items: Vec<TaskItem> = items.iter().filter(|t| !t.done).cloned().collect();
+                let done_items: Vec<TaskItem> = items.iter().filter(|t| t.done).cloned().collect();
+                for (idx, task) in open_items.iter().cloned().enumerate() {
                     list_col = list_col.child(task_row(store, task, false, idx == 0));
+                }
+                if !done_items.is_empty() {
+                    list_col = list_col.child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(if open_items.is_empty() { 4.0 } else { 12.0 }))
+                            .pb(px(4.0))
+                            .child(
+                                text(format!("Completed ({})", done_items.len()))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme.get().palette().muted),
+                            ),
+                    );
+                    for (idx, task) in done_items.into_iter().enumerate() {
+                        list_col = list_col.child(task_row(store, task, false, idx == 0));
+                    }
                 }
             }
 
@@ -2480,6 +2797,8 @@ pub(crate) fn task_row(
             store.tickmark_style,
             Some(tone),
             move || is_done,
+            move || store.settings.with(|s| s.task_circle_solid_open),
+            move || store.settings.with(|s| s.task_circle_solid_done),
             check_label,
             move || store.toggle_task_done(&check_id),
         ))

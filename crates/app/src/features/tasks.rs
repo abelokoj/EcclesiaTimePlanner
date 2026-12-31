@@ -1,8 +1,9 @@
 //! Tasks workspace screen: project & status filter bar, natural-language
 //! quick-add input bar, and date-grouped task list with schedule & focus controls.
 
-use nsh_base::input;
+use nsh_base::{button, input};
 use nsh_core::prelude::*;
+use nsh_ui::{BadgeVariant, badge};
 
 use crate::features::today::task_row;
 use crate::state::{AppStore, ConfirmAction, DialogKind, TaskFilter, TaskItem, format_long_date};
@@ -14,10 +15,41 @@ use crate::ui::{
     theme::radius,
 };
 
+fn sort_tasks(items: &mut [TaskItem]) {
+    items.sort_by(|a, b| {
+        a.day.cmp(&b.day).then_with(|| {
+            a.start_min
+                .unwrap_or(1440)
+                .cmp(&b.start_min.unwrap_or(1440))
+        })
+    });
+}
+
 /// Renders the v3 Tasks workspace screen.
 pub(crate) fn render(store: AppStore) -> impl IntoElement {
     let theme = store.theme;
     let quick_text = signal(String::new());
+    let today_completed_open = signal(true);
+
+    let completed_today_tasks = move || -> Vec<TaskItem> {
+        let proj_filter = store.project_filter.get();
+        let today = store.today.get();
+        let mut items: Vec<TaskItem> = store.tasks.with(|list| {
+            list.iter()
+                .filter(|t| {
+                    if let Some(ref pid) = proj_filter
+                        && &t.project_id != pid
+                    {
+                        return false;
+                    }
+                    t.done && t.day == today
+                })
+                .cloned()
+                .collect()
+        });
+        sort_tasks(&mut items);
+        items
+    };
 
     let filtered_tasks = move || -> Vec<TaskItem> {
         let proj_filter = store.project_filter.get();
@@ -41,13 +73,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 .cloned()
                 .collect()
         });
-        items.sort_by(|a, b| {
-            a.day.cmp(&b.day).then_with(|| {
-                a.start_min
-                    .unwrap_or(1440)
-                    .cmp(&b.start_min.unwrap_or(1440))
-            })
-        });
+        sort_tasks(&mut items);
         items
     };
 
@@ -60,7 +86,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
 
     let heading_sub = text(move || {
         let count = filtered_tasks().len();
-        let kind = if store.task_filter.get() == TaskFilter::Done {
+        let filter = store.task_filter.get();
+        if filter == TaskFilter::Today {
+            let done_n = completed_today_tasks().len();
+            if done_n > 0 {
+                return format!("{count} open | {done_n} completed today");
+            }
+        }
+        let kind = if filter == TaskFilter::Done {
             "completed"
         } else {
             "open"
@@ -186,25 +219,159 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 )
                 .child(subtle_button(theme, None, "Add", false, submit_quick)),
         )
-        // Grouped tasks list panel
-        .child(
-            panel_card(theme)
-                .w_full()
-                .px(px(23.0))
-                .py(px(10.0))
-                .child(dynamic(move || {
-                    let items = filtered_tasks();
-                    let today = store.today.get();
-                    if items.is_empty() {
-                        return empty_state(
+        // Grouped tasks list panel (+ collapsible bottom Completed tray on Today)
+        .child(dynamic(move || {
+            let filter = store.task_filter.get();
+            let items = filtered_tasks();
+            let today = store.today.get();
+
+            if filter == TaskFilter::Today {
+                let done_today = completed_today_tasks();
+                if items.is_empty() && done_today.is_empty() {
+                    return panel_card(theme)
+                        .w_full()
+                        .px(px(23.0))
+                        .py(px(10.0))
+                        .child(empty_state(
                             theme,
                             store.tickmark_style,
                             "Nothing in this view",
                             "Try a different filter or create a task.",
-                        )
+                        ))
                         .into_element();
+                }
+
+                let mut open_card_body = view().w_full().child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .pt(px(12.0))
+                        .pb(px(10.0))
+                        .child(
+                            text("Today")
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme.get().palette().ink),
+                        )
+                        .child(
+                            text(format!("{} open", items.len()))
+                                .text_size(px(12.0))
+                                .tabular_nums()
+                                .text_color(move || theme.get().palette().muted),
+                        ),
+                );
+
+                if items.is_empty() {
+                    open_card_body = open_card_body.child(
+                        view().w_full().py(px(20.0)).items_center().child(
+                            text("All tasks for today are completed")
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme.get().palette().green_fill),
+                        ),
+                    );
+                } else {
+                    for (row_idx, task) in items.into_iter().enumerate() {
+                        open_card_body =
+                            open_card_body.child(task_row(store, task, true, row_idx == 0));
+                    }
+                }
+
+                let mut stack = view().w_full().gap(px(16.0)).child(
+                    panel_card(theme)
+                        .w_full()
+                        .px(px(23.0))
+                        .py(px(10.0))
+                        .child(open_card_body),
+                );
+
+                if !done_today.is_empty() {
+                    let is_open = today_completed_open.get();
+                    let done_count = done_today.len();
+                    let mut done_card_body = view().w_full().child(
+                        button()
+                            .accessibility_label(if is_open {
+                                "Collapse completed tasks for today"
+                            } else {
+                                "Expand completed tasks for today"
+                            })
+                            .selected(is_open)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || today_completed_open.update(|v| *v = !*v))
+                            .w_full()
+                            .py(px(10.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(radius::CHIP))
+                            .hover(move |s| s.bg(move || theme.get().palette().well))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icon(
+                                        if is_open {
+                                            IconKind::ChevronDown
+                                        } else {
+                                            IconKind::ChevronRight
+                                        },
+                                        15.0,
+                                        move || theme.get().palette().muted,
+                                    ))
+                                    .child(
+                                        text("Completed")
+                                            .text_size(px(14.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme.get().palette().text),
+                                    )
+                                    .child(
+                                        badge()
+                                            .variant(BadgeVariant::Secondary)
+                                            .child(done_count.to_string()),
+                                    ),
+                            )
+                            .child(
+                                text("Today")
+                                    .text_size(px(12.0))
+                                    .text_color(move || theme.get().palette().muted),
+                            ),
+                    );
+
+                    if is_open {
+                        for (row_idx, task) in done_today.into_iter().enumerate() {
+                            done_card_body =
+                                done_card_body.child(task_row(store, task, true, row_idx == 0));
+                        }
                     }
 
+                    stack = stack.child(
+                        panel_card(theme)
+                            .w_full()
+                            .px(px(23.0))
+                            .py(px(8.0))
+                            .child(done_card_body),
+                    );
+                }
+
+                return stack.into_element();
+            }
+
+            panel_card(theme)
+                .w_full()
+                .px(px(23.0))
+                .py(px(10.0))
+                .child(if items.is_empty() {
+                    empty_state(
+                        theme,
+                        store.tickmark_style,
+                        "Nothing in this view",
+                        "Try a different filter or create a task.",
+                    )
+                    .into_element()
+                } else {
                     let mut days: Vec<String> = Vec::new();
                     for item in &items {
                         if !days.contains(&item.day) {
@@ -234,6 +401,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                         }
                     }
                     container.into_element()
-                })),
-        )
+                })
+                .into_element()
+        }))
 }

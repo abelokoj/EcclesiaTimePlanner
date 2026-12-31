@@ -39,8 +39,9 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     let mut app = start_desktop();
     let gone_timeout = Duration::from_secs(2);
 
-    // 1. Default Today view: Schedule, 7-day strip, Focus Scene Card, pending tasks, mini habits.
+    // 1. Default Today view: Schedule, Day Vessels V2 weekly rotation strip, Focus Scene Card, pending tasks, mini habits.
     app.wait_for("Schedule")?;
+    app.wait_for("text:/Weekly rotation \\|/")?;
     app.wait_for("Focus timer")?;
     app.wait_for("25:00")?;
     app.wait_for("Illustrated | Mountain Valley")?;
@@ -137,12 +138,19 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
 
     app.press("label:Today >> nth=1")?;
     app.wait_for("Organize research notes")?;
+    app.wait_for("label:Collapse completed tasks for today")?;
     app.press("label:Unscheduled")?;
     app.wait_for("Organize research notes")?;
     app.press("label:Completed")?;
     app.wait_for("Morning planning")?;
     app.press("label:Open")?;
     app.wait_for("Verify v3 milestones")?;
+
+    // Collapsible sidebar project folders: fold Academic and expand it back.
+    app.press("label:Academic folder, expanded")?;
+    app.wait_for_gone("label:Research", gone_timeout)?;
+    app.press("label:Academic folder, collapsed")?;
+    app.wait_for("label:Research")?;
 
     // Project filter via sidebar + reset via All projects button.
     app.press("label:Research")?;
@@ -152,7 +160,8 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     app.wait_for_gone("All projects", gone_timeout)?;
 
     // Create a new project with an explicit color tone and custom icon from the 48-icon dropdown.
-    app.press("label:New project")?;
+    app.press("label:New project or folder")?;
+    app.press("New project")?;
     app.wait_for("Create project")?;
     app.type_text("text:Project name", "Engineering")?;
     app.press("role:dialog >> label:Sky")?;
@@ -495,6 +504,10 @@ fn settings_ten_themes_six_tickmarks_app_icons_and_workspace_reset() -> Result<(
     app.wait_for("Preferences for this workspace")?;
     app.wait_for("Appearance")?;
     app.wait_for("Tickmark style")?;
+    app.wait_for("Day vessels (Today week strip)")?;
+    app.wait_for("Sidebar project folders")?;
+    app.wait_for("Incomplete task circles")?;
+    app.wait_for("Completed task circles")?;
     app.wait_for("App icon")?;
     app.wait_for("World Clock (Numbered)")?;
 
@@ -639,6 +652,7 @@ fn about_page_kubai_icon_styles_and_update_dialogs() -> Result<(), String> {
 
     // Open What's new dialog and close it cleanly.
     app.press("What's new")?;
+    app.wait_for("Day Vessels V2 with Weekly Auto-Rotation (v0.3.0)")?;
     app.wait_for("Kubai Icons as Default")?;
     app.press("Done")?;
     app.wait_for_gone("Kubai Icons as Default", gone_timeout)?;
