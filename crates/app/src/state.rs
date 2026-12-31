@@ -1644,7 +1644,11 @@ impl AppStore {
     pub(crate) fn create() -> Self {
         let now = now_ms();
         let now_micros = now_us();
-        let mut snap = snap;
+        let today = today_iso_at(now);
+        let loaded = load_workspace_snapshot();
+        let fresh_workspace = loaded.is_none();
+        let mut snap = loaded.unwrap_or_else(|| seed_snapshot(&today, now));
+
         // One-time upgrade polish for vaults saved before project folders existed:
         // attach the 4 built-in projects into Academic / Consulting & Life if none are assigned yet.
         if !snap.project_folders.is_empty() && snap.projects.iter().all(|p| p.folder_id.is_none()) {
@@ -1661,11 +1665,6 @@ impl AppStore {
                 }
             }
         }
-
-        let today = today_iso_at(now);
-        let loaded = load_workspace_snapshot();
-        let fresh_workspace = loaded.is_none();
-        let mut snap = loaded.unwrap_or_else(|| seed_snapshot(&today, now));
 
         if !is_ephemeral_test_process() {
             snap.settings.app_icon = load_saved_app_icon();

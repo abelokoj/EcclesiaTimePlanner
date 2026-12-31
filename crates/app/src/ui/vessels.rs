@@ -611,11 +611,11 @@ fn draw_rack_back(
                     steel.opacity(0.65)
                 });
                 p = fill_ellipse(p, cx, y - 8.0, w + 7.0, 8.7);
-                p = p.fill_style(if oak {
-                    col(0x2B1710, 0.94)
+                p = if oak {
+                    p.fill_style(col(0x2B1710, 0.94))
                 } else {
-                    hollow.clone()
-                });
+                    p.fill_style(hollow.clone())
+                };
                 p = fill_ellipse(p, cx, y - 9.0, w + 4.0, 7.6);
             }
             p

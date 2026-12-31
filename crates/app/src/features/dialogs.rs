@@ -2342,13 +2342,14 @@ fn render_project_dialog(
         "Create project"
     };
 
+    let submit_enter = submit.clone();
     let body = view()
         .w_full()
         .gap(px(12.0))
         .child(field_group(
             theme,
             "Project name",
-            text_input(theme, "Project name", title_sig, move |_| submit()),
+            text_input(theme, "Project name", title_sig, move |_| submit_enter()),
         ))
         .child(field_group(theme, "Folder", folder_picker))
         .child(field_group(theme, "Color", tone_picker))
@@ -2422,13 +2423,14 @@ fn render_project_folder_dialog(store: AppStore, folder_id: Option<String>) -> A
         "Create folder"
     };
 
+    let submit_enter = submit.clone();
     let body = view()
         .w_full()
         .gap(px(12.0))
         .child(field_group(
             theme,
             "Folder name",
-            text_input(theme, "e.g. Academic", title_sig, move |_| submit()),
+            text_input(theme, "e.g. Academic", title_sig, move |_| submit_enter()),
         ))
         .child(field_group(theme, "Color", tone_picker))
         .child(field_group(theme, "Icon", icon_picker))

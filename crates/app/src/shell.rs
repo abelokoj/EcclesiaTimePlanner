@@ -1407,15 +1407,15 @@ fn sidebar_project_row(
     let tone = proj.tone;
     let open_count = store.open_tasks_count_for_project(&proj.id);
 
-    let is_selected = move || {
+    let is_selected = computed(move || {
         store
             .project_filter
             .with(|f| f.as_deref() == Some(pid_sel.as_str()))
-    };
+    });
 
     let row_btn = button()
         .accessibility_label(title.clone())
-        .selected(is_selected)
+        .selected(move || is_selected.get())
         .cursor(Cursor::Pointer)
         .on_press(move || store.filter_project(Some(pid_click.clone())))
         .relative()
@@ -1430,7 +1430,7 @@ fn sidebar_project_row(
         .border_1()
         .border_color(move || {
             let pal = store.theme.get().palette();
-            if is_selected() && rail_elevated_active {
+            if is_selected.get() && rail_elevated_active {
                 pal.accent.opacity(0.42)
             } else {
                 pal.rail.opacity(0.0)
@@ -1438,7 +1438,7 @@ fn sidebar_project_row(
         })
         .bg(move || {
             let pal = store.theme.get().palette();
-            if is_selected() {
+            if is_selected.get() {
                 if rail_elevated_active {
                     pal.panel
                 } else {
@@ -1451,7 +1451,7 @@ fn sidebar_project_row(
         .hover(move |s| {
             s.bg(move || {
                 let pal = store.theme.get().palette();
-                if is_selected() {
+                if is_selected.get() {
                     if rail_elevated_active {
                         pal.panel
                     } else {
@@ -1463,7 +1463,7 @@ fn sidebar_project_row(
             })
         })
         .child(when(
-            move || card_accent_bar && is_selected(),
+            move || card_accent_bar && is_selected.get(),
             move || {
                 view()
                     .absolute()
@@ -1495,7 +1495,7 @@ fn sidebar_project_row(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
                     let pal = store.theme.get().palette();
-                    if is_selected() { pal.ink } else { pal.text }
+                    if is_selected.get() { pal.ink } else { pal.text }
                 }),
         )
         .child((open_count > 0).then(|| {
@@ -1505,7 +1505,11 @@ fn sidebar_project_row(
                 .tabular_nums()
                 .text_color(move || {
                     let pal = store.theme.get().palette();
-                    if is_selected() { pal.accent } else { pal.muted }
+                    if is_selected.get() {
+                        pal.accent
+                    } else {
+                        pal.muted
+                    }
                 })
         }));
 
