@@ -48,8 +48,20 @@ fn today_sidebar_search_tasks_calendar_habits_and_reports() -> Result<(), String
     app.wait_for("Illustrated | Mountain Valley")?;
     app.wait_for("Literature review")?;
     app.wait_for("Organize research notes")?;
+    app.wait_for("High")?;
+    app.wait_for("RRULE")?;
+    app.wait_for("text:/2\\/3 subtasks/")?;
     app.wait_for("1/5")?;
     app.wait_for("Read for 20 minutes")?;
+    app.wait_for("text:/Until Thesis Defense/")?;
+    app.wait_for("text:/workdays/")?;
+
+    // Add a second milestone from Today's Milestone card and confirm it displays.
+    app.press("label:Add milestone")?;
+    app.wait_for("New milestone")?;
+    app.type_text("text:e.g. Thesis Defense", "Paper Submission")?;
+    app.press("role:dialog >> Add milestone")?;
+    app.wait_for("text:/Until Paper Submission/")?;
 
     // Step scene manually and verify automatic 5s slideshow loop swaps on Today/Home.
     app.press("label:Next scene")?;
@@ -232,6 +244,9 @@ fn focus_studio_and_time_log_concurrent_counters_and_timesheet() -> Result<(), S
     app.wait_for("05:00")?;
     app.press("label:Long break")?;
     app.wait_for("15:00")?;
+    app.press("label:Flowtime")?;
+    app.wait_for("00:00")?;
+    app.wait_for("Adaptive break: 5m")?;
     app.press("label:Focus >> nth=1")?;
     app.wait_for("25:00")?;
 
@@ -240,13 +255,18 @@ fn focus_studio_and_time_log_concurrent_counters_and_timesheet() -> Result<(), S
     app.fast_forward(Duration::from_secs(5 * 60))?;
     app.wait_for("text:/^(19:5[0-9]|20:00)$/")?;
 
-    // Ambient sound picker dialog.
+    // Interactive Sound Mixer dialog (noise layer + binaural brainwave band).
     app.press("label:Ambient sound")?;
     app.wait_for("Brown noise")?;
+    app.wait_for("Alpha 10 Hz")?;
     app.press("label:Brown noise")?;
+    app.press("label:Beta 16 Hz")?;
+    app.press("Done")?;
     app.wait_for("Sound | Brown noise")?;
+    app.wait_for("Beta 16 Hz")?;
     app.press("label:Ambient sound")?;
     app.press("label:Off")?;
+    app.press("Done")?;
     app.wait_for("Sound | Off")?;
 
     // Immersive fullscreen toggle hides sidebar; Exit immersive view restores it.

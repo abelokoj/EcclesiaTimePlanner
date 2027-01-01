@@ -53,33 +53,43 @@ pub(crate) fn play_wav_bytes(wav: Vec<u8>, volume: f32) {
 pub(crate) fn synthesize_ambient_loop_wav(
     preset: &SoundscapePreset,
     noise: NoiseKind,
-    band: BrainwaveBand,
+    band: Option<BrainwaveBand>,
+    noise_level: u8,
+    binaural_level: u8,
 ) -> Option<Vec<u8>> {
     let mut mixer = SoundscapeMixer::from_preset(AMBIENT_SAMPLE_RATE, preset).ok()?;
-    let _ = mixer.add_channel(
-        SoundscapeChannel::try_new(
-            "User Noise Layer",
-            SoundscapeSource::Noise {
-                kind: noise,
-                seed: 0xEC_C1_E5_1A,
-            },
-            0.22,
-            ChannelState::Active,
-        )
-        .ok()?,
-    );
-    let _ = mixer.add_channel(
-        SoundscapeChannel::try_new(
-            "User Binaural Band",
-            SoundscapeSource::Binaural {
-                carrier_hz: 210.0,
-                band,
-            },
-            0.14,
-            ChannelState::Active,
-        )
-        .ok()?,
-    );
+    let noise_gain = (f32::from(noise_level.min(100)) / 100.0) * 0.34;
+    if noise_gain > 0.001 {
+        let _ = mixer.add_channel(
+            SoundscapeChannel::try_new(
+                "User Noise Layer",
+                SoundscapeSource::Noise {
+                    kind: noise,
+                    seed: 0xEC_C1_E5_1A,
+                },
+                noise_gain,
+                ChannelState::Active,
+            )
+            .ok()?,
+        );
+    }
+    let band_gain = (f32::from(binaural_level.min(100)) / 100.0) * 0.24;
+    if let Some(active_band) = band
+        && band_gain > 0.001
+    {
+        let _ = mixer.add_channel(
+            SoundscapeChannel::try_new(
+                "User Binaural Band",
+                SoundscapeSource::Binaural {
+                    carrier_hz: 210.0,
+                    band: active_band,
+                },
+                band_gain,
+                ChannelState::Active,
+            )
+            .ok()?,
+        );
+    }
 
     let loop_frames = (AMBIENT_SAMPLE_RATE as f32 * AMBIENT_LOOP_SECS) as usize;
     let xfade_frames = (AMBIENT_SAMPLE_RATE as f32 * AMBIENT_XFADE_SECS) as usize;
@@ -135,8 +145,15 @@ impl AmbientAudioHandle {
     }
 
     /// Starts (or restarts with updated layers) seamless looping playback for the given
-    /// preset, noise color, and binaural band.
-    pub(crate) fn start(self, preset: SoundscapePreset, noise: NoiseKind, band: BrainwaveBand) {
+    /// preset, noise color, optional binaural band, and mixer gain levels (`0..=100`).
+    pub(crate) fn start(
+        self,
+        preset: SoundscapePreset,
+        noise: NoiseKind,
+        band: Option<BrainwaveBand>,
+        noise_level: u8,
+        binaural_level: u8,
+    ) {
         self.stop();
         self.playing_flag.set(true);
         let mut my_gen = 0_u64;
@@ -145,7 +162,9 @@ impl AmbientAudioHandle {
             my_gen = *g;
         });
 
-        let Some(wav) = synthesize_ambient_loop_wav(&preset, noise, band) else {
+        let Some(wav) =
+            synthesize_ambient_loop_wav(&preset, noise, band, noise_level, binaural_level)
+        else {
             return;
         };
 
@@ -189,7 +208,9 @@ mod tests {
         let wav = synthesize_ambient_loop_wav(
             &SoundscapePreset::deep_focus(),
             NoiseKind::Pink,
-            BrainwaveBand::Alpha,
+            Some(BrainwaveBand::Alpha),
+            70,
+            45,
         )
         .expect("ambient WAV synthesis must succeed");
         assert!(wav.len() > 44);

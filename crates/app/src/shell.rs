@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ecclesia_audio::{BrainwaveBand, NoiseKind, SoundscapePreset};
+use ecclesia_audio::{NoiseKind, SoundscapePreset};
 use nsh_base::{button, dialog};
 use nsh_core::element::desktop::{current_window, on_app_quit};
 use nsh_core::geometry::percentage;
@@ -56,23 +56,38 @@ pub(crate) fn Shell() -> impl IntoElement {
         });
     });
 
-    // Drive native procedural Brown / White noise ambient focus playback.
+    // Drive native procedural Brown / Pink / White noise + binaural brainwave focus playback.
     effect(move || {
-        let sound = store.focus.with(|f| f.sound);
+        let (sound, brainwave, noise_level, binaural_level) = store
+            .focus
+            .with(|f| (f.sound, f.brainwave, f.noise_level, f.binaural_level));
         match sound {
             FocusSound::Off => ambient_audio.stop(),
             FocusSound::BrownNoise => {
                 ambient_audio.start(
                     SoundscapePreset::deep_focus(),
                     NoiseKind::Brown,
-                    BrainwaveBand::Alpha,
+                    brainwave.to_audio_band(),
+                    noise_level,
+                    binaural_level,
+                );
+            }
+            FocusSound::PinkNoise => {
+                ambient_audio.start(
+                    SoundscapePreset::deep_focus(),
+                    NoiseKind::Pink,
+                    brainwave.to_audio_band(),
+                    noise_level,
+                    binaural_level,
                 );
             }
             FocusSound::WhiteNoise => {
                 ambient_audio.start(
                     SoundscapePreset::deep_focus(),
                     NoiseKind::White,
-                    BrainwaveBand::Alpha,
+                    brainwave.to_audio_band(),
+                    noise_level,
+                    binaural_level,
                 );
             }
         }

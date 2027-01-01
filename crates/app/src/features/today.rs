@@ -5,15 +5,16 @@
 use nsh_base::button;
 use nsh_core::prelude::*;
 use nsh_ui::{
-    MenuItemVariant, context_menu, dropdown_menu_checkbox_item, dropdown_menu_item,
-    dropdown_menu_label, dropdown_menu_separator,
+    BadgeVariant, MenuItemVariant, badge, context_menu, dropdown_menu_checkbox_item,
+    dropdown_menu_item, dropdown_menu_label, dropdown_menu_separator,
 };
 
 use crate::state::{
-    AppStore, DayVesselUnits, DialogKind, HabitBoxStyle, NavSection, ScheduleRoadmapStyle,
-    TaskItem, TaskTrackingMode, add_days_iso, day_of_month, day_project_badges, format_clock_ms,
-    format_duration_min, format_long_date_with_year, format_short_date, format_time_of_day,
-    min_now_at, sunday_of_iso, week_days_iso, weekday_long, weekday_short,
+    AppStore, DayVesselUnits, DialogKind, FocusSound, HabitBoxStyle, NavSection,
+    ScheduleRoadmapStyle, TaskItem, TaskPriority, TaskRecurrence, TaskTrackingMode, add_days_iso,
+    day_of_month, day_project_badges, format_clock_ms, format_duration_min,
+    format_long_date_with_year, format_short_date, format_time_of_day, min_now_at, sunday_of_iso,
+    week_days_iso, weekday_long, weekday_short, workdays_until,
 };
 use crate::ui::{
     controls::{
@@ -1694,6 +1695,7 @@ fn side_column(store: AppStore) -> impl IntoElement {
         .child(focus_scene_card(store))
         .child(pending_tasks_panel(store))
         .child(mini_habits_panel(store))
+        .child(milestone_card(store))
 }
 
 fn focus_scene_card(store: AppStore) -> impl IntoElement {
@@ -1714,13 +1716,18 @@ fn focus_scene_card(store: AppStore) -> impl IntoElement {
     };
 
     let task_label = move || -> SharedString {
-        let (mode, task_id) = store.focus.with(|f| (f.mode, f.task_id.clone()));
-        if mode != 0 {
+        let f = store.focus.get();
+        if !f.is_work_mode() {
             return "Rest and recharge".into();
         }
-        store
-            .task_by_id(&task_id)
-            .map_or_else(|| "Choose a task".into(), |t| t.title.into())
+        let base = store
+            .task_by_id(&f.task_id)
+            .map_or_else(|| "Choose a task".to_owned(), |t| t.title);
+        if f.sound != FocusSound::Off {
+            format!("{base} | {}", f.sound_summary()).into()
+        } else {
+            base.into()
+        }
     };
 
     view()
@@ -1949,20 +1956,22 @@ fn focus_scene_card(store: AppStore) -> impl IntoElement {
                                         .text_color(scene_ink),
                                 )
                                 .child(when(
-                                    move || store.focus.with(|f| f.mode == 0),
+                                    move || store.focus.with(|f| f.is_work_mode()),
                                     move || icon(IconKind::ChevronDown, 14.0, scene_ink),
                                 )),
                         ),
                 )
-                // Bottom pill controls
+                // Bottom pill controls (+ Flowtime toggle + Sound Mixer shortcut)
                 .child(dynamic(move || {
-                    let (running, used, mode) =
-                        store.focus.with(|f| (f.is_running(), f.is_used(), f.mode));
+                    let f = store.focus.get();
+                    let running = f.is_running();
+                    let used = f.is_used();
+                    let is_flow = f.is_flowtime();
                     let cta_label = if running {
                         "Pause"
                     } else if used {
                         "Resume"
-                    } else if mode != 0 {
+                    } else if !f.is_work_mode() {
                         "Start break"
                     } else {
                         "Start focus"
@@ -1975,9 +1984,10 @@ fn focus_scene_card(store: AppStore) -> impl IntoElement {
 
                     let mut controls = view()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_center()
-                        .gap(px(12.0))
+                        .gap(px(8.0))
                         .pb(px(6.0))
                         .child(dark_pill_button(
                             theme,
@@ -1993,18 +2003,96 @@ fn focus_scene_card(store: AppStore) -> impl IntoElement {
                                 .accessibility_label("Finish and log session")
                                 .cursor(Cursor::Pointer)
                                 .on_press(move || store.request_finish_focus())
-                                .w(px(40.0))
-                                .h(px(40.0))
+                                .w(px(38.0))
+                                .h(px(38.0))
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(radius::PILL))
                                 .bg(move || theme.get().palette().scene_end_bg)
                                 .hover(|s| s.opacity(0.90))
-                                .child(icon(IconKind::Square, 16.0, move || {
+                                .child(icon(IconKind::Square, 15.0, move || {
                                     theme.get().palette().scene_end_ink
                                 })),
                         );
                     }
+
+                    controls = controls
+                        .child(
+                            button()
+                                .accessibility_label(if is_flow {
+                                    "Switch to countdown Focus"
+                                } else {
+                                    "Switch to Flowtime"
+                                })
+                                .selected(is_flow)
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || {
+                                    store.request_focus_mode(if is_flow { 0 } else { 3 });
+                                })
+                                .h(px(34.0))
+                                .px(px(11.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .rounded(px(radius::PILL))
+                                .bg(move || {
+                                    if is_flow {
+                                        theme.get().palette().accent
+                                    } else if theme.get().is_dark() {
+                                        rgb_alpha(0x182123, 0.56).to_hsla()
+                                    } else {
+                                        rgb_alpha(0xFFF9ED, 0.78).to_hsla()
+                                    }
+                                })
+                                .hover(|s| s.opacity(0.92))
+                                .child(
+                                    text("Flowtime")
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || {
+                                            if is_flow {
+                                                theme.get().palette().on
+                                            } else {
+                                                scene_ink()
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .accessibility_label("Open Sound Mixer")
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || store.open_dialog(DialogKind::AmbientSound))
+                                .h(px(34.0))
+                                .px(px(11.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .rounded(px(radius::PILL))
+                                .bg(move || {
+                                    if theme.get().is_dark() {
+                                        rgb_alpha(0x182123, 0.56).to_hsla()
+                                    } else {
+                                        rgb_alpha(0xFFF9ED, 0.78).to_hsla()
+                                    }
+                                })
+                                .hover(|s| s.opacity(0.92))
+                                .child(icon(
+                                    if f.sound == FocusSound::Off {
+                                        IconKind::VolumeX
+                                    } else {
+                                        IconKind::Volume2
+                                    },
+                                    13.5,
+                                    scene_ink,
+                                ))
+                                .child(
+                                    text("Sound Mixer")
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(scene_ink),
+                                ),
+                        );
                     controls
                 }))
                 .child(
@@ -2240,6 +2328,7 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
             for habit in habits {
                 let is_on = habit.is_checked(&day);
                 let count = habit.count_on(&day);
+                let pct = habit.consistency_pct(&day, 14);
                 let target_opt = habit.counter_target();
                 let partial = target_opt.is_some() && count > 0 && !is_on;
                 let tone = habit.tone;
@@ -2416,9 +2505,173 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
                     );
                 }
 
+                row = row.child(
+                    text(format!("{pct}%"))
+                        .flex_shrink(0.0)
+                        .min_w(px(34.0))
+                        .text_right()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tabular_nums()
+                        .text_color(move || tone.deep_for(&theme.get().palette())),
+                );
+
                 list = list.child(row);
             }
             list.into_element()
+        }))
+}
+
+fn milestone_card(store: AppStore) -> impl IntoElement {
+    let theme = store.theme;
+
+    let add_btn = icon_button(
+        theme,
+        IconKind::Plus,
+        17.0,
+        "Add milestone",
+        false,
+        move || store.open_dialog(DialogKind::Milestone { milestone_id: None }),
+    )
+    .into_element();
+
+    panel_card(theme)
+        .w_full()
+        .px(px(23.0))
+        .py(px(18.0))
+        .child(
+            view()
+                .pb(px(8.0))
+                .child(section_head(theme, "Milestone", None, Some(add_btn))),
+        )
+        .child(dynamic(move || {
+            let today = store.today.get();
+            let list = store.milestones.get();
+            // Subscribe to time logs so weekly pace stays live.
+            store.logs.with(|_| {});
+
+            if list.is_empty() {
+                return view()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(
+                        text("Track workdays remaining and weekly pace toward a key deadline.")
+                            .text_size(px(12.5))
+                            .text_color(move || theme.get().palette().muted),
+                    )
+                    .child(subtle_button(
+                        theme,
+                        Some(IconKind::Plus),
+                        "Add milestone",
+                        false,
+                        move || store.open_dialog(DialogKind::Milestone { milestone_id: None }),
+                    ))
+                    .into_element();
+            }
+
+            let idx = store.active_milestone_idx.get() % list.len();
+            let m = list[idx].clone();
+            let workdays = workdays_until(&today, &m.target_date);
+            let pace = store.milestone_pace_hours_per_week(&m, &today);
+            let logged_mins = store.milestone_logged_minutes(&m);
+            let hero_text = if workdays <= 0 {
+                "Due today".to_owned()
+            } else if workdays == 1 {
+                "1 workday".to_owned()
+            } else {
+                format!("{workdays} workdays")
+            };
+            let pace_str = if logged_mins >= m.target_minutes {
+                "Target reached".to_owned()
+            } else {
+                format!("Pace: {pace:.1}h/wk")
+            };
+            let sub_text = format!("Until {} | {pace_str}", m.title);
+            let mid_edit = m.id.clone();
+            let tone = m.tone;
+            let count = list.len();
+
+            let mut card_body = view().w_full().gap(px(6.0)).child(
+                button()
+                    .accessibility_label(format!("Edit milestone {}", m.title))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || {
+                        store.open_dialog(DialogKind::Milestone {
+                            milestone_id: Some(mid_edit.clone()),
+                        });
+                    })
+                    .w_full()
+                    .p(px(10.0))
+                    .items_start()
+                    .gap(px(4.0))
+                    .rounded(px(radius::BLOCK))
+                    .bg(move || tone.wash_for(&theme.get().palette()))
+                    .hover(move |s| s.opacity(0.94))
+                    .child(
+                        text(hero_text)
+                            .text_size(px(23.0))
+                            .font_weight(FontWeight::BOLD)
+                            .tabular_nums()
+                            .text_color(move || tone.deep_for(&theme.get().palette())),
+                    )
+                    .child(
+                        text(sub_text)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme.get().palette().text),
+                    )
+                    .child(
+                        text(format!(
+                            "Target {} | Logged {} / {}",
+                            format_short_date(&m.target_date),
+                            format_duration_min(logged_mins),
+                            format_duration_min(m.target_minutes)
+                        ))
+                        .text_size(px(11.5))
+                        .tabular_nums()
+                        .text_color(move || theme.get().palette().muted),
+                    ),
+            );
+
+            if count > 1 {
+                card_body = card_body.child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text(format!("{} of {count}", idx + 1))
+                                .text_size(px(11.5))
+                                .tabular_nums()
+                                .text_color(move || theme.get().palette().muted),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(icon_button(
+                                    theme,
+                                    IconKind::ChevronLeft,
+                                    14.0,
+                                    "Previous milestone",
+                                    false,
+                                    move || store.step_active_milestone(-1),
+                                ))
+                                .child(icon_button(
+                                    theme,
+                                    IconKind::ChevronRight,
+                                    14.0,
+                                    "Next milestone",
+                                    false,
+                                    move || store.step_active_milestone(1),
+                                )),
+                        ),
+                );
+            }
+
+            card_body.into_element()
         }))
 }
 
@@ -2806,19 +3059,36 @@ pub(crate) fn task_row(
         title_el = title_el.line_through();
     }
 
-    let meta_suffix = if show_date_and_schedule {
+    let priority = task.priority;
+    let recurrence = task.recurrence;
+    let sub_total = task.subtasks.len();
+    let sub_done = task.subtasks.iter().filter(|s| s.done).count();
+    let due_str = task.due_date.as_deref().map(format_short_date);
+
+    let mut meta_parts = vec![proj.title.clone()];
+    if show_date_and_schedule {
         let day_part = if task.day == today {
             "Today".to_owned()
         } else {
             format_short_date(&task.day)
         };
         match task.start_min {
-            Some(sm) => format!(" / {day_part}, {}", format_time_of_day(Some(sm), h24)),
-            None => format!(" / {day_part}"),
+            Some(sm) => {
+                meta_parts.push(format!("{day_part}, {}", format_time_of_day(Some(sm), h24)))
+            }
+            None => meta_parts.push(day_part),
         }
-    } else {
-        String::new()
-    };
+    }
+    if sub_total > 0 {
+        meta_parts.push(format!("{sub_done}/{sub_total} subtasks"));
+    }
+    if let Some(due_label) = due_str {
+        meta_parts.push(format!("Due {due_label}"));
+    }
+    if recurrence != TaskRecurrence::None {
+        meta_parts.push(recurrence.summary_label().to_owned());
+    }
+    let meta_line = meta_parts.join(" | ");
 
     let mut row = view()
         .w_full()
@@ -2869,6 +3139,18 @@ pub(crate) fn task_row(
                         .gap(px(6.0))
                         .min_w(px(0.0))
                         .child(view().min_w(px(0.0)).flex_shrink(1.0).child(title_el))
+                        .child(priority.badge_label().map(|lbl| {
+                            let variant = match priority {
+                                TaskPriority::High => BadgeVariant::Destructive,
+                                TaskPriority::Medium => BadgeVariant::Warning,
+                                _ => BadgeVariant::Secondary,
+                            };
+                            badge().variant(variant).child(lbl)
+                        }))
+                        .child(
+                            (recurrence != TaskRecurrence::None)
+                                .then(|| badge().variant(BadgeVariant::Info).child("RRULE")),
+                        )
                         .child((logged_mins > 0).then(|| {
                             view()
                                 .flex_shrink(0.0)
@@ -2892,7 +3174,7 @@ pub(crate) fn task_row(
                         .gap(px(6.0))
                         .child(project_icon(&proj.icon, tone, 13.0))
                         .child(
-                            text(format!("{}{}", proj.title, meta_suffix))
+                            text(meta_line)
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .tabular_nums()

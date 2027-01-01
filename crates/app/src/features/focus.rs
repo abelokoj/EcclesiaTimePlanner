@@ -3,9 +3,11 @@
 
 use nsh_base::button;
 use nsh_core::prelude::*;
+use nsh_ui::{BadgeVariant, badge};
 
 use crate::state::{
-    AppStore, DialogKind, FocusSound, format_clock_ms, format_micros_suffix, local_hand_fractions,
+    AppStore, DialogKind, FocusBrainwave, FocusSound, format_clock_ms, format_micros_suffix,
+    local_hand_fractions,
 };
 use crate::ui::{
     controls::{page_header, panel_card, segmented_control, subtle_button},
@@ -23,7 +25,12 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
 
         let mode_switcher = segmented_control(
             theme,
-            vec![(0_u8, "Focus"), (1_u8, "Short break"), (2_u8, "Long break")],
+            vec![
+                (0_u8, "Focus"),
+                (3_u8, "Flowtime"),
+                (1_u8, "Short break"),
+                (2_u8, "Long break"),
+            ],
             move || store.focus.get().mode,
             move |mode| store.request_focus_mode(mode),
         );
@@ -51,7 +58,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
             },
             move || {
                 let f = store.focus.get();
-                if f.mode != 0 {
+                if !f.is_work_mode() {
                     "Rest and recharge".into()
                 } else {
                     store
@@ -59,10 +66,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                         .map_or_else(|| "Choose a task".into(), |t| t.title.into())
                 }
             },
-            move || store.open_dialog(DialogKind::FocusDuration),
+            move || {
+                if !store.focus.get_untracked().is_flowtime() {
+                    store.open_dialog(DialogKind::FocusDuration);
+                }
+            },
             move || {
                 let f = store.focus.get_untracked();
-                if f.mode != 0 {
+                if !f.is_work_mode() {
                     if f.is_used() {
                         store.finish_focus(false);
                     }
@@ -78,9 +89,9 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                 let f = store.focus.get();
                 let label = if f.is_running() {
                     "Pause"
-                } else if f.left_ms < (f.length_secs as i64) * 1_000 {
+                } else if f.is_used() {
                     "Resume"
-                } else if f.mode != 0 {
+                } else if !f.is_work_mode() {
                     "Start break"
                 } else {
                     "Start focus"
@@ -116,9 +127,9 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                     let f = store.focus.get();
                     if f.is_running() {
                         "Pause"
-                    } else if f.left_ms < (f.length_secs as i64) * 1_000 {
+                    } else if f.is_used() {
                         "Resume"
-                    } else if f.mode != 0 {
+                    } else if !f.is_work_mode() {
                         "Start break"
                     } else {
                         "Start focus"
@@ -222,15 +233,37 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || theme.get().palette().text),
-                    ),
+                    )
+                    .child(dynamic(move || {
+                        let f = store.focus.get();
+                        if f.sound != FocusSound::Off
+                            && f.brainwave != FocusBrainwave::None
+                            && f.binaural_level > 0
+                        {
+                            badge()
+                                .variant(BadgeVariant::Secondary)
+                                .child(f.brainwave.label())
+                                .into_element()
+                        } else {
+                            view().into_element()
+                        }
+                    })),
             )
-            .child(subtle_button(
-                theme,
-                Some(IconKind::Timer),
-                "Duration",
-                false,
-                move || store.open_dialog(DialogKind::FocusDuration),
-            ));
+            .child(dynamic(move || {
+                let f = store.focus.get();
+                if f.is_flowtime() {
+                    let brk = f.suggested_break_mins(store.now_ms.get());
+                    badge()
+                        .variant(BadgeVariant::Secondary)
+                        .child(format!("Adaptive break: {brk}m"))
+                        .into_element()
+                } else {
+                    subtle_button(theme, Some(IconKind::Timer), "Duration", false, move || {
+                        store.open_dialog(DialogKind::FocusDuration)
+                    })
+                    .into_element()
+                }
+            }));
 
         view()
             .w_full()

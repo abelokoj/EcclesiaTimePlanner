@@ -16,7 +16,7 @@ use ecclesia_time_platform::local_app_data_dir;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    CountdownTimer, FocusState, HabitItem, ProjectFolder, ProjectItem, ReminderItem,
+    CountdownTimer, FocusState, HabitItem, MilestoneItem, ProjectFolder, ProjectItem, ReminderItem,
     RunningCounter, Settings, StopwatchState, TaskItem, TimeLogItem, WorldCity,
     default_project_folders,
 };
@@ -42,6 +42,8 @@ pub(crate) struct V3WorkspaceSnapshot {
     pub(crate) habits: Vec<HabitItem>,
     pub(crate) reminders: Vec<ReminderItem>,
     pub(crate) timers: Vec<CountdownTimer>,
+    #[serde(default)]
+    pub(crate) milestones: Vec<MilestoneItem>,
     #[serde(default)]
     pub(crate) running: Vec<RunningCounter>,
     pub(crate) world_cities: Vec<WorldCity>,

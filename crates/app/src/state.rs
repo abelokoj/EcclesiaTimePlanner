@@ -196,6 +196,195 @@ impl TaskTrackingMode {
     }
 }
 
+/// Priority tier for tasks (`None`, `Low`, `Medium`, `High`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum TaskPriority {
+    #[default]
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl TaskPriority {
+    #[must_use]
+    pub(crate) const fn as_value(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_value(raw: &str) -> Self {
+        match raw {
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            _ => Self::None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn badge_label(self) -> Option<&'static str> {
+        match self {
+            Self::High => Some("High"),
+            Self::Medium => Some("Med"),
+            Self::Low => Some("Low"),
+            Self::None => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn sort_rank(self) -> u8 {
+        match self {
+            Self::High => 0,
+            Self::Medium => 1,
+            Self::Low => 2,
+            Self::None => 3,
+        }
+    }
+}
+
+/// Checkable subtask nested inside a [`TaskItem`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SubtaskItem {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) done: bool,
+}
+
+/// RFC 5545-style recurrence rule for repeating tasks (`RRULE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum TaskRecurrence {
+    #[default]
+    None,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+    LastBusinessDay,
+}
+
+impl TaskRecurrence {
+    #[must_use]
+    pub(crate) const fn as_value(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Daily => "daily",
+            Self::Weekdays => "weekdays",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+            Self::LastBusinessDay => "last-business-day",
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_value(raw: &str) -> Self {
+        match raw {
+            "daily" => Self::Daily,
+            "weekdays" => Self::Weekdays,
+            "weekly" => Self::Weekly,
+            "monthly" => Self::Monthly,
+            "last-business-day" => Self::LastBusinessDay,
+            _ => Self::None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn summary_label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Daily => "Repeats Daily",
+            Self::Weekdays => "Repeats Weekdays",
+            Self::Weekly => "Repeats Weekly",
+            Self::Monthly => "Repeats Monthly",
+            Self::LastBusinessDay => "Repeats Last Business Day",
+        }
+    }
+
+    /// Computes the next scheduled ISO date (`YYYY-MM-DD`) after `current_day`.
+    #[must_use]
+    pub(crate) fn next_day_iso(self, current_day: &str) -> Option<String> {
+        let d = parse_iso_date(current_day)?;
+        match self {
+            Self::None => None,
+            Self::Daily => Some(format_iso_date(d.add_days(1))),
+            Self::Weekdays => {
+                let mut next = d.add_days(1);
+                while matches!(next.weekday().iso_number(), 6 | 7) {
+                    next = next.add_days(1);
+                }
+                Some(format_iso_date(next))
+            }
+            Self::Weekly => Some(format_iso_date(d.add_days(7))),
+            Self::Monthly => {
+                let (ny, nm) = if d.month == 12 {
+                    (d.year + 1, 1)
+                } else {
+                    (d.year, d.month + 1)
+                };
+                let max_d = month_days(ny, nm);
+                let nd = d.day.min(max_d);
+                Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+            }
+            Self::LastBusinessDay => {
+                let (ny, nm) = if d.month == 12 {
+                    (d.year + 1, 1)
+                } else {
+                    (d.year, d.month + 1)
+                };
+                let last_d = month_days(ny, nm);
+                let mut cand = parse_iso_date(&format!("{ny:04}-{nm:02}-{last_d:02}"))?;
+                while matches!(cand.weekday().iso_number(), 6 | 7) {
+                    cand = cand.add_days(-1);
+                }
+                Some(format_iso_date(cand))
+            }
+        }
+    }
+}
+
+/// Target deadline milestone with workday countdown and required weekly pace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MilestoneItem {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) target_date: String,
+    #[serde(default)]
+    pub(crate) project_id: Option<String>,
+    #[serde(default = "default_milestone_target_minutes")]
+    pub(crate) target_minutes: u32,
+    #[serde(default)]
+    pub(crate) tone: ProjectTone,
+}
+
+const fn default_milestone_target_minutes() -> u32 {
+    2_400
+}
+
+/// Counts Mon-Fri workdays strictly after `today_iso` through `target_date` inclusive.
+#[must_use]
+pub(crate) fn workdays_until(today_iso: &str, target_date: &str) -> i64 {
+    let diff = day_diff_iso(today_iso, target_date);
+    if diff <= 0 {
+        return 0;
+    }
+    let Some(start) = parse_iso_date(today_iso) else {
+        return diff;
+    };
+    let mut workdays = 0_i64;
+    for step in 1..=diff.min(3_650) {
+        let cand = start.add_days(step);
+        if matches!(cand.weekday().iso_number(), 1..=5) {
+            workdays += 1;
+        }
+    }
+    workdays
+}
+
 /// Single planner task or scheduled time block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TaskItem {
@@ -212,6 +401,14 @@ pub(crate) struct TaskItem {
     pub(crate) note: String,
     #[serde(default)]
     pub(crate) tracking_mode: TaskTrackingMode,
+    #[serde(default)]
+    pub(crate) priority: TaskPriority,
+    #[serde(default)]
+    pub(crate) subtasks: Vec<SubtaskItem>,
+    #[serde(default)]
+    pub(crate) due_date: Option<String>,
+    #[serde(default)]
+    pub(crate) recurrence: TaskRecurrence,
 }
 
 /// Tracking mode for a daily habit: simple checkmark or numeric daily counter.
@@ -366,6 +563,37 @@ impl HabitItem {
         }
         count
     }
+
+    /// Computes the rolling consistency percentage (`0..=100`) over the last `window_days`
+    /// ending on `today_iso` (clamped to `start_date` when newer than the window).
+    #[must_use]
+    pub(crate) fn consistency_pct(&self, today_iso: &str, window_days: usize) -> u8 {
+        let win = window_days.max(1);
+        let mut active_days = 0_usize;
+        let mut score = 0.0_f64;
+        for offset in 0..win {
+            let d = add_days_iso(today_iso, -(offset as i64));
+            if let Some(ref start) = self.start_date
+                && !start.is_empty()
+                && d.as_str() < start.as_str()
+            {
+                break;
+            }
+            active_days += 1;
+            if let Some(target) = self.counter_target() {
+                let c = f64::from(self.count_on(&d));
+                score += (c / f64::from(target.max(1))).clamp(0.0, 1.0);
+            } else if self.is_checked(&d) {
+                score += 1.0;
+            }
+        }
+        if active_days == 0 {
+            return 0;
+        }
+        ((score / active_days as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    }
 }
 
 /// Ambient focus background sound option.
@@ -374,14 +602,20 @@ pub(crate) enum FocusSound {
     #[default]
     Off,
     BrownNoise,
+    PinkNoise,
     WhiteNoise,
 }
 
 impl FocusSound {
     /// All selectable focus sound options.
     #[must_use]
-    pub(crate) const fn all() -> [Self; 3] {
-        [Self::Off, Self::BrownNoise, Self::WhiteNoise]
+    pub(crate) const fn all() -> [Self; 4] {
+        [
+            Self::Off,
+            Self::BrownNoise,
+            Self::PinkNoise,
+            Self::WhiteNoise,
+        ]
     }
 
     /// Display label for the ambient focus sound option.
@@ -390,12 +624,71 @@ impl FocusSound {
         match self {
             Self::Off => "Off",
             Self::BrownNoise => "Brown noise",
+            Self::PinkNoise => "Pink noise",
             Self::WhiteNoise => "White noise",
         }
     }
 }
 
-/// Reactive Focus timer state (`mode`: `0` = Focus, `1` = Short break, `2` = Long break).
+/// Selectable binaural brainwave entrainment band for the Sound Mixer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub(crate) enum FocusBrainwave {
+    #[default]
+    Alpha,
+    Beta,
+    Theta,
+    Delta,
+    Gamma,
+    None,
+}
+
+impl FocusBrainwave {
+    #[must_use]
+    pub(crate) const fn all() -> [Self; 6] {
+        [
+            Self::Alpha,
+            Self::Beta,
+            Self::Theta,
+            Self::Delta,
+            Self::Gamma,
+            Self::None,
+        ]
+    }
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Alpha => "Alpha 10 Hz",
+            Self::Beta => "Beta 16 Hz",
+            Self::Theta => "Theta 6 Hz",
+            Self::Delta => "Delta 2 Hz",
+            Self::Gamma => "Gamma 40 Hz",
+            Self::None => "No binaural",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn to_audio_band(self) -> Option<ecclesia_audio::BrainwaveBand> {
+        match self {
+            Self::Alpha => Some(ecclesia_audio::BrainwaveBand::Alpha),
+            Self::Beta => Some(ecclesia_audio::BrainwaveBand::Beta),
+            Self::Theta => Some(ecclesia_audio::BrainwaveBand::Theta),
+            Self::Delta => Some(ecclesia_audio::BrainwaveBand::Delta),
+            Self::Gamma => Some(ecclesia_audio::BrainwaveBand::Gamma),
+            Self::None => None,
+        }
+    }
+}
+
+const fn default_noise_level() -> u8 {
+    70
+}
+
+const fn default_binaural_level() -> u8 {
+    45
+}
+
+/// Reactive Focus timer state (`mode`: `0` = Focus, `1` = Short break, `2` = Long break, `3` = Flowtime).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FocusState {
     pub(crate) mode: u8,
@@ -407,6 +700,14 @@ pub(crate) struct FocusState {
     pub(crate) full_focus: bool,
     #[serde(default)]
     pub(crate) sound: FocusSound,
+    #[serde(default)]
+    pub(crate) flow_bank_ms: i64,
+    #[serde(default)]
+    pub(crate) brainwave: FocusBrainwave,
+    #[serde(default = "default_noise_level")]
+    pub(crate) noise_level: u8,
+    #[serde(default = "default_binaural_level")]
+    pub(crate) binaural_level: u8,
 }
 
 impl Default for FocusState {
@@ -419,24 +720,63 @@ impl Default for FocusState {
             running_since_ms: None,
             full_focus: false,
             sound: FocusSound::Off,
+            flow_bank_ms: 0,
+            brainwave: FocusBrainwave::Alpha,
+            noise_level: default_noise_level(),
+            binaural_level: default_binaural_level(),
         }
     }
 }
 
 impl FocusState {
-    /// Returns the mode caption (`Focus`, `Short break`, `Long break`).
+    /// Returns `true` when in open-ended Flowtime count-up mode (`mode == 3`).
+    #[must_use]
+    pub(crate) const fn is_flowtime(&self) -> bool {
+        self.mode == 3
+    }
+
+    /// Returns `true` when in a work mode (`Focus` or `Flowtime`).
+    #[must_use]
+    pub(crate) const fn is_work_mode(&self) -> bool {
+        self.mode == 0 || self.mode == 3
+    }
+
+    /// Returns the mode caption (`Focus`, `Short break`, `Long break`, `Flowtime`).
     #[must_use]
     pub(crate) const fn mode_label(&self) -> &'static str {
         match self.mode {
             1 => "Short break",
             2 => "Long break",
+            3 => "Flowtime",
             _ => "Focus",
         }
     }
 
-    /// Returns remaining milliseconds at `now_ms`.
+    /// Compact Sound Mixer caption (e.g., `"Brown noise + Alpha 10 Hz"` or `"Off"`).
+    #[must_use]
+    pub(crate) fn sound_summary(&self) -> String {
+        if self.sound == FocusSound::Off {
+            "Off".to_owned()
+        } else if self.brainwave == FocusBrainwave::None || self.binaural_level == 0 {
+            self.sound.label().to_owned()
+        } else {
+            format!("{} + {}", self.sound.label(), self.brainwave.label())
+        }
+    }
+
+    /// Adaptive Flowtime break suggestion in minutes (`elapsed / 5`, clamped `5..=30`).
+    #[must_use]
+    pub(crate) fn suggested_break_mins(&self, now_ms: i64) -> u16 {
+        let mins = (self.elapsed_ms(now_ms) / 60_000).max(0) as u16;
+        (mins / 5).clamp(5, 30)
+    }
+
+    /// Returns remaining milliseconds at `now_ms` (or elapsed milliseconds in Flowtime).
     #[must_use]
     pub(crate) fn remaining_ms(&self, now_ms: i64) -> i64 {
+        if self.is_flowtime() {
+            return self.elapsed_ms(now_ms);
+        }
         let delta = self
             .running_since_ms
             .map_or(0, |since| now_ms.saturating_sub(since).max(0));
@@ -446,6 +786,12 @@ impl FocusState {
     /// Returns elapsed milliseconds at `now_ms`.
     #[must_use]
     pub(crate) fn elapsed_ms(&self, now_ms: i64) -> i64 {
+        if self.is_flowtime() {
+            let delta = self
+                .running_since_ms
+                .map_or(0, |since| now_ms.saturating_sub(since).max(0));
+            return self.flow_bank_ms.saturating_add(delta).max(0);
+        }
         let total = (self.length_secs as i64).saturating_mul(1_000);
         total.saturating_sub(self.remaining_ms(now_ms)).max(0)
     }
@@ -459,16 +805,26 @@ impl FocusState {
     /// Returns `true` if started or partially consumed.
     #[must_use]
     pub(crate) fn is_used(&self) -> bool {
+        if self.is_flowtime() {
+            return self.running_since_ms.is_some() || self.flow_bank_ms > 0;
+        }
         self.running_since_ms.is_some()
             || self.left_ms < (self.length_secs as i64).saturating_mul(1_000)
     }
 
-    /// Returns remaining microseconds at `now_us`.
+    /// Returns remaining microseconds at `now_us` (or elapsed microseconds in Flowtime).
     #[must_use]
     pub(crate) fn remaining_us(&self, now_us: i64) -> i64 {
         let delta = self.running_since_ms.map_or(0, |since_ms| {
             now_us.saturating_sub(since_ms.saturating_mul(1_000)).max(0)
         });
+        if self.is_flowtime() {
+            return self
+                .flow_bank_ms
+                .saturating_mul(1_000)
+                .saturating_add(delta)
+                .max(0);
+        }
         self.left_ms
             .saturating_mul(1_000)
             .saturating_sub(delta)
@@ -478,6 +834,10 @@ impl FocusState {
     /// Returns normalized elapsed progress in `0.0..=1.0`.
     #[must_use]
     pub(crate) fn progress(&self, now_ms: i64) -> f32 {
+        if self.is_flowtime() {
+            let elapsed = self.elapsed_ms(now_ms) as f64;
+            return ((elapsed / 3_600_000.0).fract()).clamp(0.0, 1.0) as f32;
+        }
         let total = (self.length_secs as f64) * 1000.0;
         if total <= 0.0 {
             return 1.0;
@@ -1505,6 +1865,9 @@ pub(crate) enum DialogKind {
         reminder_id: Option<String>,
         default_date: Option<String>,
     },
+    Milestone {
+        milestone_id: Option<String>,
+    },
     FocusDuration,
     PickFocusTask,
     GoToDate,
@@ -1575,6 +1938,8 @@ pub(crate) struct AppStore {
     pub(crate) habits: Signal<Vec<HabitItem>>,
     pub(crate) reminders: Signal<Vec<ReminderItem>>,
     pub(crate) timers: Signal<Vec<CountdownTimer>>,
+    pub(crate) milestones: Signal<Vec<MilestoneItem>>,
+    pub(crate) active_milestone_idx: Signal<usize>,
     pub(crate) running: Signal<Vec<RunningCounter>>,
     pub(crate) world_cities: Signal<Vec<WorldCity>>,
     pub(crate) map_zoom: Signal<f32>,
@@ -1717,6 +2082,8 @@ impl AppStore {
             habits: signal(snap.habits),
             reminders: signal(snap.reminders),
             timers: signal(snap.timers),
+            milestones: signal(snap.milestones),
+            active_milestone_idx: signal(0),
             running: signal(snap.running),
             world_cities: signal(snap.world_cities),
             map_zoom: signal(1.0),
@@ -1768,6 +2135,7 @@ impl AppStore {
             habits: self.habits.get_untracked(),
             reminders: self.reminders.get_untracked(),
             timers: self.timers.get_untracked(),
+            milestones: self.milestones.get_untracked(),
             running: self.running.get_untracked(),
             world_cities: self.world_cities.get_untracked(),
             focus: self.focus.get_untracked(),
@@ -1794,6 +2162,8 @@ impl AppStore {
         self.habits.set(snap.habits);
         self.reminders.set(snap.reminders);
         self.timers.set(snap.timers);
+        self.milestones.set(snap.milestones);
+        self.active_milestone_idx.set(0);
         self.running.set(snap.running);
         self.world_cities.set(snap.world_cities);
         self.focus.set(snap.focus);
@@ -2258,7 +2628,11 @@ impl AppStore {
                 .filter(|t| t.day == day_iso && t.start_min.is_none())
                 .cloned()
                 .collect();
-            items.sort_by_key(|t| t.done);
+            items.sort_by(|a, b| {
+                a.done
+                    .cmp(&b.done)
+                    .then_with(|| a.priority.sort_rank().cmp(&b.priority.sort_rank()))
+            });
             items
         })
     }
@@ -2331,19 +2705,68 @@ impl AppStore {
         self.dialog.set(None);
     }
 
-    /// Toggles completion state of a task.
+    /// Toggles completion state of a task (and spawns the next occurrence for recurring tasks).
     pub(crate) fn toggle_task_done(&self, task_id: &str) {
         let mut became_done = false;
+        let mut spawned_next = false;
+        let next_id = self.alloc_id("task");
         self.mutate(None, || {
             self.tasks.update(|list| {
+                let mut next_copy: Option<TaskItem> = None;
                 if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
                     t.done = !t.done;
                     became_done = t.done;
+                    if became_done
+                        && t.recurrence != TaskRecurrence::None
+                        && let Some(next_day) = t.recurrence.next_day_iso(&t.day)
+                    {
+                        next_copy = Some(TaskItem {
+                            id: next_id.clone(),
+                            title: t.title.clone(),
+                            project_id: t.project_id.clone(),
+                            day: next_day,
+                            start_min: t.start_min,
+                            len_min: t.len_min,
+                            done: false,
+                            icon: t.icon.clone(),
+                            note: t.note.clone(),
+                            tracking_mode: t.tracking_mode,
+                            priority: t.priority,
+                            subtasks: t
+                                .subtasks
+                                .iter()
+                                .map(|s| SubtaskItem {
+                                    id: s.id.clone(),
+                                    title: s.title.clone(),
+                                    done: false,
+                                })
+                                .collect(),
+                            due_date: t
+                                .due_date
+                                .as_deref()
+                                .and_then(|dd| t.recurrence.next_day_iso(dd)),
+                            recurrence: t.recurrence,
+                        });
+                    }
+                }
+                if let Some(nc) = next_copy {
+                    let already_exists = list.iter().any(|other| {
+                        !other.done
+                            && other.day == nc.day
+                            && other.title.eq_ignore_ascii_case(&nc.title)
+                            && other.project_id == nc.project_id
+                    });
+                    if !already_exists {
+                        list.insert(0, nc);
+                        spawned_next = true;
+                    }
                 }
             });
         });
         self.notify(
-            if became_done {
+            if became_done && spawned_next {
+                "Task completed | Next recurrence scheduled"
+            } else if became_done {
                 "Task completed"
             } else {
                 "Task reopened"
@@ -2444,6 +2867,10 @@ impl AppStore {
         len_min: u16,
         note: String,
         tracking_mode: TaskTrackingMode,
+        priority: TaskPriority,
+        subtasks: Vec<SubtaskItem>,
+        due_date: Option<String>,
+        recurrence: TaskRecurrence,
     ) {
         let is_edit = task_id.is_some();
         let has_start = start_min.is_some();
@@ -2474,6 +2901,10 @@ impl AppStore {
                     t.len_min = len_min;
                     t.note = note;
                     t.tracking_mode = tracking_mode;
+                    t.priority = priority;
+                    t.subtasks = subtasks;
+                    t.due_date = due_date;
+                    t.recurrence = recurrence;
                 } else {
                     list.insert(
                         0,
@@ -2488,6 +2919,10 @@ impl AppStore {
                             icon: String::new(),
                             note,
                             tracking_mode,
+                            priority,
+                            subtasks,
+                            due_date,
+                            recurrence,
                         },
                     );
                 }
@@ -2550,6 +2985,10 @@ impl AppStore {
                         } else {
                             TaskTrackingMode::CheckOnly
                         },
+                        priority: TaskPriority::None,
+                        subtasks: Vec::new(),
+                        due_date: None,
+                        recurrence: TaskRecurrence::None,
                     },
                 );
             });
@@ -2876,19 +3315,21 @@ impl AppStore {
         });
     }
 
-    /// Switches Focus Studio mode (`0` = Focus, `1` = Short break, `2` = Long break).
+    /// Switches Focus Studio mode (`0` = Focus, `1` = Short break, `2` = Long break, `3` = Flowtime).
     pub(crate) fn set_focus_mode(&self, mode: u8) {
         let default_focus = self.settings.with_untracked(|s| s.focus_minutes);
         let mins = match mode {
             1 => 5_u64,
             2 => 15_u64,
+            3 => 60_u64,
             _ => u64::from(default_focus),
         };
         let secs = mins * 60;
         self.focus.update(|f| {
-            f.mode = mode.min(2);
+            f.mode = mode.min(3);
             f.length_secs = secs;
             f.left_ms = (secs as i64) * 1_000;
+            f.flow_bank_ms = 0;
             f.running_since_ms = None;
         });
         self.save_workspace();
@@ -2927,17 +3368,42 @@ impl AppStore {
         self.save_workspace();
     }
 
-    /// Updates the Focus ambient sound (`Off`, `Brown noise`, `White noise`).
+    /// Updates the Focus ambient sound (`Off`, `Brown noise`, `Pink noise`, `White noise`).
     pub(crate) fn set_focus_sound(&self, sound: FocusSound) {
         self.focus.update(|f| f.sound = sound);
         self.save_workspace();
     }
 
-    /// Starts, resumes, or pauses the active Focus timer.
+    /// Updates the Sound Mixer binaural brainwave entrainment band.
+    pub(crate) fn set_focus_brainwave(&self, band: FocusBrainwave) {
+        self.focus.update(|f| f.brainwave = band);
+        self.save_workspace();
+    }
+
+    /// Updates the Sound Mixer noise layer level (`0..=100`).
+    pub(crate) fn set_focus_noise_level(&self, level: u8) {
+        self.focus.update(|f| f.noise_level = level.min(100));
+        self.save_workspace();
+    }
+
+    /// Updates the Sound Mixer binaural band layer level (`0..=100`).
+    pub(crate) fn set_focus_binaural_level(&self, level: u8) {
+        self.focus.update(|f| f.binaural_level = level.min(100));
+        self.save_workspace();
+    }
+
+    /// Starts, resumes, or pauses the active Focus / Flowtime timer.
     pub(crate) fn toggle_focus_play(&self) {
         let now = self.now_ms.get_untracked();
         self.focus.update(|f| {
-            if f.running_since_ms.is_some() {
+            if f.is_flowtime() {
+                if f.running_since_ms.is_some() {
+                    f.flow_bank_ms = f.elapsed_ms(now);
+                    f.running_since_ms = None;
+                } else {
+                    f.running_since_ms = Some(now);
+                }
+            } else if f.running_since_ms.is_some() {
                 f.left_ms = f.remaining_ms(now);
                 f.running_since_ms = None;
             } else {
@@ -2950,31 +3416,36 @@ impl AppStore {
         self.save_workspace();
     }
 
-    /// Resets the current Focus countdown back to its configured duration.
+    /// Resets the current Focus countdown (or Flowtime elapsed counter).
     pub(crate) fn reset_focus(&self) {
         self.focus.update(|f| {
             f.left_ms = (f.length_secs as i64) * 1_000;
+            f.flow_bank_ms = 0;
             f.running_since_ms = None;
         });
         self.save_workspace();
     }
 
-    /// Prompts to finish & log the active Focus session (with optional task completion).
+    /// Prompts to finish & log the active Focus / Flowtime session (with optional task completion).
     pub(crate) fn request_finish_focus(&self) {
         let now = self.now_ms.get_untracked();
         let f = self.focus.get_untracked();
-        let can_complete_task = f.mode == 0 && self.task_by_id(&f.task_id).is_some();
-        let message = if f.mode != 0 {
+        let is_work = f.is_work_mode();
+        let can_complete_task = is_work && self.task_by_id(&f.task_id).is_some();
+        let message = if !is_work {
             "End this break now.".to_owned()
+        } else if f.is_flowtime() {
+            let elapsed = if f.is_used() { f.elapsed_ms(now) } else { 0 };
+            let brk = f.suggested_break_mins(now);
+            format!(
+                "Save {} to your time log (recommended break: {brk}m).",
+                format_clock_ms(elapsed, true)
+            )
         } else {
             let elapsed = if f.is_used() { f.elapsed_ms(now) } else { 0 };
             format!("Save {} to your time log.", format_clock_ms(elapsed, true))
         };
-        let ok_label = if f.mode != 0 {
-            "End break"
-        } else {
-            "Save time"
-        };
+        let ok_label = if !is_work { "End break" } else { "Save time" };
         self.open_dialog(DialogKind::Confirm {
             title: "Finish session?".to_owned(),
             message,
@@ -2983,7 +3454,7 @@ impl AppStore {
         });
     }
 
-    /// Switches Focus mode (`Focus`, `Short break`, `Long break`), prompting first if time has elapsed.
+    /// Switches Focus mode (`Focus`, `Flowtime`, `Short break`, `Long break`), prompting first if time has elapsed.
     pub(crate) fn request_focus_mode(&self, mode: u8) {
         let current = self.focus.get_untracked();
         if current.mode == mode {
@@ -2992,7 +3463,7 @@ impl AppStore {
         if current.is_used() {
             self.open_dialog(DialogKind::Confirm {
                 title: "Change timer?".to_owned(),
-                message: "This saves the elapsed work and starts a fresh countdown.".to_owned(),
+                message: "This saves the elapsed work and starts a fresh timer.".to_owned(),
                 ok_label: "Change".to_owned(),
                 action: ConfirmAction::ChangeFocusMode(mode),
             });
@@ -3001,25 +3472,33 @@ impl AppStore {
         self.set_focus_mode(mode);
     }
 
-    /// Finishes the Focus session, logging elapsed focus time into `logs` and resetting the dial.
+    /// Finishes the Focus / Flowtime session, logging elapsed focus time into `logs` and resetting the dial.
     pub(crate) fn finish_focus(&self, mark_task_done: bool) {
         let now = self.now_ms.get_untracked();
         let f = self.focus.get_untracked();
+        let is_work = f.is_work_mode();
         let elapsed_ms = f.elapsed_ms(now);
         let task = self.task_by_id(&f.task_id);
         let default_focus = self.settings.with_untracked(|s| s.focus_minutes);
         let reset_secs = u64::from(default_focus) * 60;
-        let label = if f.mode != 0 {
+        let label = if !is_work {
             "Break ended".to_owned()
         } else {
             format!("Logged {}", format_clock_ms(elapsed_ms, true))
         };
 
         self.mutate(Some(&label), || {
-            if f.mode == 0 && elapsed_ms > 0 {
-                let title = task
-                    .as_ref()
-                    .map_or_else(|| "Focus session".to_owned(), |t| t.title.clone());
+            if is_work && elapsed_ms > 0 {
+                let title = task.as_ref().map_or_else(
+                    || {
+                        if f.is_flowtime() {
+                            "Flowtime session".to_owned()
+                        } else {
+                            "Focus session".to_owned()
+                        }
+                    },
+                    |t| t.title.clone(),
+                );
                 let project_id = task
                     .as_ref()
                     .map_or_else(|| "work".to_owned(), |t| t.project_id.clone());
@@ -3033,7 +3512,7 @@ impl AppStore {
                 );
             }
             if mark_task_done
-                && f.mode == 0
+                && is_work
                 && let Some(ref t) = task
             {
                 let tid = t.id.clone();
@@ -3044,17 +3523,121 @@ impl AppStore {
                 });
             }
             self.focus.update(|st| {
-                st.mode = 0;
+                let keep_flow = f.is_flowtime();
+                st.mode = if keep_flow { 3 } else { 0 };
                 st.task_id = if mark_task_done {
                     String::new()
                 } else {
                     f.task_id.clone()
                 };
-                st.length_secs = reset_secs;
-                st.left_ms = (reset_secs as i64) * 1_000;
+                st.length_secs = if keep_flow { 3_600 } else { reset_secs };
+                st.left_ms = (st.length_secs as i64) * 1_000;
+                st.flow_bank_ms = 0;
                 st.running_since_ms = None;
                 st.sound = FocusSound::Off;
             });
+        });
+    }
+
+    /// Returns logged minutes across `logs` for a milestone's linked project (or all projects).
+    #[must_use]
+    pub(crate) fn milestone_logged_minutes(&self, m: &MilestoneItem) -> u32 {
+        let total_ms: i64 = self.logs.with(|list| {
+            list.iter()
+                .filter(|l| {
+                    m.project_id
+                        .as_deref()
+                        .is_none_or(|pid| l.project_id == pid)
+                })
+                .map(|l| l.duration_ms.max(0))
+                .sum()
+        });
+        (total_ms / 60_000) as u32
+    }
+
+    /// Computes required weekly pace (`hours/week`) to reach `m.target_minutes` by `m.target_date`.
+    #[must_use]
+    pub(crate) fn milestone_pace_hours_per_week(&self, m: &MilestoneItem, today_iso: &str) -> f32 {
+        let logged = self.milestone_logged_minutes(m);
+        let remaining_mins = m.target_minutes.saturating_sub(logged);
+        if remaining_mins == 0 {
+            return 0.0;
+        }
+        let workdays = workdays_until(today_iso, &m.target_date).max(1) as f32;
+        let workweeks = (workdays / 5.0).max(0.2);
+        (remaining_mins as f32 / 60.0) / workweeks
+    }
+
+    /// Creates or updates a deadline milestone.
+    pub(crate) fn upsert_milestone(
+        &self,
+        milestone_id: Option<&str>,
+        title: String,
+        target_date: String,
+        project_id: Option<String>,
+        target_minutes: u32,
+        tone: ProjectTone,
+    ) -> Result<(), String> {
+        let trimmed = title.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err("Enter a milestone title.".to_owned());
+        }
+        if parse_iso_date(&target_date).is_none() {
+            return Err("Enter a valid target date (YYYY-MM-DD).".to_owned());
+        }
+        let mins = target_minutes.clamp(30, 600_000);
+        if let Some(existing_id) = milestone_id {
+            self.mutate(Some("Milestone updated"), || {
+                self.milestones.update(|list| {
+                    if let Some(m) = list.iter_mut().find(|x| x.id == existing_id) {
+                        m.title = trimmed;
+                        m.target_date = target_date;
+                        m.project_id = project_id;
+                        m.target_minutes = mins;
+                        m.tone = tone;
+                    }
+                });
+            });
+        } else {
+            let mid = self.alloc_id("ms");
+            self.mutate(Some("Milestone added"), || {
+                self.milestones.update(|list| {
+                    list.push(MilestoneItem {
+                        id: mid,
+                        title: trimmed,
+                        target_date,
+                        project_id,
+                        target_minutes: mins,
+                        tone,
+                    });
+                });
+                let new_len = self.milestones.with_untracked(Vec::len);
+                self.active_milestone_idx.set(new_len.saturating_sub(1));
+            });
+        }
+        Ok(())
+    }
+
+    /// Deletes a milestone by id.
+    pub(crate) fn delete_milestone(&self, milestone_id: &str) {
+        self.mutate(Some("Milestone removed"), || {
+            self.milestones
+                .update(|list| list.retain(|m| m.id != milestone_id));
+            let len = self.milestones.with_untracked(Vec::len);
+            self.active_milestone_idx
+                .update(|idx| *idx = (*idx).min(len.saturating_sub(1)));
+        });
+    }
+
+    /// Cycles the active milestone displayed in Today's Milestone card.
+    pub(crate) fn step_active_milestone(&self, delta: isize) {
+        let len = self.milestones.with_untracked(Vec::len);
+        if len <= 1 {
+            return;
+        }
+        self.active_milestone_idx.update(|idx| {
+            let cur = (*idx % len) as isize;
+            *idx = (cur + delta).rem_euclid(len as isize) as usize;
         });
     }
 
@@ -3794,10 +4377,10 @@ impl AppStore {
             self.toast.set(None);
         }
 
-        // Focus timer completion
+        // Focus timer completion (Flowtime counts up and never auto-expires)
         let focus_finished = self
             .focus
-            .with_untracked(|f| f.is_running() && f.remaining_ms(now) == 0);
+            .with_untracked(|f| f.is_running() && !f.is_flowtime() && f.remaining_ms(now) == 0);
         if focus_finished {
             let label = self.focus.with_untracked(|f| f.mode_label());
             self.finish_focus(false);
@@ -4052,6 +4635,7 @@ fn empty_snapshot(recovery_phrase: String, settings: Settings) -> V3WorkspaceSna
         habits: Vec::new(),
         reminders: Vec::new(),
         timers: Vec::new(),
+        milestones: Vec::new(),
         running: Vec::new(),
         world_cities: default_world_cities(),
         focus: FocusState {
@@ -4062,6 +4646,7 @@ fn empty_snapshot(recovery_phrase: String, settings: Settings) -> V3WorkspaceSna
             running_since_ms: None,
             full_focus: false,
             sound: FocusSound::Off,
+            ..FocusState::default()
         },
         stopwatch: StopwatchState::default(),
         settings,
@@ -4098,6 +4683,10 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
             icon: icon.to_owned(),
             note: String::new(),
             tracking_mode: TaskTrackingMode::TrackTime,
+            priority: TaskPriority::None,
+            subtasks: Vec::new(),
+            due_date: None,
+            recurrence: TaskRecurrence::None,
         });
     };
 
@@ -4479,6 +5068,42 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
         },
     ];
 
+    // Enrich two seeded backlog tasks with Priority/Subtasks/Deadline and RRULE metadata.
+    for t in &mut tasks {
+        if t.title == "Organize research notes" {
+            t.priority = TaskPriority::High;
+            t.due_date = Some(add_days_iso(anchor_iso, 3));
+            t.subtasks = vec![
+                SubtaskItem {
+                    id: next_id("sub"),
+                    title: "Sort primary citations".to_owned(),
+                    done: true,
+                },
+                SubtaskItem {
+                    id: next_id("sub"),
+                    title: "Extract methodology tables".to_owned(),
+                    done: true,
+                },
+                SubtaskItem {
+                    id: next_id("sub"),
+                    title: "Draft synthesis outline".to_owned(),
+                    done: false,
+                },
+            ];
+        } else if t.title == "Send meeting summary" {
+            t.recurrence = TaskRecurrence::LastBusinessDay;
+        }
+    }
+
+    let milestones = vec![MilestoneItem {
+        id: next_id("ms"),
+        title: "Thesis Defense".to_owned(),
+        target_date: add_days_iso(anchor_iso, 26),
+        project_id: Some("research".to_owned()),
+        target_minutes: 3_600,
+        tone: ProjectTone::Clay,
+    }];
+
     V3WorkspaceSnapshot {
         schema_version: V3_SCHEMA_VERSION,
         recovery_phrase: generate_recovery_phrase(),
@@ -4489,6 +5114,7 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
         habits,
         reminders,
         timers,
+        milestones,
         running: Vec::new(),
         world_cities: default_world_cities(),
         focus: FocusState {
@@ -4499,6 +5125,7 @@ pub(crate) fn seed_snapshot(anchor_iso: &str, now_ms: i64) -> V3WorkspaceSnapsho
             running_since_ms: None,
             full_focus: false,
             sound: FocusSound::Off,
+            ..FocusState::default()
         },
         stopwatch: StopwatchState::default(),
         settings: Settings::default(),
@@ -5722,5 +6349,54 @@ mod tests {
         assert_eq!(sunday_of_iso("2026-12-30"), "2026-12-27");
         assert_eq!(sunday_of_iso("2026-12-27"), "2026-12-27");
         assert_eq!(sunday_of_iso("2027-01-02"), "2026-12-27");
+    }
+
+    #[test]
+    fn flowtime_rrule_workdays_and_habit_consistency_behave_accurately() {
+        // Flowtime counts up and recommends proportional breaks.
+        let flow = FocusState {
+            mode: 3,
+            flow_bank_ms: 30 * 60_000,
+            running_since_ms: Some(1_000),
+            ..FocusState::default()
+        };
+        assert!(flow.is_flowtime());
+        assert_eq!(flow.elapsed_ms(1_000 + 60_000), 31 * 60_000);
+        assert_eq!(flow.suggested_break_mins(1_000 + 60_000), 6);
+
+        // RRULE LastBusinessDay handles months ending on weekends cleanly (Jan 2027 ends Sun 31 -> Fri Jan 29).
+        assert_eq!(
+            TaskRecurrence::LastBusinessDay.next_day_iso("2026-12-31"),
+            Some("2027-01-29".to_owned())
+        );
+        // Weekdays skips Saturday and Sunday (Fri 2027-01-01 -> Mon 2027-01-04).
+        assert_eq!(
+            TaskRecurrence::Weekdays.next_day_iso("2027-01-01"),
+            Some("2027-01-04".to_owned())
+        );
+
+        // Workday countdown counts Mon-Fri only (Fri Jan 1 -> Fri Jan 8 = 5 workdays).
+        assert_eq!(workdays_until("2027-01-01", "2027-01-08"), 5);
+        assert_eq!(workdays_until("2027-01-08", "2027-01-01"), 0);
+
+        // Habit rolling consistency percentage.
+        let habit = HabitItem {
+            id: "h1".to_owned(),
+            title: "Deep Reading".to_owned(),
+            tone: ProjectTone::Sea,
+            kind: HabitKind::Check,
+            unit: String::new(),
+            checks: vec![
+                "2027-01-01".to_owned(),
+                "2026-12-31".to_owned(),
+                "2026-12-30".to_owned(),
+            ],
+            counts: BTreeMap::new(),
+            start_date: Some("2026-12-29".to_owned()),
+            start_time: None,
+            end_date: None,
+            end_time: None,
+        };
+        assert_eq!(habit.consistency_pct("2027-01-01", 14), 75);
     }
 }

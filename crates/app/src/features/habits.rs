@@ -183,6 +183,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                     for (row_idx, habit) in habits.into_iter().enumerate() {
                         let is_last = row_idx + 1 == total_habits;
                         let streak_str = format!("{}d", habit.streak(&today));
+                        let consistency_str = format!("{}%", habit.consistency_pct(&today, 14));
                         let edit_id = habit.id.clone();
                         let edit_title = habit.title.clone();
                         let tone = habit.tone;
@@ -385,12 +386,20 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .flex_shrink(0.0)
                                 .items_center()
                                 .justify_center()
+                                .gap(px(2.0))
                                 .child(
                                     text(streak_str)
                                         .text_size(px(14.0))
                                         .font_weight(FontWeight::BOLD)
                                         .tabular_nums()
                                         .text_color(move || theme.get().palette().ink),
+                                )
+                                .child(
+                                    text(consistency_str)
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .tabular_nums()
+                                        .text_color(move || tone.deep_for(&theme.get().palette())),
                                 ),
                         );
 

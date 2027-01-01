@@ -18,13 +18,13 @@ use nsh_core::{Color, file_dialog::FileFilter, prelude::*};
 use crate::features::command_palette;
 use crate::persistence::{export_encrypted_copy, import_encrypted_copy};
 use crate::state::{
-    AppStore, ConfirmAction, DialogKind, FocusSound, HabitDraft, HabitKind, NoticeRule, NoticeUnit,
-    ReminderItem, ReminderType, RepeatRule, TaskTrackingMode, add_days_iso, day_diff_iso,
-    day_of_month, format_date_clock, format_duration_min, format_hm, format_long_date,
-    format_month_year, format_short_date, format_time_of_day, local_hm_at, monday_of_iso,
-    month_days, month_name, notification_defaults, parse_hm, parse_iso_date,
-    reminder_alert_instant_ms, reminder_next_day, resolve_custom_notice_date, time_to_reminder,
-    today_iso_at,
+    AppStore, ConfirmAction, DialogKind, FocusBrainwave, FocusSound, HabitDraft, HabitKind,
+    NoticeRule, NoticeUnit, ReminderItem, ReminderType, RepeatRule, SubtaskItem, TaskPriority,
+    TaskRecurrence, TaskTrackingMode, add_days_iso, day_diff_iso, day_of_month, format_date_clock,
+    format_duration_min, format_hm, format_long_date, format_month_year, format_short_date,
+    format_time_of_day, local_hm_at, monday_of_iso, month_days, month_name, notification_defaults,
+    parse_hm, parse_iso_date, reminder_alert_instant_ms, reminder_next_day,
+    resolve_custom_notice_date, time_to_reminder, today_iso_at,
 };
 use crate::ui::{
     controls::{
@@ -1210,6 +1210,25 @@ fn render_task_dialog(
         },
         |t| t.tracking_mode,
     ));
+    let priority_sig = signal(existing.as_ref().map_or(TaskPriority::None, |t| t.priority));
+    let due_sig = signal(
+        existing
+            .as_ref()
+            .and_then(|t| t.due_date.clone())
+            .unwrap_or_default(),
+    );
+    let recurrence_sig = signal(
+        existing
+            .as_ref()
+            .map_or(TaskRecurrence::None, |t| t.recurrence),
+    );
+    let subtasks_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.subtasks.clone()),
+    );
+    let new_sub_sig = signal(String::new());
+    let next_sub_seq = signal(existing.as_ref().map_or(1_usize, |t| t.subtasks.len() + 1));
     let err_sig = signal(String::new());
 
     let tid_submit = task_id.clone();
@@ -1224,6 +1243,15 @@ fn render_task_dialog(
             err_sig.set("Choose a valid date (YYYY-MM-DD).".to_owned());
             return;
         }
+        let due_raw = due_sig.get_untracked().trim().to_owned();
+        let parsed_due = if due_raw.is_empty() {
+            None
+        } else if parse_iso_date(&due_raw).is_some() {
+            Some(due_raw)
+        } else {
+            err_sig.set("Choose a valid due date (YYYY-MM-DD).".to_owned());
+            return;
+        };
         let Ok(len_val) = len_sig.get_untracked().trim().parse::<u16>() else {
             err_sig.set("Enter minutes between 1 and 1440.".to_owned());
             return;
@@ -1255,6 +1283,10 @@ fn render_task_dialog(
             len_val,
             note_sig.get_untracked(),
             tracking_mode_sig.get_untracked(),
+            priority_sig.get_untracked(),
+            subtasks_sig.get_untracked(),
+            parsed_due,
+            recurrence_sig.get_untracked(),
         );
         store.close_dialog();
     };
@@ -1365,6 +1397,168 @@ fn render_task_dialog(
         })
     });
 
+    let priority_picker = nsh_ui::toggle_group()
+        .variant(nsh_ui::ToggleVariant::Outline)
+        .size(nsh_ui::Size::Sm)
+        .value(move || Some(vec![SharedString::from(priority_sig.get().as_value())]))
+        .on_change(move |vals: &Vec<SharedString>| {
+            if let Some(first) = vals.first() {
+                priority_sig.set(TaskPriority::from_value(first.as_ref()));
+            }
+        })
+        .accessibility_label("Task priority")
+        .child(nsh_ui::toggle_group_item().value("none").child("None"))
+        .child(nsh_ui::toggle_group_item().value("low").child("Low"))
+        .child(nsh_ui::toggle_group_item().value("medium").child("Med"))
+        .child(nsh_ui::toggle_group_item().value("high").child("High"));
+
+    let recurrence_items = vec![
+        SelectItem::new("none", "Does not repeat"),
+        SelectItem::new("daily", "Daily"),
+        SelectItem::new("weekdays", "Weekdays (Mon-Fri)"),
+        SelectItem::new("weekly", "Weekly"),
+        SelectItem::new("monthly", "Monthly"),
+        SelectItem::new("last-business-day", "Last business day"),
+    ];
+    let recurrence_picker = nsh_ui::select()
+        .items(recurrence_items)
+        .value(move || {
+            nsh_ui::SelectValue::Controlled(Some(SharedString::from(
+                recurrence_sig.get().as_value(),
+            )))
+        })
+        .on_change(move |val: &Option<SharedString>| {
+            recurrence_sig.set(
+                val.as_deref()
+                    .map_or(TaskRecurrence::None, TaskRecurrence::from_value),
+            );
+        })
+        .size(nsh_ui::Size::Sm)
+        .accessibility_label("Repeat rule");
+
+    let add_subtask = move || {
+        let title = new_sub_sig.get_untracked().trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let seq = next_sub_seq.get_untracked();
+        next_sub_seq.set(seq + 1);
+        subtasks_sig.update(|list| {
+            list.push(SubtaskItem {
+                id: format!("sub-{seq}"),
+                title,
+                done: false,
+            });
+        });
+        new_sub_sig.set(String::new());
+    };
+
+    let subtasks_editor = view()
+        .w_full()
+        .gap(px(6.0))
+        .child(dynamic(move || {
+            let items = subtasks_sig.get();
+            if items.is_empty() {
+                return view().into_element();
+            }
+            let mut list_col = view().w_full().gap(px(4.0));
+            for sub in items {
+                let sid_toggle = sub.id.clone();
+                let sid_remove = sub.id.clone();
+                let done = sub.done;
+                let mut label_el = text(sub.title.clone())
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(move || {
+                        let p = theme.get().palette();
+                        if done { p.muted } else { p.ink }
+                    });
+                if done {
+                    label_el = label_el.line_through();
+                }
+                list_col = list_col.child(
+                    view()
+                        .w_full()
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .rounded(px(radius::CONTROL))
+                        .bg(move || theme.get().palette().base)
+                        .border_1()
+                        .border_color(move || theme.get().palette().line)
+                        .child(
+                            button()
+                                .accessibility_label(format!("Toggle subtask {}", sub.title))
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || {
+                                    subtasks_sig.update(|list| {
+                                        if let Some(s) =
+                                            list.iter_mut().find(|x| x.id == sid_toggle)
+                                        {
+                                            s.done = !s.done;
+                                        }
+                                    });
+                                })
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icon(
+                                    if done {
+                                        IconKind::CircleCheck
+                                    } else {
+                                        IconKind::Circle
+                                    },
+                                    15.0,
+                                    move || {
+                                        let p = theme.get().palette();
+                                        if done { p.green } else { p.muted }
+                                    },
+                                ))
+                                .child(label_el),
+                        )
+                        .child(icon_button(
+                            theme,
+                            IconKind::X,
+                            13.0,
+                            "Remove subtask",
+                            false,
+                            move || {
+                                subtasks_sig.update(|list| list.retain(|x| x.id != sid_remove));
+                            },
+                        )),
+                );
+            }
+            list_col.into_element()
+        }))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(view().flex_1().min_w(px(0.0)).child(text_input(
+                    theme,
+                    "Add subtask...",
+                    new_sub_sig,
+                    move |_| add_subtask(),
+                )))
+                .child(subtle_button(
+                    theme,
+                    Some(IconKind::Plus),
+                    "Add",
+                    true,
+                    move || {
+                        add_subtask();
+                    },
+                )),
+        );
+
     let body = view()
         .w_full()
         .gap(px(12.0))
@@ -1378,6 +1572,7 @@ fn render_task_dialog(
             "Project",
             project_picker_chips(store, project_sig),
         ))
+        .child(field_group(theme, "Priority", priority_picker))
         .child(field_group(
             theme,
             "Date",
@@ -1402,6 +1597,22 @@ fn render_task_dialog(
                 .gap(px(12.0))
                 .child(view().flex_1().min_w(px(0.0)).child(field_group(
                     theme,
+                    "Deadline (optional)",
+                    text_input(theme, "YYYY-MM-DD", due_sig, |_| {}),
+                )))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Repeat (RRULE)",
+                    recurrence_picker,
+                ))),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(12.0))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
                     "Start time",
                     time_input_with_toggle(
                         theme,
@@ -1419,6 +1630,7 @@ fn render_task_dialog(
         )
         .child(time_picker_panel(theme, start_sig, true, time_picker_open))
         .child(preview_text)
+        .child(field_group(theme, "Subtasks", subtasks_editor))
         .child(field_group(
             theme,
             "Completion & tracking type",
@@ -4850,51 +5062,367 @@ fn render_go_to_date_dialog(store: AppStore) -> AnyElement {
 
 fn render_ambient_sound_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
-    let mut col = view().w_full().gap(px(6.0));
-    for sound in FocusSound::all() {
-        let is_sel = move || store.focus.get().sound == sound;
-        col = col.child(
-            button()
-                .accessibility_label(sound.label())
-                .selected(is_sel)
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    store.set_focus_sound(sound);
-                    store.close_dialog();
-                })
-                .w_full()
-                .px(px(12.0))
-                .py(px(11.0))
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .rounded(px(radius::CONTROL))
-                .bg(move || {
-                    let p = theme.get().palette();
-                    if is_sel() { p.tint } else { p.panel }
-                })
-                .hover(move |s| s.bg(move || theme.get().palette().well))
-                .child(icon(
-                    if store.focus.get_untracked().sound == sound {
-                        IconKind::CircleCheck
-                    } else {
-                        IconKind::Circle
-                    },
-                    16.0,
-                    move || {
+
+    let mut noise_grid = view().w_full().gap(px(6.0));
+    for chunk in FocusSound::all().chunks(2) {
+        let mut row = view().w_full().flex_row().gap(px(6.0));
+        for &sound in chunk {
+            let is_sel = move || store.focus.get().sound == sound;
+            row = row.child(
+                button()
+                    .accessibility_label(sound.label())
+                    .selected(is_sel)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || store.set_focus_sound(sound))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .rounded(px(radius::CONTROL))
+                    .border_1()
+                    .border_color(move || {
                         let p = theme.get().palette();
-                        if is_sel() { p.accent } else { p.muted }
-                    },
-                ))
-                .child(
-                    text(sound.label())
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme.get().palette().ink),
-                ),
-        );
+                        if is_sel() { p.accent } else { p.line }
+                    })
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_sel() { p.tint } else { p.panel }
+                    })
+                    .hover(move |s| s.bg(move || theme.get().palette().well))
+                    .child(dynamic(move || {
+                        let sel = is_sel();
+                        icon(
+                            if sel {
+                                IconKind::CircleCheck
+                            } else {
+                                IconKind::Circle
+                            },
+                            15.0,
+                            move || {
+                                let p = theme.get().palette();
+                                if sel { p.accent } else { p.muted }
+                            },
+                        )
+                    }))
+                    .child(
+                        text(sound.label())
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme.get().palette().ink),
+                    ),
+            );
+        }
+        noise_grid = noise_grid.child(row);
     }
-    dialog_shell(store, "Ambient sound", col).into_element()
+
+    let mut brain_grid = view().w_full().gap(px(6.0));
+    for chunk in FocusBrainwave::all().chunks(2) {
+        let mut row = view().w_full().flex_row().gap(px(6.0));
+        for &band in chunk {
+            let is_sel = move || store.focus.get().brainwave == band;
+            row = row.child(
+                button()
+                    .accessibility_label(band.label())
+                    .selected(is_sel)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || store.set_focus_brainwave(band))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .px(px(11.0))
+                    .py(px(9.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .rounded(px(radius::CONTROL))
+                    .border_1()
+                    .border_color(move || {
+                        let p = theme.get().palette();
+                        if is_sel() { p.accent } else { p.line }
+                    })
+                    .bg(move || {
+                        let p = theme.get().palette();
+                        if is_sel() { p.tint } else { p.panel }
+                    })
+                    .hover(move |s| s.bg(move || theme.get().palette().well))
+                    .child(dynamic(move || {
+                        let sel = is_sel();
+                        icon(
+                            if sel {
+                                IconKind::CircleCheck
+                            } else {
+                                IconKind::Circle
+                            },
+                            14.0,
+                            move || {
+                                let p = theme.get().palette();
+                                if sel { p.accent } else { p.muted }
+                            },
+                        )
+                    }))
+                    .child(
+                        text(band.label())
+                            .truncate()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme.get().palette().ink),
+                    ),
+            );
+        }
+        brain_grid = brain_grid.child(row);
+    }
+
+    let noise_levels = nsh_ui::toggle_group()
+        .variant(nsh_ui::ToggleVariant::Outline)
+        .size(nsh_ui::Size::Sm)
+        .value(move || {
+            let cur = store.focus.get().noise_level;
+            let nearest = [0_u8, 25, 50, 70, 100]
+                .into_iter()
+                .min_by_key(|&v| v.abs_diff(cur))
+                .unwrap_or(70);
+            Some(vec![SharedString::from(nearest.to_string())])
+        })
+        .on_change(move |vals: &Vec<SharedString>| {
+            if let Some(v) = vals.first().and_then(|s| s.parse::<u8>().ok()) {
+                store.set_focus_noise_level(v);
+            }
+        })
+        .accessibility_label("Noise layer level")
+        .child(nsh_ui::toggle_group_item().value("0").child("0%"))
+        .child(nsh_ui::toggle_group_item().value("25").child("25%"))
+        .child(nsh_ui::toggle_group_item().value("50").child("50%"))
+        .child(nsh_ui::toggle_group_item().value("70").child("70%"))
+        .child(nsh_ui::toggle_group_item().value("100").child("100%"));
+
+    let binaural_levels = nsh_ui::toggle_group()
+        .variant(nsh_ui::ToggleVariant::Outline)
+        .size(nsh_ui::Size::Sm)
+        .value(move || {
+            let cur = store.focus.get().binaural_level;
+            let nearest = [0_u8, 25, 45, 70, 100]
+                .into_iter()
+                .min_by_key(|&v| v.abs_diff(cur))
+                .unwrap_or(45);
+            Some(vec![SharedString::from(nearest.to_string())])
+        })
+        .on_change(move |vals: &Vec<SharedString>| {
+            if let Some(v) = vals.first().and_then(|s| s.parse::<u8>().ok()) {
+                store.set_focus_binaural_level(v);
+            }
+        })
+        .accessibility_label("Binaural layer level")
+        .child(nsh_ui::toggle_group_item().value("0").child("0%"))
+        .child(nsh_ui::toggle_group_item().value("25").child("25%"))
+        .child(nsh_ui::toggle_group_item().value("45").child("45%"))
+        .child(nsh_ui::toggle_group_item().value("70").child("70%"))
+        .child(nsh_ui::toggle_group_item().value("100").child("100%"));
+
+    let summary_bar = view()
+        .w_full()
+        .px(px(12.0))
+        .py(px(9.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .rounded(px(radius::CONTROL))
+        .bg(move || theme.get().palette().base)
+        .border_1()
+        .border_color(move || theme.get().palette().line)
+        .child(
+            text("Active mix")
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().muted),
+        )
+        .child(
+            text(move || store.focus.get().sound_summary())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme.get().palette().ink),
+        );
+
+    let body = view()
+        .w_full()
+        .gap(px(14.0))
+        .child(field_group(theme, "Noise color", noise_grid))
+        .child(field_group(
+            theme,
+            "Brainwave entrainment (binaural beats)",
+            brain_grid,
+        ))
+        .child(field_group(theme, "Noise volume", noise_levels))
+        .child(field_group(theme, "Binaural volume", binaural_levels))
+        .child(summary_bar)
+        .child(
+            view()
+                .w_full()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(move || theme.get().palette().line)
+                .flex_row()
+                .justify_end()
+                .child(primary_button(theme, None, "Done", move || {
+                    store.close_dialog();
+                })),
+        );
+
+    dialog_shell(store, "Sound mixer", body).into_element()
+}
+
+fn render_milestone_dialog(store: AppStore, milestone_id: Option<String>) -> AnyElement {
+    let theme = store.theme;
+    let existing = milestone_id.as_deref().and_then(|id| {
+        store
+            .milestones
+            .with_untracked(|list| list.iter().find(|m| m.id == id).cloned())
+    });
+    let default_date = add_days_iso(&store.today.get_untracked(), 25);
+
+    let title_sig = signal(
+        existing
+            .as_ref()
+            .map_or_else(String::new, |m| m.title.clone()),
+    );
+    let date_sig = signal(
+        existing
+            .as_ref()
+            .map_or(default_date, |m| m.target_date.clone()),
+    );
+    let picker_open = signal(false);
+    let project_sig: Signal<Option<String>> =
+        signal(existing.as_ref().and_then(|m| m.project_id.clone()));
+    let hours_sig = signal(existing.as_ref().map_or_else(
+        || "40".to_owned(),
+        |m| {
+            ((m.target_minutes as f32) / 60.0)
+                .max(1.0)
+                .round()
+                .to_string()
+        },
+    ));
+    let tone_sig = signal(existing.as_ref().map_or(ProjectTone::Clay, |m| m.tone));
+    let err_sig = signal(String::new());
+
+    let mut project_items = vec![SelectItem::new("__all__", "All projects")];
+    for p in store.projects.get_untracked() {
+        project_items.push(SelectItem::new(p.id, p.title).group("Projects"));
+    }
+
+    let project_picker = nsh_ui::select()
+        .items(project_items)
+        .value(move || {
+            let val = project_sig.get().unwrap_or_else(|| "__all__".to_owned());
+            nsh_ui::SelectValue::Controlled(Some(SharedString::from(val)))
+        })
+        .on_change(move |val: &Option<SharedString>| {
+            let next = val
+                .as_deref()
+                .filter(|v| *v != "__all__")
+                .map(str::to_owned);
+            project_sig.set(next);
+        })
+        .size(nsh_ui::Size::Sm)
+        .accessibility_label("Milestone project");
+
+    let mid_submit = milestone_id.clone();
+    let submit = move || {
+        let Ok(hours) = hours_sig.get_untracked().trim().parse::<f32>() else {
+            err_sig.set("Enter target hours (for example 40).".to_owned());
+            return;
+        };
+        if !hours.is_finite() || hours <= 0.0 || hours > 10_000.0 {
+            err_sig.set("Enter target hours between 0.5 and 10000.".to_owned());
+            return;
+        }
+        let target_minutes = (hours * 60.0).round().clamp(30.0, 600_000.0) as u32;
+        match store.upsert_milestone(
+            mid_submit.as_deref(),
+            title_sig.get_untracked(),
+            date_sig.get_untracked().trim().to_owned(),
+            project_sig.get_untracked(),
+            target_minutes,
+            tone_sig.get_untracked(),
+        ) {
+            Ok(()) => store.close_dialog(),
+            Err(msg) => err_sig.set(msg),
+        }
+    };
+
+    let delete_btn = milestone_id.map(|mid| {
+        danger_delete_button(theme, "Delete milestone", move || {
+            store.delete_milestone(&mid);
+            store.close_dialog();
+        })
+    });
+
+    let heading = if existing.is_some() {
+        "Edit milestone"
+    } else {
+        "New milestone"
+    };
+    let ok_label = if existing.is_some() {
+        "Save milestone"
+    } else {
+        "Add milestone"
+    };
+
+    let submit_title = submit.clone();
+    let submit_date = submit.clone();
+    let submit_hours = submit.clone();
+    let tone_picker = color_tone_picker(
+        theme,
+        store.tickmark_style,
+        tone_sig,
+        "Milestone color ",
+        false,
+    );
+
+    let body = view()
+        .w_full()
+        .gap(px(12.0))
+        .child(field_group(
+            theme,
+            "Milestone title",
+            text_input(theme, "e.g. Thesis Defense", title_sig, move |_| {
+                submit_title()
+            }),
+        ))
+        .child(field_group(
+            theme,
+            "Target date",
+            date_input_with_toggle(theme, date_sig, picker_open, None, move |_| submit_date()),
+        ))
+        .child(date_picker_panel(
+            theme,
+            date_sig,
+            store.today.get_untracked(),
+            picker_open,
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap(px(12.0))
+                .child(view().flex_1().min_w(px(0.0)).child(field_group(
+                    theme,
+                    "Linked project",
+                    project_picker,
+                )))
+                .child(view().w(px(118.0)).flex_shrink(0.0).child(field_group(
+                    theme,
+                    "Target hours",
+                    text_input(theme, "40", hours_sig, move |_| submit_hours()),
+                ))),
+        )
+        .child(field_group(theme, "Accent color", tone_picker))
+        .child(error_banner(theme, err_sig))
+        .child(action_footer(store, delete_btn, ok_label, submit));
+
+    dialog_shell(store, heading, body).into_element()
 }
 
 fn render_confirm_dialog(
@@ -5544,28 +6072,28 @@ fn render_whats_new_dialog(store: AppStore) -> AnyElement {
     let theme = store.theme;
     let highlights = [
         (
+            "Flowtime & Interactive Sound Mixer (v0.4.0)",
+            "Switch into open-ended count-up Flowtime mode with adaptive break suggestions, and mix Brown, Pink, or White noise with Alpha, Beta, Theta, Delta, or Gamma binaural entrainment bands.",
+        ),
+        (
+            "Priority Tasks, Subtasks, Deadlines & Recurring Rules (v0.4.0)",
+            "Mark High, Medium, or Low priority, track checkable subtasks (e.g. 2/3 subtasks), set separate deadlines, and configure Daily, Weekdays, Weekly, Monthly, or Last Business Day recurring tasks.",
+        ),
+        (
+            "Habit Rolling Consistency & Milestone Countdown (v0.4.0)",
+            "Inspect 14-day habit consistency percentages alongside streaks, and track upcoming project milestones with a live Mon-Fri workday countdown and required weekly pace on Today.",
+        ),
+        (
             "Day Vessels V2 with Weekly Auto-Rotation (v0.3.0)",
-            "Today's week strip now features 8 live GPU-rendered laboratory glassware styles (Crystal, Walnut, Metal, Vial, Beaker, Cone, Round, Measure) that rotate cyclically every week by default, plus a full gallery and color/units controls in Settings.",
+            "Today's week strip features 8 live GPU-rendered laboratory glassware styles (Crystal, Walnut, Metal, Vial, Beaker, Cone, Round, Measure) that rotate cyclically every week by default, plus full controls in Settings.",
         ),
         (
-            "Collapsible Project Folders (v0.3.0)",
-            "Organize projects into collapsible sidebar folders with the Sculpted Rail layout (default) or elevated Folder Cards in Settings, complete with right-click move/edit menus.",
-        ),
-        (
-            "Colored Task Circles & Today Completed Tray (v0.3.0)",
-            "Task circles now tint in each project's color (with Tinted + Tick on completion, and optional Solid Fill toggles in Settings), while completed Today tasks drop into a collapsible bottom tray with strikethrough titles.",
-        ),
-        (
-            "Task & Schedule Action Modes + Right-Click Menu (v0.2.2)",
-            "Choose Tick mark, Track time, or Both when creating or editing tasks and schedule blocks. Right-click any card or click + to log time spent retroactively or mark done without tracking.",
+            "Collapsible Project Folders & Colored Task Circles (v0.3.0)",
+            "Organize projects into collapsible sidebar folders, tint task circles in each project's color, and review completed Today tasks in a collapsible bottom tray.",
         ),
         (
             "Kubai Icons as Default",
             "Layered, Duotone, and Line vector icons with hover motion are now default, with the original Classic Line icon style preserved in Settings.",
-        ),
-        (
-            "Dedicated About Page & In-App Updater",
-            "Check GitHub Releases directly from About or Settings, skip releases per version, inspect sanitized diagnostics, and update in place.",
         ),
     ];
 
@@ -5664,6 +6192,7 @@ pub(crate) fn render_dialog(store: AppStore) -> impl IntoElement {
         DialogKind::PickFocusTask => render_pick_focus_task_dialog(store),
         DialogKind::GoToDate => render_go_to_date_dialog(store),
         DialogKind::AmbientSound => render_ambient_sound_dialog(store),
+        DialogKind::Milestone { milestone_id } => render_milestone_dialog(store, milestone_id),
         DialogKind::SearchPalette => {
             dialog_shell(store, "Search", command_palette::dialog_body(store)).into_element()
         }
