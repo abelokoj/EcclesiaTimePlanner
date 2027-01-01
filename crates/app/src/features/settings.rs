@@ -439,7 +439,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     let mut habit_box_row = view().w_full().flex_row().gap(px(9.0));
     for box_style in HabitBoxStyle::all() {
         let is_sel = move || store.settings.with(|s| s.habit_box_style == box_style);
-        let is_def = box_style == HabitBoxStyle::CleanOutline;
+        let is_def = box_style == HabitBoxStyle::SoftColor;
         habit_box_row = habit_box_row.child(
             button()
                 .accessibility_label(format!("Habit box style {}", box_style.label()))
@@ -525,8 +525,16 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .border(px(2.0))
                                 .border_color(move || {
                                     let p = theme.get().palette();
+                                    let solid_open =
+                                        store.settings.with(|s| s.task_circle_solid_open);
                                     match box_style {
-                                        HabitBoxStyle::SoftColor => p.green_soft_border,
+                                        HabitBoxStyle::SoftColor => {
+                                            if solid_open {
+                                                p.green_fill
+                                            } else {
+                                                p.green_soft_border
+                                            }
+                                        }
                                         HabitBoxStyle::CleanOutline | HabitBoxStyle::ThemeFill => {
                                             p.box_border
                                         }
@@ -534,10 +542,18 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 })
                                 .bg(move || {
                                     let p = theme.get().palette();
+                                    let solid_open =
+                                        store.settings.with(|s| s.task_circle_solid_open);
                                     match box_style {
                                         HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
                                         HabitBoxStyle::ThemeFill => p.well,
-                                        HabitBoxStyle::SoftColor => p.green_soft,
+                                        HabitBoxStyle::SoftColor => {
+                                            if solid_open {
+                                                p.green_fill
+                                            } else {
+                                                p.green_soft
+                                            }
+                                        }
                                     }
                                 }),
                         )
@@ -553,7 +569,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 })
                                 .border(px(2.0))
                                 .border_color(move || theme.get().palette().green_fill)
-                                .bg(move || theme.get().palette().green_fill)
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    if store.settings.with(|s| s.task_circle_solid_done) {
+                                        p.green_fill
+                                    } else {
+                                        p.green_soft
+                                    }
+                                })
                                 .child(dynamic(move || {
                                     let sz = (f32::from(
                                         store.settings.with(|s| s.tickmark_size_px),
@@ -562,7 +585,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                     tickmark_glyph(
                                         move || store.tickmark_style.get(),
                                         sz,
-                                        move || theme.get().palette().on_green,
+                                        move || {
+                                            let p = theme.get().palette();
+                                            if store.settings.with(|s| s.task_circle_solid_done) {
+                                                p.on_green
+                                            } else {
+                                                p.green_fill
+                                            }
+                                        },
                                     )
                                 })),
                         ),
@@ -578,7 +608,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
     let mut habit_shape_row = view().w_full().flex_row().gap(px(9.0));
     for box_shape in HabitBoxShape::all() {
         let is_sel = move || store.settings.with(|s| s.habit_box_shape == box_shape);
-        let is_def = box_shape == HabitBoxShape::RoundedSquare;
+        let is_def = box_shape == HabitBoxShape::Circle;
         let preview_radius = box_shape.radius_for(28.0);
         habit_shape_row = habit_shape_row.child(
             button()
@@ -662,8 +692,16 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .border(px(2.0))
                                 .border_color(move || {
                                     let p = theme.get().palette();
+                                    let solid_open =
+                                        store.settings.with(|s| s.task_circle_solid_open);
                                     match store.settings.with(|s| s.habit_box_style) {
-                                        HabitBoxStyle::SoftColor => p.green_soft_border,
+                                        HabitBoxStyle::SoftColor => {
+                                            if solid_open {
+                                                p.green_fill
+                                            } else {
+                                                p.green_soft_border
+                                            }
+                                        }
                                         HabitBoxStyle::CleanOutline | HabitBoxStyle::ThemeFill => {
                                             p.box_border
                                         }
@@ -671,10 +709,18 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 })
                                 .bg(move || {
                                     let p = theme.get().palette();
+                                    let solid_open =
+                                        store.settings.with(|s| s.task_circle_solid_open);
                                     match store.settings.with(|s| s.habit_box_style) {
                                         HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
                                         HabitBoxStyle::ThemeFill => p.well,
-                                        HabitBoxStyle::SoftColor => p.green_soft,
+                                        HabitBoxStyle::SoftColor => {
+                                            if solid_open {
+                                                p.green_fill
+                                            } else {
+                                                p.green_soft
+                                            }
+                                        }
                                     }
                                 }),
                         )
@@ -687,7 +733,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .rounded(px(preview_radius))
                                 .border(px(2.0))
                                 .border_color(move || theme.get().palette().green_fill)
-                                .bg(move || theme.get().palette().green_fill)
+                                .bg(move || {
+                                    let p = theme.get().palette();
+                                    if store.settings.with(|s| s.task_circle_solid_done) {
+                                        p.green_fill
+                                    } else {
+                                        p.green_soft
+                                    }
+                                })
                                 .child(dynamic(move || {
                                     let sz =
                                         (f32::from(store.settings.with(|s| s.tickmark_size_px))
@@ -696,7 +749,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                     tickmark_glyph(
                                         move || store.tickmark_style.get(),
                                         sz,
-                                        move || theme.get().palette().on_green,
+                                        move || {
+                                            let p = theme.get().palette();
+                                            if store.settings.with(|s| s.task_circle_solid_done) {
+                                                p.on_green
+                                            } else {
+                                                p.green_fill
+                                            }
+                                        },
                                     )
                                 })),
                         ),

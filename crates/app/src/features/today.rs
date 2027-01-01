@@ -2224,9 +2224,16 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
                     .into_element();
             }
 
-            let (box_style, box_shape, tick_raw) = store
-                .settings
-                .with(|s| (s.habit_box_style, s.habit_box_shape, s.tickmark_size_px));
+            let (box_style, box_shape, tick_raw, solid_open, solid_done) =
+                store.settings.with(|s| {
+                    (
+                        s.habit_box_style,
+                        s.habit_box_shape,
+                        s.tickmark_size_px,
+                        s.task_circle_solid_open,
+                        s.task_circle_solid_done,
+                    )
+                });
             let mini_radius = box_shape.radius_for(24.0);
             let mini_tick_px = (f32::from(tick_raw) * 0.64).clamp(10.0, 20.0);
             let mut list = view().w_full();
@@ -2254,7 +2261,13 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
                             tone.habit_fill(p.is_dark)
                         } else {
                             match box_style {
-                                HabitBoxStyle::SoftColor => tone.habit_soft_border(&p),
+                                HabitBoxStyle::SoftColor => {
+                                    if solid_open {
+                                        tone.habit_fill(p.is_dark)
+                                    } else {
+                                        tone.habit_soft_border(&p)
+                                    }
+                                }
                                 HabitBoxStyle::CleanOutline | HabitBoxStyle::ThemeFill => {
                                     p.box_border
                                 }
@@ -2264,14 +2277,24 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
                     .bg(move || {
                         let p = theme.get().palette();
                         if is_on {
-                            tone.habit_fill(p.is_dark)
+                            if solid_done {
+                                tone.habit_fill(p.is_dark)
+                            } else {
+                                tone.habit_soft(&p)
+                            }
                         } else if partial {
                             tone.habit_soft(&p)
                         } else {
                             match box_style {
                                 HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
                                 HabitBoxStyle::ThemeFill => p.well,
-                                HabitBoxStyle::SoftColor => tone.habit_soft(&p),
+                                HabitBoxStyle::SoftColor => {
+                                    if solid_open {
+                                        tone.habit_fill(p.is_dark)
+                                    } else {
+                                        tone.habit_soft(&p)
+                                    }
+                                }
                             }
                         }
                     });
@@ -2279,7 +2302,14 @@ fn mini_habits_panel(store: AppStore) -> impl IntoElement {
                     mini_box = mini_box.child(tickmark_glyph(
                         move || store.tickmark_style.get(),
                         mini_tick_px,
-                        move || tone.habit_on_fill(theme.get().is_dark()),
+                        move || {
+                            let p = theme.get().palette();
+                            if solid_done {
+                                tone.habit_on_fill(p.is_dark)
+                            } else {
+                                tone.deep_for(&p)
+                            }
+                        },
                     ));
                 }
 

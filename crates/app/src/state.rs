@@ -1020,29 +1020,29 @@ impl DialTrailStyle {
 /// Visual box style for unchecked and checked habit completion tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum HabitBoxStyle {
-    /// Option 1 (Default): Clean thick-edged empty box -> habit color fill + tick.
+    /// Option 1 (Default): Soft habit-tinted tile matching Tasks circles -> tinted + colored tick (or solid when toggled in Settings).
     #[default]
-    CleanOutline,
-    /// Option 2: Current theme surface fill + thick border -> habit color fill + tick.
-    ThemeFill,
-    /// Option 3: Soft habit-tinted tile -> solid habit color fill + tick.
     SoftColor,
+    /// Option 2: Clean thick-edged empty box -> habit color & tick when ticked.
+    CleanOutline,
+    /// Option 3: Current theme surface fill + thick border -> habit color & tick when ticked.
+    ThemeFill,
 }
 
 impl HabitBoxStyle {
     /// All three selectable habit box styles in Settings order.
     #[must_use]
     pub(crate) const fn all() -> [Self; 3] {
-        [Self::CleanOutline, Self::ThemeFill, Self::SoftColor]
+        [Self::SoftColor, Self::CleanOutline, Self::ThemeFill]
     }
 
     /// Short selector label shown in Settings.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
+            Self::SoftColor => "Soft Color",
             Self::CleanOutline => "Clean Outline",
             Self::ThemeFill => "Theme Fill",
-            Self::SoftColor => "Soft Color",
         }
     }
 
@@ -1050,9 +1050,11 @@ impl HabitBoxStyle {
     #[must_use]
     pub(crate) const fn description(self) -> &'static str {
         match self {
+            Self::SoftColor => {
+                "Matches task circles: soft habit-tinted fill with colored ring & tick"
+            }
             Self::CleanOutline => "Empty thick-edged box; habit color & tick enter when ticked",
             Self::ThemeFill => "Theme-filled box when unticked; habit color & tick when ticked",
-            Self::SoftColor => "Soft habit-tinted tile; solid color & tick when ticked",
         }
     }
 }
@@ -1060,11 +1062,11 @@ impl HabitBoxStyle {
 /// Corner shape for Habit completion boxes in Habits and Today mini-habits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub(crate) enum HabitBoxShape {
-    /// Default: Soft rounded square (`12 px` on Habits, `7 px` on Today).
+    /// Default: Full circle badge (`pill` radius) matching Tasks circles.
     #[default]
-    RoundedSquare,
-    /// Full circle badge (`pill` radius).
     Circle,
+    /// Soft rounded square (`12 px` on Habits, `7 px` on Today).
+    RoundedSquare,
     /// Crisp square with subtle `3-4 px` corners.
     Square,
 }
@@ -1073,15 +1075,15 @@ impl HabitBoxShape {
     /// All three selectable habit box shapes in Settings order.
     #[must_use]
     pub(crate) const fn all() -> [Self; 3] {
-        [Self::RoundedSquare, Self::Circle, Self::Square]
+        [Self::Circle, Self::RoundedSquare, Self::Square]
     }
 
     /// Short selector label shown in Settings.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::RoundedSquare => "Rounded square",
             Self::Circle => "Circle",
+            Self::RoundedSquare => "Rounded square",
             Self::Square => "Square",
         }
     }
@@ -1090,8 +1092,8 @@ impl HabitBoxShape {
     #[must_use]
     pub(crate) const fn description(self) -> &'static str {
         match self {
-            Self::RoundedSquare => "Soft rounded corners like the default grid",
-            Self::Circle => "Fully rounded circular completion badges",
+            Self::Circle => "Circular completion badges matching Tasks",
+            Self::RoundedSquare => "Soft rounded corners",
             Self::Square => "Crisp square tiles with tight corners",
         }
     }
@@ -1318,6 +1320,8 @@ pub(crate) struct Settings {
     #[serde(default)]
     pub(crate) task_circle_solid_done: bool,
     #[serde(default)]
+    pub(crate) habit_circle_style_v2_migrated: bool,
+    #[serde(default)]
     pub(crate) app_icon: AppIconId,
     #[serde(default)]
     pub(crate) world_clock_date_style: WorldClockDateStyle,
@@ -1377,8 +1381,8 @@ impl Default for Settings {
             theme: ThemeId::Paper,
             tickmark_style: TickmarkStyle::Original,
             tickmark_size_px: 25,
-            habit_box_style: HabitBoxStyle::CleanOutline,
-            habit_box_shape: HabitBoxShape::RoundedSquare,
+            habit_box_style: HabitBoxStyle::SoftColor,
+            habit_box_shape: HabitBoxShape::Circle,
             schedule_roadmap_style: ScheduleRoadmapStyle::MedallionRail,
             day_vessel_pref: DayVesselPreference::AutoWeekly,
             day_vessel_color_mode: DayVesselColorMode::ByDay,
@@ -1387,6 +1391,7 @@ impl Default for Settings {
             project_folder_style: ProjectFolderStyle::SculptedRail,
             task_circle_solid_open: false,
             task_circle_solid_done: false,
+            habit_circle_style_v2_migrated: true,
             app_icon: AppIconId::default(),
             world_clock_date_style: WorldClockDateStyle::default(),
             focus_scene: FocusSceneId::default(),
@@ -1624,6 +1629,37 @@ impl AppStore {
                     proj.folder_id = Some("consulting-life".to_owned());
                 }
             }
+        }
+
+        // One-time upgrade for legacy vaults so Habits match the circular tinted Todo color coding
+        // by default without overriding any choice the user makes afterwards.
+        if !snap.settings.habit_circle_style_v2_migrated {
+            if snap.settings.habit_box_style == HabitBoxStyle::CleanOutline {
+                snap.settings.habit_box_style = HabitBoxStyle::SoftColor;
+            }
+            if snap.settings.habit_box_shape == HabitBoxShape::RoundedSquare {
+                snap.settings.habit_box_shape = HabitBoxShape::Circle;
+            }
+            let legacy_all_green = snap
+                .habits
+                .iter()
+                .filter(|h| {
+                    matches!(
+                        h.title.as_str(),
+                        "Read for 20 minutes" | "Take a walk" | "Daily reflection"
+                    )
+                })
+                .all(|h| h.tone == ProjectTone::Sea);
+            if legacy_all_green {
+                for h in &mut snap.habits {
+                    match h.title.as_str() {
+                        "Take a walk" => h.tone = ProjectTone::Sky,
+                        "Daily reflection" => h.tone = ProjectTone::Iris,
+                        _ => {}
+                    }
+                }
+            }
+            snap.settings.habit_circle_style_v2_migrated = true;
         }
 
         if !is_ephemeral_test_process() {
@@ -5681,6 +5717,8 @@ mod tests {
         assert!(!parsed.task_circle_solid_done);
         assert_eq!(parsed.day_vessel_pref, DayVesselPreference::AutoWeekly);
         assert!(parsed.day_vessel_animated);
+        assert_eq!(parsed.habit_box_style, HabitBoxStyle::SoftColor);
+        assert_eq!(parsed.habit_box_shape, HabitBoxShape::Circle);
         assert_eq!(sunday_of_iso("2026-12-30"), "2026-12-27");
         assert_eq!(sunday_of_iso("2026-12-27"), "2026-12-27");
         assert_eq!(sunday_of_iso("2027-01-02"), "2026-12-27");

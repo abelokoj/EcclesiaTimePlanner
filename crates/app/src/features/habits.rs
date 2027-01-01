@@ -167,9 +167,16 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                     }
 
                     let h24 = store.settings.with(|s| s.h24);
-                    let (box_style, box_shape, tick_raw) = store
-                        .settings
-                        .with(|s| (s.habit_box_style, s.habit_box_shape, s.tickmark_size_px));
+                    let (box_style, box_shape, tick_raw, solid_open, solid_done) =
+                        store.settings.with(|s| {
+                            (
+                                s.habit_box_style,
+                                s.habit_box_shape,
+                                s.tickmark_size_px,
+                                s.task_circle_solid_open,
+                                s.task_circle_solid_done,
+                            )
+                        });
                     let box_radius = box_shape.radius_for(39.0);
                     let tick_px = f32::from(tick_raw).clamp(12.0, 34.0);
                     let total_habits = habits.len();
@@ -276,7 +283,13 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                         tone.habit_fill(p.is_dark)
                                     } else {
                                         match box_style {
-                                            HabitBoxStyle::SoftColor => tone.habit_soft_border(&p),
+                                            HabitBoxStyle::SoftColor => {
+                                                if solid_open {
+                                                    tone.habit_fill(p.is_dark)
+                                                } else {
+                                                    tone.habit_soft_border(&p)
+                                                }
+                                            }
                                             HabitBoxStyle::CleanOutline
                                             | HabitBoxStyle::ThemeFill => p.box_border,
                                         }
@@ -285,14 +298,24 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 .bg(move || {
                                     let p = theme.get().palette();
                                     if checked {
-                                        tone.habit_fill(p.is_dark)
+                                        if solid_done {
+                                            tone.habit_fill(p.is_dark)
+                                        } else {
+                                            tone.habit_soft(&p)
+                                        }
                                     } else if partial {
                                         tone.habit_soft(&p)
                                     } else {
                                         match box_style {
                                             HabitBoxStyle::CleanOutline => p.panel.opacity(0.0),
                                             HabitBoxStyle::ThemeFill => p.well,
-                                            HabitBoxStyle::SoftColor => tone.habit_soft(&p),
+                                            HabitBoxStyle::SoftColor => {
+                                                if solid_open {
+                                                    tone.habit_fill(p.is_dark)
+                                                } else {
+                                                    tone.habit_soft(&p)
+                                                }
+                                            }
                                         }
                                     }
                                 })
@@ -323,7 +346,7 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                             .tabular_nums()
                                             .text_color(move || {
                                                 let p = theme.get().palette();
-                                                if checked {
+                                                if checked && solid_done {
                                                     tone.habit_on_fill(p.is_dark)
                                                 } else {
                                                     tone.deep_for(&p)
@@ -335,7 +358,14 @@ pub(crate) fn render(store: AppStore) -> impl IntoElement {
                                 cell_btn = cell_btn.child(tickmark_glyph(
                                     move || store.tickmark_style.get(),
                                     tick_px,
-                                    move || tone.habit_on_fill(theme.get().is_dark()),
+                                    move || {
+                                        let p = theme.get().palette();
+                                        if solid_done {
+                                            tone.habit_on_fill(p.is_dark)
+                                        } else {
+                                            tone.deep_for(&p)
+                                        }
+                                    },
                                 ));
                             }
 
