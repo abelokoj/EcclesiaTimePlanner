@@ -368,7 +368,7 @@ const fn default_milestone_target_minutes() -> u32 {
 /// Counts Mon-Fri workdays strictly after `today_iso` through `target_date` inclusive.
 #[must_use]
 pub(crate) fn workdays_until(today_iso: &str, target_date: &str) -> i64 {
-    let diff = day_diff_iso(today_iso, target_date);
+    let diff = day_diff_iso(target_date, today_iso);
     if diff <= 0 {
         return 0;
     }
@@ -1572,7 +1572,7 @@ impl DayVesselStyle {
     /// rotating cyclically through all 8 bottles every Sunday.
     #[must_use]
     pub(crate) fn for_week_monday(week_date_iso: &str) -> Self {
-        let days = day_diff_iso("2026-01-04", week_date_iso);
+        let days = day_diff_iso(week_date_iso, "2026-01-04");
         let idx = days.div_euclid(7).rem_euclid(Self::ALL.len() as i64) as usize;
         Self::ALL[idx]
     }
